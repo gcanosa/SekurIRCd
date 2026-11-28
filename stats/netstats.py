@@ -21,7 +21,7 @@ page: served live with admin/viewer logins, or written to files for a website (c
   netstats.py check                            validate stats.toml (exit 3: valid, but no login can open the panel)
   netstats.py selftest                         offline self-check (synthetic log -> database -> page)
 Every command takes -c/--config (default: stats.toml next to this file)."""
-import argparse, base64, fcntl, getpass, gzip, hashlib, hmac, html, http.server, ipaddress, json, os, re, secrets, signal
+import argparse, base64, errno, fcntl, getpass, gzip, hashlib, hmac, html, http.server, ipaddress, json, os, re, secrets, signal
 import socket, socketserver, sqlite3, ssl, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
@@ -1365,15 +1365,12 @@ class Panel:
                 self.go("/admin/", 303, [("Set-Cookie", panel.cookie(panel.session_start(u)))])
         return H
 
-    def serve(self):
+    def bind(self):
+        """The listening socket, taken before --daemon forks: a busy port or a bad certificate fails the start where
+        the person starting it sees it, and the pidfile never names a process that is about to die of it."""
         h = self.c["http"]
         if not self.c["users"] and not h["public"]:
             raise ConfigError("no [[users]] and public = false: nobody could open the panel")
-        db = open_db(self.c)
-        ingest(self.c, db)
-        self.refresh(db)
-        db.close()
-        threading.Thread(target=self.worker, daemon=True).start()
         family = socket.AF_INET6 if ":" in h["bind"] else socket.AF_INET
 
         class Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -1381,12 +1378,26 @@ class Panel:
             address_family = family
             request_queue_size = 64
 
-        httpd = Srv((h["bind"], h["port"]), self.handler())
+        try:
+            httpd = Srv((h["bind"], h["port"]), self.handler())
+        except OSError as e:
+            hint = (" -- is another panel running? (ps -ef | grep netstats; systemctl --user status netstats)"
+                    if e.errno == errno.EADDRINUSE else "")
+            raise OSError(f"can't listen on {h['bind']}:{h['port']}: {e.strerror}{hint}")
         if h["tls_cert"]:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(h["tls_cert"], h["tls_key"])
             httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        return httpd
+
+    def serve(self, httpd):
+        h = self.c["http"]
+        db = open_db(self.c)
+        ingest(self.c, db)
+        self.refresh(db)
+        db.close()
+        threading.Thread(target=self.worker, daemon=True).start()
         self.log(f"serving on {'https' if h['tls_cert'] else 'http'}://{h['bind']}:{h['port']}/ "
                  f"({len(self.c['users'])} logins, public={h['public']})")
         if h["hostname"]:
@@ -1830,6 +1841,11 @@ def selftest():
     assert req("/admin/action", "action=vacuum&csrf=" + tok, cka, {"Origin": f"http://127.0.0.1:{httpd.server_address[1]}"})[0] == 303
     assert req("/login", "x", None, {"Content-Length": "-1"})[0] == 400
     assert "unknown%20action" in req("/admin/action", "action=ban-add&csrf=" + tok, cka)[1]["Location"]
+    c2["http"].update(bind="127.0.0.1", port=httpd.server_address[1], tls_cert="")  # taken: --daemon must fail before it forks
+    try:
+        Panel(c2, lambda m: None).bind(); raise AssertionError("bound a port in use")
+    except OSError as e:
+        assert "another panel" in str(e), e
     httpd.shutdown()
     httpd.server_close()
     print("netstats selftest: ok")
@@ -1937,14 +1953,16 @@ def main():
         if a.command == "serve":
             if not c["http"]["enabled"]:
                 raise ConfigError("[http] enabled = false -- use 'render' from cron instead")
+            if a.daemon and pid_alive(a.pidfile):
+                print(f"netstats: already running (pid {pid_alive(a.pidfile)})", file=sys.stderr)
+                return 2
+            panel = Panel(c, log)
+            httpd = panel.bind()
             if a.daemon:
-                if pid_alive(a.pidfile):
-                    print(f"netstats: already running (pid {pid_alive(a.pidfile)})", file=sys.stderr)
-                    return 2
                 for n in exposure_notes(c["http"]):  # before the fork, so ./sekurircd start-stats shows it
                     print("netstats: " + n, file=sys.stderr)
                 daemonize(a.pidfile, a.logfile)
-            Panel(c, log).serve()
+            panel.serve(httpd)
     except ConfigError as e:
         print(f"netstats: {e}", file=sys.stderr)
         return 2
