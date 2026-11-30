@@ -660,7 +660,7 @@ def main():
     ap.add_argument("--selftest", action="store_true", help=argparse.SUPPRESS)
     o = ap.parse_args()
     if o.selftest: return selftest()
-    if not o.no_banner: subprocess.run(["bash", "-c", f'source "{ROOT}/tools/lib.sh"; banner'])
+    if not o.no_banner: subprocess.run(["sh", "-c", 'ROOT=$1; . "$ROOT/tools/lib.sh"; banner', "sh", ROOT])
     print("A few questions, then a complete config. Enter keeps the [default]; Ctrl-C quits without writing.")
     print(dim("Prefer a browser? https://gcanosa.github.io/SekurIRCd/docs/wizard.html"))
     exists = [p for p in (o.config, o.services, os.path.join(os.path.dirname(os.path.abspath(o.config)), "protection.toml"),

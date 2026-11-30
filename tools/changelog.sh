@@ -1,13 +1,13 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Show the changelog for the latest release tag, then everything committed since it.
 # Usage: tools/changelog.sh
 set -eu
-source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "$0")/.." || exit 1
+. tools/lib.sh
 banner
 
 if [ -t 1 ]; then
-  B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; C=$'\e[36m'; D=$'\e[2m'; N=$'\e[0m'
+  E=$(printf '\033'); B="$E[1m" G="$E[32m" Y="$E[33m" C="$E[36m" D="$E[2m" N="$E[0m"
 else
   B= G= Y= C= D= N=
 fi
@@ -22,10 +22,10 @@ W=$({ stty size </dev/tty | cut -d" " -f2; } 2>/dev/null); [ "${W:-0}" -gt 0 ] 2
 # Print commits as "  hash subject ....... timestamp", timestamp flush right.
 show() {
   git --no-pager log --no-merges '--date=format:%Y-%m-%d %H:%M' --format='%h%x09%ad%x09%s' "$1" |
-  while IFS=$'\t' read -r h d s; do
+  while IFS="$(printf '\t')" read -r h d s; do
     room=$(( W - ${#d} - ${#h} - 5 ))
     [ $room -ge 10 ] || room=10 # narrow terminal: a negative substring length aborts under set -e
-    [ ${#s} -le $room ] || s="${s:0:room-1}…"
+    [ ${#s} -le $room ] || s="$(printf '%s' "$s" | cut -c1-$((room - 1)))…"
     printf '  %s%s%s %s%*s%s%s\n' "$Y" "$h" "$N" "$s" $(( room - ${#s} + 2 )) "" "$D" "$d$N"
   done
 }

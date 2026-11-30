@@ -18,9 +18,9 @@ RUN make -j"$(nproc)" BUILD_ID="$BUILD_ID" VERSION_SUFFIX="$VERSION_SUFFIX" bin/
 
 FROM debian:trixie-slim
 # python3: the config wizard, the tools and the stats panel. procps: the ircd's STATS reads its memory and CPU with ps.
-# openssl: the wizard's self-signed certificate. bash: the tools' banner.
+# openssl: the wizard's self-signed certificate.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libssl3t64 python3 bash openssl procps ca-certificates \
+ && apt-get install -y --no-install-recommends libssl3t64 python3 openssl procps ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin sekur \
  && mkdir /data && chown sekur /data

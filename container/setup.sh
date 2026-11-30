@@ -14,7 +14,7 @@ DATA=${SEKURIRCD_DATA:-$HOME/sekurircd}
 IMAGE=${SEKURIRCD_IMAGE:-ghcr.io/gcanosa/sekurircd:latest}
 CONTAINERS=(ircd services stats)
 
-if [ -f "$here/../tools/lib.sh" ]; then source "$here/../tools/lib.sh"; banner; else echo; echo "  SekurIRCd in podman"; echo; fi
+if [ -f "$here/../tools/lib.sh" ]; then ROOT=$here/..; source "$ROOT/tools/lib.sh"; banner; else echo; echo "  SekurIRCd in podman"; echo; fi
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then G=$'\033[32m' R=$'\033[31m' Y=$'\033[33m' B=$'\033[1m' D=$'\033[2m' N=$'\033[0m'; else G= R= Y= B= D= N=; fi
 step() { echo; echo "${B}== $*${N}"; }
 ok()   { echo " ${G}+${N} $*"; }

@@ -846,7 +846,7 @@ def main():
         a.config = os.path.abspath(a.config)
     os.chdir(ROOT)
     if not a.no_banner:
-        subprocess.run(["bash", "-c", "source tools/lib.sh; banner"])
+        subprocess.run(["sh", "-c", ". tools/lib.sh; banner"])
     if a.fix:
         sys.exit(fix(a.write, a.quiet))
     report(a.config, a.quiet)

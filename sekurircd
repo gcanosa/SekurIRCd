@@ -1,12 +1,12 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # start/stop/restart/status wrapper around bin/sekurircd and bin/services' own
 # --daemon/--stop/--pidfile flags (see src/main.c / services/chanserv.c --
 # both already refuse a double-start and clean up a stale pidfile on
 # --stop, so this script just calls through rather than re-implementing
 # that logic). bin/services is the services daemon: NickServ (accounts, SASL)
-# and ChanServ in one process. Linux + macOS: no GNU-only flags, no bash4+ features.
-set -uo pipefail
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# and ChanServ in one process. POSIX sh only (the BSDs ship no bash): no GNU-only flags, no bashisms.
+set -u
+cd "$(dirname "$0")" || exit 1
 
 IRCD_BIN=bin/sekurircd
 IRCD_CONFIG=config/sekurircd.toml
@@ -30,7 +30,8 @@ STATS_DISABLED="$STATS_CONFIG.disabled" # what disable-stats renames the config 
 # Like an IRC join/part: "-->" a daemon came up (green), "<--" a daemon was stopped as asked (cyan -- not red, a
 # requested stop is not a problem). Green ✔ for a finished job, red ✘ only for real failures. Colour only on a terminal, and never with NO_COLOR.
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
-    C_UP=$'\033[32m' C_DOWN=$'\033[36m' C_BAD=$'\033[31m' C_OK=$'\033[1;32m' C_OFF=$'\033[0m'
+    E=$(printf '\033')
+    C_UP="$E[32m" C_DOWN="$E[36m" C_BAD="$E[31m" C_OK="$E[1;32m" C_OFF="$E[0m"
 else
     C_UP='' C_DOWN='' C_BAD='' C_OK='' C_OFF=''
 fi

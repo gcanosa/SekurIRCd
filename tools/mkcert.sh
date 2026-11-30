@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Get a trusted (Let's Encrypt) TLS certificate for your IRC domain, install it where
 # sekurircd.toml's [tls] expects it, set up auto-renewal, and rehash the running ircd.
 # Uses acme.sh (pure POSIX sh; Linux, macOS, *BSD) with a DNS-01 challenge, so port 80
@@ -16,22 +16,24 @@
 #   --dry-run        show what would happen, change nothing
 set -eu
 
-source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/tools/lib.sh"
 banner
 
-if [ -t 1 ]; then G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else G= Y= R= N=; fi
+if [ -t 1 ]; then E=$(printf '\033'); G="$E[32m" Y="$E[33m" R="$E[31m" N="$E[0m"; else G= Y= R= N=; fi
 ok()   { printf '  %s✔%s %s\n' "$G" "$N" "$1"; }
 warn() { printf '  %s!%s %s\n' "$Y" "$N" "$1"; }
 die()  { printf '%s✘ %s%s\n' "$R" "$1" "$N" >&2; exit 1; }
-usage() { sed -n '2,/^set -eu/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2; }
 
-domains=() dns=dns_duckdns webroot= email= staging= dry=
+domains= primary= dns=dns_duckdns webroot= email= staging= dry=
 config="$ROOT/config/sekurircd.toml"
 pidfile="${SEKURIRCD_PIDFILE:-$PWD/sekurircd.pid}"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --domain)  [ $# -ge 2 ] || usage; domains+=("$2"); shift 2;;
+    --domain)  [ $# -ge 2 ] || usage
+               case "$2" in *[!A-Za-z0-9.*-]*|'') die "invalid domain: $2";; esac
+               domains="$domains $2"; primary=${primary:-$2}; shift 2;;
     --dns)     [ $# -ge 2 ] || usage; dns=$2; shift 2;;
     --webroot) [ $# -ge 2 ] || usage; webroot=$2; shift 2;;
     --email)   [ $# -ge 2 ] || usage; email=$2; shift 2;;
@@ -43,10 +45,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown option: $1";;
   esac
 done
-[ ${#domains[@]} -gt 0 ] || { warn "--domain is required"; usage; }
-for d in "${domains[@]}"; do
-  case "$d" in *[!A-Za-z0-9.*-]*|'') die "invalid domain: $d";; esac
-done
+[ -n "$primary" ] || { warn "--domain is required"; usage; }
 [ -f "$config" ] || die "config not found: $config"
 config="$(cd "$(dirname "$config")" && pwd)/$(basename "$config")"
 cfgdir=$(dirname "$config")
@@ -88,7 +87,7 @@ if [ -z "$webroot" ] && [ -z "$dry" ]; then
     if [ -z "${DuckDNS_Token:-}" ] && ! grep -qs '^SAVED_DuckDNS_Token=' "$ACME_HOME/account.conf"; then
       cat >&2 <<EOF
 
-  Let's Encrypt must verify you own ${domains[0]}. This script proves it by creating a
+  Let's Encrypt must verify you own $primary. This script proves it by creating a
   temporary DNS TXT record through the DuckDNS API, which needs your account token
   (shown at the top of https://www.duckdns.org after you log in).
   To skip this prompt next time:   export DuckDNS_Token=your-token
@@ -97,7 +96,10 @@ if [ -z "$webroot" ] && [ -z "$dry" ]; then
 
 EOF
       [ -t 0 ] || die "DuckDNS_Token is not set and there is no terminal to ask on"
-      read -rs -p "  DuckDNS token (input hidden): " DuckDNS_Token; echo
+      printf '  DuckDNS token (input hidden): ' >&2
+      trap 'stty echo; exit 130' INT TERM
+      stty -echo; read -r DuckDNS_Token || true; stty echo
+      trap - INT TERM; echo >&2
       [ -n "$DuckDNS_Token" ] || die "no token given"
       export DuckDNS_Token
     fi
@@ -107,14 +109,14 @@ EOF
 fi
 
 # --- issue ---
-args=(--issue --server letsencrypt)
-for d in "${domains[@]}"; do args+=(-d "$d"); done
-if [ -n "$webroot" ]; then args+=(-w "$webroot"); else args+=(--dns "$dns"); fi
-[ -z "$staging" ] || args+=(--staging)
-[ -z "$email" ] || args+=(--accountemail "$email") # without this an email given after the first install is ignored, and acme.sh registers with whatever it saved or guessed
-if [ -n "$dry" ]; then echo "  [dry-run] $ACME ${args[*]}"
+set -- --issue --server letsencrypt
+set -f; for d in $domains; do set -- "$@" -d "$d"; done; set +f  # -f: *.example.org must not glob
+if [ -n "$webroot" ]; then set -- "$@" -w "$webroot"; else set -- "$@" --dns "$dns"; fi
+[ -z "$staging" ] || set -- "$@" --staging
+[ -z "$email" ] || set -- "$@" --accountemail "$email" # without this an email given after the first install is ignored, and acme.sh registers with whatever it saved or guessed
+if [ -n "$dry" ]; then echo "  [dry-run] $ACME $*"
 else
-  set +e; "$ACME" "${args[@]}"; rc=$?; set -e
+  set +e; "$ACME" "$@"; rc=$?; set -e
   [ $rc -eq 0 ] || [ $rc -eq 2 ] || die "issuing failed (acme.sh exit $rc; 2 would mean 'not due for renewal')"
 fi
 
@@ -123,9 +125,9 @@ reload="if [ -r '$pidfile' ] && kill -0 \"\$(cat '$pidfile')\" 2>/dev/null; then
 run mkdir -p "$(dirname "$cert")" "$(dirname "$key")"
 [ -n "$dry" ] || { [ ! -f "$cert" ] || cp -p "$cert" "$cert.bak"; [ ! -f "$key" ] || cp -p "$key" "$key.bak"; }
 umask 077
-iargs=(--install-cert --ecc -d "${domains[0]}" --key-file "$key" --fullchain-file "$cert" --reloadcmd "$reload")
-if [ -n "$dry" ]; then echo "  [dry-run] $ACME ${iargs[*]}"
-else "$ACME" "${iargs[@]}" >/dev/null || die "install-cert failed"; chmod 600 "$key"; fi
+set -- --install-cert --ecc -d "$primary" --key-file "$key" --fullchain-file "$cert" --reloadcmd "$reload"
+if [ -n "$dry" ]; then echo "  [dry-run] $ACME $*"
+else "$ACME" "$@" >/dev/null || die "install-cert failed"; chmod 600 "$key"; fi
 ok "certificate installed (old ones kept as *.bak)"
 
 # --- make sure [tls] is enabled (sed -> temp -> mv: GNU and BSD sed disagree on -i) ---
@@ -148,7 +150,7 @@ else warn "ircd not running (no live pid in $pidfile); start it, or /REHASH once
 # --- web chat needs the [websocket] listener over TLS: check, never edit ---
 wsval() { awk -v k="$1" '/^\[/{s=($0=="[websocket]")} s && $1==k && $2=="=" {v=$0; sub(/^[^=]*=[ \t]*/,"",v); sub(/[ \t]*#.*$/,"",v); print v; exit}' "$config"; }
 if [ "$(wsval enabled)" = true ] && [ "$(wsval tls)" = true ]; then
-  ok "[websocket] enabled with tls = true (port $(wsval port)): browser clients can use wss://${domains[0]}:$(wsval port)"
+  ok "[websocket] enabled with tls = true (port $(wsval port)): browser clients can use wss://$primary:$(wsval port)"
 else
   warn "web chat needs this in $config, then /REHASH (no restart):"
   printf '      [websocket]\n      enabled = true\n      port = 12155\n      tls = true\n      allowed_origins = ["https://gcanosa.github.io"]\n'

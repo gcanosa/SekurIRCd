@@ -429,7 +429,7 @@ def backup_dir():
 
 
 def config_backup(dest):
-    p = run(["bash", "tools/backup-config.sh", dest], check=False)
+    p = run(["tools/backup-config.sh", dest], check=False)
     m = re.search(r"(\S*sekurircd-backup-\S+\.tar\.gz)", p.stdout)
     if p.returncode or not m: die("Config backup failed -- aborting before touching anything.")
     ok(f"Config backup: {bold(m[1])}")
@@ -1141,7 +1141,7 @@ def main():
     LOG.w(f"SekurIRCd {kind} log -- {time.strftime('%Y-%m-%d %H:%M:%S %z')}")
     LOG.w(f"host={socket.gethostname()} user={getpass.getuser()} os={platform.platform()} python={platform.python_version()}")
     LOG.w(f"cwd={ROOT} args={sys.argv[1:]}")
-    subprocess.run(["bash", "-c", 'source tools/lib.sh; banner'])  # shared banner; clears the screen on a tty
+    subprocess.run(["sh", "-c", '. tools/lib.sh; banner'])  # shared banner; clears the screen on a tty
     out(bold(cyan("  Upgrade assistant")) + (yellow("  [DRY RUN]") if ARGS.dry_run else ""))
     out(dim(f"  {ROOT}\n  log: {LOG.path}"))
     try:

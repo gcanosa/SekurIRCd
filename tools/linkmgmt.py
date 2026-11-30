@@ -853,7 +853,7 @@ def main():
     ap.add_argument("--selftest", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.selftest: return selftest()
-    if not a.no_banner: subprocess.run(["bash", "-c", f'source "{ROOT}/tools/lib.sh"; banner'])
+    if not a.no_banner: subprocess.run(["sh", "-c", 'ROOT=$1; . "$ROOT/tools/lib.sh"; banner', "sh", ROOT])
     if a.action == "certs": return print("\n" + CERT_HELP + "\n")
     if not os.path.exists(a.config): sys.exit(red(f"{a.config} not found (use -c)"))
     cfg = read_config(a.config)
