@@ -33,9 +33,12 @@
   <li>OpenSSL 3 (or LibreSSL) headers and libraries, used for scrypt hashing, randomness and TLS.
     macOS: <code>brew install openssl@3</code>. Debian/Ubuntu: <code>apt install libssl-dev</code>.</li>
   <li>Everything else (tomlc17, cJSON, uthash/utlist) is vendored in <code>src/vendor/</code>.</li>
+  <li>Python 3.8 or newer, as the <code>python3</code> command: the setup wizard, the tools and the stats panel run on it.</li>
   <li>On FreeBSD, OpenBSD and NetBSD, <code>make</code> is the BSD make and can't read the Makefile: install GNU make and type
     <code>gmake</code> wherever this page says <code>make</code>.
-    FreeBSD: <code>pkg install gmake python3</code> (the stats panel also needs <code>py3x-sqlite3</code>).
+    FreeBSD: <code>pkg install gmake python3</code> (the stats panel also needs <code>py3x-sqlite3</code>). A versioned package
+    such as <code>python312</code> alone gives only <code>python3.12</code>, and the tools then stop with
+    <code>env: python3: No such file or directory</code>; the <code>python3</code> package adds the missing command.
     OpenBSD: <code>pkg_add gmake python%3</code>. NetBSD: <code>pkgin install gmake python313</code>.
     OpenSSL (LibreSSL on OpenBSD) is part of the base system on all three.</li>
 </ul>
