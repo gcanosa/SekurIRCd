@@ -1,5 +1,6 @@
 name: CI
-# Every platform the website says SekurIRCd supports builds here and passes the unit tests and the integration suite.
+# Every platform the website says SekurIRCd supports builds here and passes the unit tests and the integration suite, and so do
+# Alpine (musl) and a sanitizer build.
 # A release (v* tag) needs all of these green. The container image (container/) is built and smoke-tested on x86-64 and arm64
 # in every run, and published to ghcr.io only from main and v* tags, after everything else has passed.
 on:
@@ -81,6 +82,44 @@ jobs:
       - run: make check
       - run: make itest
 
+  # Alpine: musl instead of glibc, BusyBox's tools, and no bash, so the scripts people run get run without it. In a plain
+  # container, as the runner's own uid: the tests must not run as root.
+  alpine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          docker run --rm --init -e UID_=$(id -u) -v "$PWD:/w" -w /w alpine:latest sh -c '
+            apk add --no-cache build-base linux-headers openssl-dev openssl python3 git procps &&
+            ! command -v bash &&
+            adduser -D -u $UID_ ci &&
+            su ci -c "make && make check && make itest && ./sekurircd status && tools/backup-config.sh /tmp </dev/null"'
+
+  # AddressSanitizer and UndefinedBehaviorSanitizer over the unit tests and the whole integration suite. Reports go to files,
+  # since a daemon's stderr is read by nobody, and any report fails the job. clang, because gcc's UBSan ignores log_path when
+  # ASan is linked in as well. Leak checking is off: shutdown leaves live links and remote users unfreed, and the unit tests
+  # never free what they build.
+  sanitizers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SAN: -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          mkdir "$RUNNER_TEMP/san"
+          export ASAN_OPTIONS="detect_leaks=0:log_path=$RUNNER_TEMP/san/asan"
+          export UBSAN_OPTIONS="log_path=$RUNNER_TEMP/san/ubsan:print_stacktrace=1"
+          build() { make "$@" CC=clang CFLAGS="-std=c11 -O1 -g -U_FORTIFY_SOURCE $SAN" LDFLAGS="$SAN"; }
+          build
+          build check
+          build itest
+      - name: sanitizer reports
+        if: always()
+        run: |
+          if [ -n "$(ls -A "$RUNNER_TEMP/san" 2>/dev/null)" ]; then head -n 200 "$RUNNER_TEMP"/san/*; exit 1; fi
+
   # The container image (container/): built natively on x86-64 and arm64, then the whole admin story is exercised in it
   # (container/smoke.sh: config wizard, ircd + services + panel, restart, rehash, graceful stop), and compose.yaml is checked.
   container:
@@ -107,7 +146,7 @@ jobs:
   # above and both image builds are green. One build per architecture on a native runner (no emulation), joined into one tag below.
   # The first publish creates the package private: make it public once (GitHub > Packages > sekurircd > Package settings).
   publish:
-    needs: [native, bsd, windows, container]
+    needs: [native, bsd, windows, alpine, sanitizers, container]
     if: github.event_name == 'push'
     strategy:
       matrix:

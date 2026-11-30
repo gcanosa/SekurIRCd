@@ -1,5 +1,12 @@
 # SekurIRCd
 
+[![CI](https://github.com/gcanosa/SekurIRCd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gcanosa/SekurIRCd/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/gcanosa/SekurIRCd?color=c792ea)](https://github.com/gcanosa/SekurIRCd/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-ff5fd7)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20FreeBSD%20%7C%20OpenBSD%20%7C%20NetBSD%20%7C%20Cygwin-7dcfff)](https://gcanosa.github.io/SekurIRCd/docs/install.html)
+[![Website](https://img.shields.io/badge/website-SekurIRCd-9ece6a)](https://gcanosa.github.io/SekurIRCd/)
+[![IRC](https://img.shields.io/badge/IRC-%23SekurNet%20on%20irc.sekurnet.org-ffcb6b)](#support--community)
+
 A small, **secure** IRC server written in C. One program, no runtime dependencies beyond OpenSSL, and it
 works with the clients you already use: weechat, irssi, The Lounge, Kiwi and other standard IRC clients.
 
