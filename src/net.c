@@ -2080,9 +2080,10 @@ int net_run(server_t *srv) {
      * run while the clients are still alive (it frees only the table, never the entries). Done after the sweep below it
      * read a freed client -- invisible normally, a crash with scribbled free memory. */
     alwayson_save(srv, 1); /* every always-on user, connected or not, comes back detached on the next start */
-    { /* detached always-on clients aren't in all_clients */
+    HASH_CLEAR(hh_uid, srv->by_uid);
+    { /* detached always-on clients and other servers' users aren't in all_clients */
         client_t *u, *tmp;
-        HASH_ITER(hh, srv->users, u, tmp) if (u->detached_at) { HASH_DEL(srv->users, u); client_free(u); }
+        HASH_ITER(hh, srv->users, u, tmp) if (u->detached_at || u->remote) { HASH_DEL(srv->users, u); client_free(u); }
     }
     HASH_CLEAR(hh, srv->users);
     HASH_CLEAR(hh_conn, srv->by_conn_id);
@@ -2117,7 +2118,9 @@ int net_run(server_t *srv) {
     while (lc) {
         link_conn_t *next = lc->next;
         for (int b = 0; b < lc->n_bots; b++) client_free(lc->bots[b]);
+        if (lc->ssl) SSL_free(lc->ssl);
         if (lc->fd >= 0) close(lc->fd);
+        free(lc->sbuf);
         free(lc);
         lc = next;
     }
