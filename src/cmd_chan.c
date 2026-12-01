@@ -107,16 +107,13 @@ static void send_join_burst(client_t *cl, channel_t *chan) {
         irc_build(line, sizeof line, NULL, 0, cl->srv->cfg.server.name, "MARKREAD", p, 2, NULL);
         client_send(cl, line);
     }
-    if (chan->topic[0]) {
+    if (chan->topic[0]) { /* no topic: say nothing on join (331 only answers TOPIC) */
         const char *pt[] = {chan->name};
         client_reply(cl, N_TOPIC, pt, 1, chan->topic);
         char tbuf[32];
         snprintf(tbuf, sizeof tbuf, "%ld", (long)chan->topic_time);
         const char *p3[] = {chan->name, chan->topic_setter, tbuf};
         client_reply(cl, N_TOPICWHOTIME, p3, 3, NULL);
-    } else {
-        const char *pt[] = {chan->name};
-        client_reply(cl, N_NOTOPIC, pt, 1, "No topic is set");
     }
     if (!(cl->caps & CAP_NO_IMPLICIT_NAMES)) send_names(cl, chan); /* draft/no-implicit-names: client will ask itself */
 }

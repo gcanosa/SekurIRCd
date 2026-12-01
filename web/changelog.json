@@ -3,6 +3,8 @@
     "tag": "Unreleased",
     "date": "",
     "changes": [
+      "JOIN: a channel with no topic no longer gets 331 (No topic is set) among the join replies, matching other IRC servers; clients printed it as an empty topic line. TOPIC <channel> still answers with it.",
+      "Web chat: /topic in a channel with no topic now says so; the reply used to be hidden.",
       "FreeBSD, OpenBSD and NetBSD: ./sekurircd and the scripts in tools/ no longer need bash. They run under the system's /bin/sh; before, ./sekurircd status on a box without bash stopped with \"env: bash: No such file or directory\".",
       "Stats panel: when its port is already taken (a second panel, for example one run by systemd), or its TLS certificate can't be loaded, ./sekurircd start-stats and restart-stats now report the failure. They used to say the panel was running while the new one died a moment later, and the old one kept serving with its old settings.",
       "/GNOTICE :<text> (IRC operators with the wallops privilege): an announcement to every user on every server, each getting \"[Announcement] text\" as a server notice. Detached always-on sessions and services are skipped. The colon is needed, so a text is never cut short. A leaf the hub limits to its own server (oper_scope = local) can't use it. Servers on 1.3.6 pass it on and deliver it; older ones ignore it.",

@@ -20,6 +20,14 @@ def test_no_implicit_names_and_pre_away():
         assert any(" 301 viewer pa :out for lunch" in l for l in w.say("WHOIS pa")), "away set before registration"
 
 
+def test_join_without_topic_sends_no_331():
+    with Server() as s:
+        c = s.client("nt")
+        r = c.say("JOIN #empty")
+        assert any(" 366 " in l for l in r) and not any(" 331 " in l or " 332 " in l for l in r), r
+        assert any(" 331 " in l for l in c.say("TOPIC #empty")), "asking still answers"
+
+
 def test_extended_monitor_without_shared_channel():
     with Server() as s:
         watcher = s.client("watcher", caps=["extended-monitor", "away-notify", "setname"])

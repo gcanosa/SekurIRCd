@@ -975,7 +975,7 @@
       if (bufs[key(p[1])]) bufs[key(p[1])].topicBy = "Set by " + p[2].split("!")[0] + (+p[3] ? " on " + new Date(p[3] * 1000).toLocaleString() : "");
       return key(p[1]) === key(active) && drawTopic();
     }
-    if (c === "329" || (c === "331" && bufs[key(p[1])])) return; // channel creation time, and "no topic" on join: not worth a line
+    if (c === "329" || (c === "331" && Date.now() - replyTo.at > 15000)) return; // channel creation time, and an unasked "no topic" (older servers send it on join)
     if (c === "TOPIC") { buf(p[0]).topic = p[1]; buf(p[0]).topicBy = "Set by " + m.nick + " on " + new Date().toLocaleString(); say(p[0], m.nick + " set the topic: " + p[1], "evt topic", meta); return key(p[0]) === key(active) && drawTopic(); }
     if (m.prefix.indexOf("@") > 0) hosts[key(m.nick)] = m.prefix.split("@")[1]; // keep the latest host of everyone we hear from
     if (c === "AWAY") { person(m.nick).away = p[0] || ""; return usersSoon(); } // away-notify: no text means they are back
@@ -1174,7 +1174,7 @@
       var ch = chanOf(a), why = a.join(" ");
       if (!ch) return say(active, "Use it in a channel tab, or name the channel: /" + cmd + " #channel ...", "err");
       if (cmd === "part") return send("PART " + ch + (why ? " :" + why : ""));
-      if (cmd === "topic") return send("TOPIC " + ch + (why ? " :" + why : ""));
+      if (cmd === "topic") return ask("TOPIC " + ch + (why ? " :" + why : ""));
       if (!a[0]) return say(active, "Usage: /kick [#channel] nick [reason]", "err");
       return send("KICK " + ch + " " + a[0] + " :" + (a.slice(1).join(" ") || "Kicked"));
     }
