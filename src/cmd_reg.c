@@ -192,10 +192,10 @@ void cmd_cap_notify_changes(server_t *srv, int old_accounts, int old_history) {
     if (accounts != old_accounts) {
         if (accounts) {
             char t302[160];
-            snprintf(t302, sizeof t302, "sasl=%s draft/account-registration=custom-account-name", sasl_mechs(srv));
-            cap_notify_send(srv, "NEW", t302, "sasl draft/account-registration", 0);
+            snprintf(t302, sizeof t302, "draft/account-registration=custom-account-name sasl=%s", sasl_mechs(srv)); /* alphabetical, draft/ ignored */
+            cap_notify_send(srv, "NEW", t302, "draft/account-registration sasl", 0);
         } else {
-            cap_notify_send(srv, "DEL", "sasl draft/account-registration", "sasl draft/account-registration", 0);
+            cap_notify_send(srv, "DEL", "draft/account-registration sasl", "draft/account-registration sasl", 0);
         }
     }
     if (history != old_history) {

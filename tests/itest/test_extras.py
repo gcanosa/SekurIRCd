@@ -1,3 +1,4 @@
+import re
 import struct
 from harness import Server
 
@@ -18,6 +19,26 @@ def test_no_implicit_names_and_pre_away():
         p.expect(r" 306 pa ")
         w = s.client("viewer")
         assert any(" 301 viewer pa :out for lunch" in l for l in w.say("WHOIS pa")), "away set before registration"
+
+
+def test_cap_ls_list_and_isupport_are_alphabetical():
+    def key(t):
+        t = t.split("=")[0]
+        return t[6:] if t.startswith("draft/") else t
+    def tokens(lines, pat):
+        return [w for l in lines if re.search(pat, l) for w in l.split(" :", 1)[-1].split()]
+    with Server() as s:
+        c = s.client("srt", register=False)
+        ls = tokens(c.say("CAP LS 302"), r" CAP \* LS ")
+        c.send("NICK srt")
+        c.send("USER srt 0 * :x")
+        c.send("CAP END")
+        c.expect(r" 001 ")
+        lst = c.say("CAP LIST")
+        iso = c.say("VERSION")
+        for name, toks in (("CAP LS", ls), ("CAP LIST", tokens(lst, r" CAP srt LIST ")),
+                           ("005", [w for l in iso if " 005 srt " in l for w in l.split(" 005 srt ", 1)[1].split(" :")[0].split()])):
+            assert toks and [key(t) for t in toks] == sorted(key(t) for t in toks), (name, toks)
 
 
 def test_join_without_topic_sends_no_331():

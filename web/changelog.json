@@ -3,6 +3,7 @@
     "tag": "Unreleased",
     "date": "",
     "changes": [
+      "CAP LS, CAP LIST and 005 (RPL_ISUPPORT) are kept in alphabetical order, and the CAP NEW/DEL notice for SASL and account registration now is too (it listed sasl first). A test checks the order. Found by Koragg (https://github.com/KoraggKnightWolf).",
       "JOIN: a channel with no topic no longer gets 331 (No topic is set) among the join replies, matching other IRC servers; clients printed it as an empty topic line. TOPIC <channel> still answers with it.",
       "Web chat: /topic in a channel with no topic now says so; the reply used to be hidden.",
       "FreeBSD, OpenBSD and NetBSD: ./sekurircd and the scripts in tools/ no longer need bash. They run under the system's /bin/sh; before, ./sekurircd status on a box without bash stopped with \"env: bash: No such file or directory\".",
