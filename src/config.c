@@ -1235,6 +1235,7 @@ static int build_config(toml_node_t *raw, const char *path, config_t *out,
         if (cfg_get_bool(w, "enabled", 0, &out->websocket.enabled, errbuf, errbufsz, "websocket.enabled")) return -1;
         if (cfg_get_int(w, "port", 8080, &out->websocket.port, errbuf, errbufsz, "websocket.port")) return -1;
         if (cfg_get_bool(w, "tls", 0, &out->websocket.tls, errbuf, errbufsz, "websocket.tls")) return -1;
+        if (cfg_get_bool(w, "request_client_cert", 0, &out->websocket.request_client_cert, errbuf, errbufsz, "websocket.request_client_cert")) return -1;
         if (cfg_get_str_array(w, "trusted_proxies", out->websocket.trusted_proxies, CFG_MAX_HOSTS_PER_WEBIRC, &out->websocket.n_trusted_proxies, errbuf, errbufsz, "websocket.trusted_proxies")) return -1;
         NORM_MASKS(out->websocket.trusted_proxies, out->websocket.n_trusted_proxies, "[websocket] trusted_proxies");
         if (cfg_get_str_array(w, "allowed_origins", out->websocket.allowed_origins, CFG_MAX_HOSTS_PER_WEBIRC, &out->websocket.n_allowed_origins, errbuf, errbufsz, "websocket.allowed_origins")) return -1;

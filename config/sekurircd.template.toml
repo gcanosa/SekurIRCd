@@ -108,6 +108,11 @@ port = 8080
 # [optional] wss:// with the [tls] certificate (needs [tls] enabled). Or put a
 # reverse proxy in front that does TLS.
 tls = false
+# [optional] With tls on: ask browsers for a client certificate too, when
+# [tls] request_client_cert is on. Keep it off: Chrome fails to connect when a
+# WebSocket is asked for one. Only for non-browser clients that log in with
+# SASL EXTERNAL over wss://.
+request_client_cert = false
 # [optional] Reverse proxies whose X-Forwarded-For / X-Real-IP is trusted for
 # the real client address; anyone else's header is ignored.
 #trusted_proxies = ["127.0.0.1"]

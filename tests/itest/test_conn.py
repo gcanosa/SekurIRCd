@@ -204,3 +204,38 @@ def test_webirc_secure_and_forwarded_https_grant_z():
         sock.sendall(ws_frame("MODE wsz"))
         out, _ = ws_parse(ws_read(sock, 0.8))
         assert any(" 221 wsz " in t and "z" in t.split()[-1] for o, t in frames + out), (frames + out)[-3:]
+
+
+def test_wss_asks_for_client_cert_only_when_told():
+    # [tls] request_client_cert asks on the TLS port; the WebSocket port shares that certificate but asks
+    # only with [websocket] request_client_cert (Chrome fails a WebSocket that is asked for one)
+    import tempfile
+    d = tempfile.mkdtemp(prefix="itest-cert-")
+    crt, key = make_cert(d)
+    sub = os.path.join(d, "client"); os.mkdir(sub)
+    ccrt, ckey = make_cert(sub)
+
+    def wrap(port):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.load_cert_chain(ccrt, ckey)
+        return ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=3), server_hostname="localhost")
+
+    def sent_cert(ws_ask):
+        s = Server(cfg={"tls": {"enabled": True, "port": 0, "cert_file": crt, "key_file": key, "request_client_cert": True},
+                        "websocket": {"enabled": True, "port": 0, "tls": True, "request_client_cert": ws_ask}})
+        s.cfg["tls"]["port"] = s.tls_port
+        s.cfg["websocket"]["port"] = s.ws_port
+        with s:
+            tls = wrap(s.ws_port)
+            ws_connect(0, sock=tls)
+            ws_session(tls, "wsc")
+            tls.sendall(ws_frame("WHOIS wsc"))
+            ws_out, _ = ws_parse(ws_read(tls, 0.8))
+            irc = Client(0, "ircc", sock=wrap(s.tls_port))
+            irc_out = irc.say("WHOIS ircc", 0.8)
+        return any(" 276 " in t for o, t in ws_out), any(" 276 " in l for l in irc_out)
+
+    assert sent_cert(False) == (False, True), "wss not asked, the TLS port still asked"
+    assert sent_cert(True) == (True, True), "both asked"

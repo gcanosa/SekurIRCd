@@ -133,6 +133,7 @@ typedef struct {
     int enabled;
     int port;
     int tls;                                            /* wss: reuse the [tls] certificate on this port */
+    int request_client_cert;                            /* wss: ask for a client cert like [tls] does; off: Chrome fails a WebSocket that is asked */
     char trusted_proxies[CFG_MAX_HOSTS_PER_WEBIRC][CFG_MASK]; /* reverse proxies whose X-Forwarded-For is believed */
     int n_trusted_proxies;
     char allowed_origins[CFG_MAX_HOSTS_PER_WEBIRC][CFG_MASK]; /* Origin globs; empty = any origin */

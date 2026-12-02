@@ -910,6 +910,9 @@ static void accept_clients(server_t *srv, int listen_fd, int mode) {
             snprintf(cl->quit_reason, sizeof cl->quit_reason, "TLS setup failed");
             continue;
         }
+        /* wss shares tls_ctx, which may ask for a client certificate ([tls] request_client_cert);
+         * Chrome fails a WebSocket that is asked, so the WebSocket port asks only when told to. */
+        if (cl->ws && !srv->cfg.websocket.request_client_cert) SSL_set_verify(cl->ssl, SSL_VERIFY_NONE, NULL);
         cl->tls_handshaking = 1;
         log_debug("net", "TLS connection from %s:%d (fd=%d)", cl->ip, cl->port, cl->fd);
         tls_try_handshake(cl); /* often completes (or fails) in the same event as accept() */
