@@ -15,6 +15,10 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # The integration suite runs this many tests at a time (tests/itest/run.py -j): a test is mostly waiting on sockets and
+  # timers, so 4 at once cut a job from ~40 minutes to ~10 on a 4-core runner.
+  ITEST_JOBS: 4
 
 jobs:
   # Linux x86-64, Linux arm64, macOS arm64: the runner's own toolchain.
@@ -57,6 +61,8 @@ jobs:
         with:
           operating_system: ${{ matrix.os }}
           version: ${{ matrix.version }}
+          cpu_count: 4  # the runner's cores (the VM gets 2 by default), for ITEST_JOBS
+          environment_variables: ITEST_JOBS
       - run: ${{ matrix.deps }}
       - run: gmake -k -j2
       - run: gmake check
@@ -90,11 +96,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: |
-          docker run --rm --init -e UID_=$(id -u) -v "$PWD:/w" -w /w alpine:latest sh -c '
+          docker run --rm --init -e UID_=$(id -u) -e ITEST_JOBS -v "$PWD:/w" -w /w alpine:latest sh -c '
             apk add --no-cache build-base linux-headers openssl-dev openssl python3 git procps &&
             ! command -v bash &&
             adduser -D -u $UID_ ci &&
-            su ci -c "make && make check && make itest && ./sekurircd status && tools/backup-config.sh /tmp </dev/null"'
+            su ci -c "make && make check && ITEST_JOBS=$ITEST_JOBS make itest && ./sekurircd status && tools/backup-config.sh /tmp </dev/null"'
 
   # AddressSanitizer (leaks included) and UndefinedBehaviorSanitizer over the unit tests and the whole integration suite.
   # Reports go to files, since a daemon's stderr is read by nobody, and any report fails the job. clang, because gcc's UBSan

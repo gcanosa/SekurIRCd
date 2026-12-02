@@ -78,7 +78,7 @@ Running it as a service, upgrading, and every option are in the [install guide](
 ## Contributing
 
 `make check` runs the unit tests and `python3 tests/itest/run.py` runs the integration suite, which starts real
-servers. `make debug` builds an ASan + UBSan binary.
+servers, up to 4 tests at a time (`-j N` or `ITEST_JOBS` to change that, `-j 1` for one after another). `make debug` builds an ASan + UBSan binary.
 
 ## License
 

@@ -31,13 +31,29 @@ def cleanup_temp():
         shutil.rmtree(_made.pop(), ignore_errors=True)
 
 
+# run.py -j: each worker gets its own port range ("lo:hi", ITEST_PORTS), so tests running side by side never pick the same port
+# between choosing it and the daemon binding it. Walked from a random start; ports in use are skipped.
+_range = [int(x) for x in os.environ["ITEST_PORTS"].split(":")] if os.environ.get("ITEST_PORTS") else None
+_next = [0]
+
+
 def free_port():
     """A port nobody is listening on, and never the same one twice in a row of servers: the kernel can hand a just-closed port
     to the next bind(0), which put a hub's link port on its client port and a leaf's TLS handshake got plain text back."""
     while True:
         s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        p = s.getsockname()[1]
+        if _range:
+            lo, hi = _range
+            _next[0] = _next[0] or lo + int.from_bytes(os.urandom(2), "big") % (hi - lo)
+            p, _next[0] = _next[0], lo + (_next[0] + 1 - lo) % (hi - lo)
+            try:
+                s.bind(("127.0.0.1", p))
+            except OSError:
+                s.close()
+                continue
+        else:
+            s.bind(("127.0.0.1", 0))
+            p = s.getsockname()[1]
         s.close()
         if p not in _ports:
             if len(_ports) > 5000:
