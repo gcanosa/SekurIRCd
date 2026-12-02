@@ -22,9 +22,9 @@
 #include <unistd.h>
 
 static const char *DEFAULT_RESERVED_NICKS[] = {
-    "nickserv", "chanserv", "operserv", "memoserv", "hostserv", "botserv",
+    "nickserv", "chanserv", "operserv", "memoserv", "hostserv", "botserv", "groupserv",
 };
-#define N_DEFAULT_RESERVED_NICKS 6
+#define N_DEFAULT_RESERVED_NICKS 7
 
 static const char *VALID_LEVELS[] = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"};
 static int is_valid_level(const char *s) {

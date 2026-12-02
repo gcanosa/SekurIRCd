@@ -571,7 +571,7 @@ static void test_config_defaults(void) {
     assert(strcmp(cfg.server.name, "sekuri") == 0);
     assert(cfg.server.port == 6667);
     assert(cfg.security.max_nick_length == 30);
-    assert(cfg.security.n_reserved_nicks == 6);
+    assert(cfg.security.n_reserved_nicks == 7); /* the services bots, groupserv included */
     assert(cfg.logging.enabled == 1);
 }
 

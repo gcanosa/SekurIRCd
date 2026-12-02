@@ -43,6 +43,13 @@ void accounts_free(account_store_t *st);
 
 /* True if `name` (case-insensitive) is already registered. */
 int accounts_exists(account_store_t *st, const char *name);
+/* The account's own record, for a service that keeps its data on it (MemoServ's "memos", "memo_ignore", "memo_notify"),
+ * or NULL. After editing it, accounts_changed persists it. Dropping the account drops that data with it. */
+cJSON *accounts_record(account_store_t *st, const char *name);
+/* A new record {name, created_at} under `name` (the caller checked it doesn't exist); accounts_changed persists it. Used for
+ * the account itself (accounts_register_hashed) and by GroupServ, whose groups file is the same kind of store. */
+cJSON *accounts_create(account_store_t *st, const char *name);
+void accounts_changed(account_store_t *st, cJSON *rec);
 /* Number of registered accounts (for [accounts] max_accounts). */
 int accounts_count(account_store_t *st);
 /* Register `name` with an already-computed crypto_hash_password string,

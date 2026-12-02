@@ -57,7 +57,7 @@ make clean</pre>
 <h2 id="makeconf">create the config</h2>
 <p>The quickest way is to let SekurIRCd ask. <code>tools/makeconf.py</code> asks about the server, TLS, cloaking, operators and services.
   It then writes a complete <code>config/sekurircd.toml</code>, a <code>config/protection.toml</code> if you turn on the
-  Protection bundle, and, if you want NickServ and ChanServ, a <code>services/services.toml</code> whose link settings match it. <code>bin/sekurircd --makeconf</code> runs the same tool.
+  Protection bundle, and, if you want NickServ, ChanServ, MemoServ and GroupServ, a <code>services/services.toml</code> whose link settings match it. <code>bin/sekurircd --makeconf</code> runs the same tool.
   It first asks what the machine runs: the usual setup (services next to the server), a server whose services run on another machine (it writes the TLS link for them and a ready
   <code>services-remote.toml</code> to copy there, with the certificate fingerprint filled in), or only the services daemon (just <code>services.toml</code>, no ircd).
   <a href="configuration.html#remote-services">Services on their own machine</a> has the details.</p>
@@ -100,7 +100,7 @@ QUIT</pre>
 <h2>start/stop/status script</h2>
 <p>The repo root ships a small wrapper, <code>./sekurircd</code>, that runs both daemons in the background with the right flags and pidfiles, so you
   don't manage them by hand:</p>
-<pre>./sekurircd start     # sekurircd, plus services (NickServ + ChanServ) if services/services.toml exists
+<pre>./sekurircd start     # sekurircd, plus services (NickServ, ChanServ, MemoServ, GroupServ) if services/services.toml exists
 ./sekurircd status    # running/stopped for each, with pid
 ./sekurircd restart   # stop both, wait, start both
 ./sekurircd stop      # stops services first, then sekurircd (graceful)</pre>
@@ -173,7 +173,7 @@ systemctl --user enable --now netstats</pre>
   <code>UNITDIR</code> on the <code>make</code> command line to relocate any of it.</p>
 
 <h2 id="containers">containers (podman, docker)</h2>
-<p>A prebuilt image with the ircd, services (NickServ + ChanServ), the stats panel and the config tools: <code>ghcr.io/gcanosa/sekurircd</code>,
+<p>A prebuilt image with the ircd, services (NickServ, ChanServ, MemoServ, GroupServ), the stats panel and the config tools: <code>ghcr.io/gcanosa/sekurircd</code>,
   for <strong>x86-64 and arm64</strong> (a Raspberry Pi 3, 4 or 5 on a 64-bit OS pulls it instead of compiling). CI builds it on both architectures,
   runs a smoke test in it (config wizard, ircd + services + panel, restart, rehash, graceful stop) and publishes it only after every platform above passes.
   32-bit ARM (armv7) is not supported.</p>
@@ -225,7 +225,7 @@ container/setup.sh logs ircd                    # follow a log (ircd | services 
 <div class="tablewrap"><table>
 <tr><th>Container</th><th>What happens when you stop or restart it</th></tr>
 <tr><td><code>ircd</code></td><td>A graceful shutdown: <strong>every user is disconnected</strong> and linked servers see a split. Always-on sessions come back with it, and services reconnect to it by themselves.</td></tr>
-<tr><td><code>services</code></td><td>NickServ and ChanServ are gone for a few seconds (no registering or identifying meanwhile). <strong>Nobody is disconnected.</strong></td></tr>
+<tr><td><code>services</code></td><td>NickServ, ChanServ, MemoServ and GroupServ are gone for a few seconds (no registering or identifying meanwhile). <strong>Nobody is disconnected.</strong></td></tr>
 <tr><td><code>stats</code></td><td>Only the dashboard stops. The network is not affected.</td></tr>
 </table></div>
 <ul>
@@ -315,7 +315,7 @@ Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -D
   <code>wsl.exe -d Ubuntu -- sleep infinity</code>. With systemd on, that starts the daemons too.</p>
 
 <h2>next</h2>
-<p>Continue with <a href="configuration.html">configuration</a>, or set up <a href="chanserv.html">services (NickServ + ChanServ)</a>.</p>
+<p>Continue with <a href="configuration.html">configuration</a>, or set up <a href="chanserv.html">services (NickServ, ChanServ, MemoServ, GroupServ)</a>.</p>
 </main>
 </div>
 <footer id="site-footer"></footer>

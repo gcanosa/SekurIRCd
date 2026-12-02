@@ -102,7 +102,7 @@ run_wizard() {
 write_units() {
   mkdir -p "$UNITDIR"
   unit ircd     "SekurIRCd IRC server"                        ""                      >"$(unit_file ircd)"
-  unit services "SekurIRCd services (NickServ + ChanServ)"    services/services.toml >"$(unit_file services)"
+  unit services "SekurIRCd services (NickServ, ChanServ, MemoServ, GroupServ)"    services/services.toml >"$(unit_file services)"
   unit stats    "SekurIRCd network stats panel"               stats/stats.toml        >"$(unit_file stats)"
   systemctl --user daemon-reload
   systemctl --user cat sekurircd-ircd.service >/dev/null 2>&1 \

@@ -526,6 +526,17 @@ static void to_services(server_t *srv, const char *line) {
     else netsync_svcrelay(srv, a->uid, line);
 }
 
+/* MemoServ, when it is on the network, answers with a "leave a memo" notice if `nick` is registered (it rate-limits, and
+ * [memoserv] offline_hint turns it off). Services from before MemoServ never introduce it, so they are never asked. */
+void services_offline_hint(server_t *srv, client_t *cl, const char *nick) {
+    client_t *ms = server_find_user(srv, "MemoServ"); /* ponytail: found by its default nick; a renamed MemoServ gets no hints */
+    if (!ms || !ms->is_service || !cl->uid[0] || !irc_valid_nick(nick, 30)) return;
+    char line[200];
+    irc_build(line, sizeof line, NULL, 0, NULL, "SVCOFFLINE", (const char *[]){cl->uid, nick}, 2, NULL);
+    if (ms->link_conn) link_forward_line(ms->link_conn, line);
+    else netsync_svcrelay(srv, ms->uid, line);
+}
+
 static const char *sasl_mechs(server_t *srv) {
     /* EXTERNAL only works if the TLS listener asks for client certificates */
     return srv->cfg.tls.enabled && srv->cfg.tls.request_client_cert ? "PLAIN,SCRAM-SHA-256,EXTERNAL" : "PLAIN,SCRAM-SHA-256";

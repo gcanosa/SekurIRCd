@@ -86,6 +86,10 @@ static const cmd_entry_t DISPATCH[] = {
     {"NICKSERV", cmd_service_alias, 1, 1, 0},
     {"CS", cmd_service_alias, 1, 1, 0},
     {"CHANSERV", cmd_service_alias, 1, 1, 0},
+    {"MS", cmd_service_alias, 1, 1, 0},
+    {"MEMOSERV", cmd_service_alias, 1, 1, 0},
+    {"GS", cmd_service_alias, 1, 1, 0},
+    {"GROUPSERV", cmd_service_alias, 1, 1, 0},
 
     {"JOIN", cmd_join, 1, 1, 0},
     {"PART", cmd_part, 1, 1, 0},

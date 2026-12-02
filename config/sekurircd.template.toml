@@ -22,7 +22,8 @@
 #    protection.toml     the Protection bundle: caps, floods, spam, DNSBL,
 #                        proxy scanner (config/protection.template.toml)
 #    spamfilters.conf    regex spam rules (config/spamfilters.template.conf)
-#    ../services/services.toml   NickServ + ChanServ, network-wide [[opers]]
+#    ../services/services.toml   NickServ, ChanServ, MemoServ, GroupServ,
+#                                network-wide [[opers]]
 #
 #  Contents:
 #    include  [server]  [tls]  [websocket]  [security]  [messages]  [channels]
@@ -173,7 +174,7 @@ ident_timeout = 3.0
 # e.g. klines_file = "klines.json"
 klines_file = ""
 # [optional] Nicks no local client may take, so nobody poses as a service.
-reserved_nicks = ["nickserv", "chanserv", "operserv", "memoserv", "hostserv", "botserv"]
+reserved_nicks = ["nickserv", "chanserv", "operserv", "memoserv", "hostserv", "botserv", "groupserv"]
 # [optional] Modes every client gets on connect (self modes only: i w d T s B
 # g Z p I R D; never o).
 default_user_modes = "iw"
@@ -440,9 +441,10 @@ backup_count = 5
 # =============================================================================
 #  [links] -- server linking and services
 # =============================================================================
-# Needed for a network of servers and for services (NickServ + ChanServ link in
-# like a server). Each server needs its own name and sid and the same
-# host_masking_secret. tools/linkmgmt.py adds, edits and tests links for you.
+# Needed for a network of servers and for services (NickServ, ChanServ,
+# MemoServ and GroupServ link in like a server). Each server needs its own
+# name and sid and the same host_masking_secret. tools/linkmgmt.py adds,
+# edits and tests links for you.
 [links]
 # [optional] Turn the link listener / dialing on.
 enabled = false

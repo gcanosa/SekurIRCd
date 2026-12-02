@@ -255,7 +255,9 @@ static const help_entry_t HELP_TABLE[] = {
                 "Finish a registration that needs its email confirmed: the code was mailed to the address given to "
                 "REGISTER. The account works, and you are logged in, once it matches. Also: /msg NickServ VERIFY <code>."}},
     {"NS", {"NS <command> [args...]",
-            "Shorthand for /msg NickServ <command> (also NICKSERV); CS and CHANSERV do the same for ChanServ. "
+            "Shorthand for /msg NickServ <command> (also NICKSERV); CS and CHANSERV do the same for ChanServ, MS and MEMOSERV for MemoServ "
+            "(memos: messages left for a registered user who is offline -- /MS HELP), GS and GROUPSERV for GroupServ "
+            "(groups of accounts, e.g. !staff, usable in ChanServ access lists -- /GS HELP). "
             "/NS HELP lists the NickServ commands: REGISTER, IDENTIFY, GHOST, REGAIN, RESETPASS, GROUP, SET, DROP and more."}},
     {"AUTHENTICATE", {"AUTHENTICATE PLAIN|SCRAM-SHA-256|EXTERNAL",
                        "SASL login to an existing account -- normally sent by your client automatically "

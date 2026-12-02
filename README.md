@@ -18,8 +18,8 @@ works with the clients you already use: weechat, irssi, The Lounge, Kiwi and oth
   protection layer (DNSBL blacklists and an open-proxy scanner).
 - **Modern.** IRCv3 (chat history, multiline messages, SASL, read markers and more), IPv6, WebSocket, and a web
   chat client that ships with the server.
-- **Accounts and services included.** NickServ and ChanServ run as one process for the whole network. Turn on
-  *always-on* and your nick stays in its channels while you are offline.
+- **Accounts and services included.** NickServ, ChanServ, MemoServ and GroupServ run as one process for the whole network.
+  Turn on *always-on* and your nick stays in its channels while you are offline, or leave a memo for someone who is.
 - **Grows with you.** Link several servers into a network (hub and leaves over TLS), and decide how far each
   leaf's IRC operators can reach.
 - **Easy to run.** A setup wizard writes your config, one wrapper script starts and stops everything, and an
@@ -48,7 +48,7 @@ Running it as a service, upgrading, and every option are in the [install guide](
 | | |
 |---|---|
 | `bin/sekurircd` | the IRC server |
-| `bin/services` | NickServ + ChanServ, one process for the whole network |
+| `bin/services` | NickServ, ChanServ, MemoServ and GroupServ, one process for the whole network |
 | `web/` | the project website and the browser chat client |
 | `stats/` | the optional stats dashboard |
 | `tools/` | the config wizard, link manager, config checker and upgrader |
@@ -63,7 +63,7 @@ Running it as a service, upgrading, and every option are in the [install guide](
 | [Config wizard](https://gcanosa.github.io/SekurIRCd/docs/wizard.html) | build a ready config in your browser |
 | [Commands & modes](https://gcanosa.github.io/SekurIRCd/docs/commands.html) | user and operator commands, channel and user modes |
 | [IRCv3 & SASL](https://gcanosa.github.io/SekurIRCd/docs/ircv3.html) | capabilities, accounts, SASL PLAIN and EXTERNAL |
-| [Services](https://gcanosa.github.io/SekurIRCd/docs/chanserv.html) | NickServ and ChanServ |
+| [Services](https://gcanosa.github.io/SekurIRCd/docs/chanserv.html) | NickServ, ChanServ, MemoServ and GroupServ |
 | [Protection bundle](https://gcanosa.github.io/SekurIRCd/docs/protection.html) | DNSBL, proxy scanner, connection limits |
 | [Stats panel](https://gcanosa.github.io/SekurIRCd/docs/stats.html) | the admin dashboard |
 | [Web chat](https://gcanosa.github.io/SekurIRCd/docs/webchat.html) | the browser client |

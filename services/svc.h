@@ -2,6 +2,7 @@
 #ifndef SEKURIRCD_SVC_H
 #define SEKURIRCD_SVC_H
 
+#include "../src/accounts.h"
 #include "../src/proto.h"
 #include "../src/tomlx.h"
 
@@ -43,6 +44,22 @@ const char *ns_account_of(const char *nick);
 void ns_tick(void);    /* once a second: enforcement deadlines, SASL timeouts, store flush */
 void ns_shutdown(void); /* flush and free */
 int ns_account_count(void); /* registered accounts, -1 with NickServ off */
+account_store_t *ns_accounts(void); /* the account database (MemoServ keeps memos on the records), NULL with NickServ off */
+/* cb(nick) for every connection logged in to `account` right now. */
+void ns_each_login(const char *account, void (*cb)(const char *nick, void *ctx), void *ctx);
+const char *ns_nick_of_uid(const char *uid); /* a user's current nick, or NULL */
+int ns_is_admin_account(const char *account); /* [nickserv] admins */
+
+/* memoserv.c -------------------------------------------------------------------------------------------------- */
+int ms_config(toml_node_t *raw, char *err, size_t errsz); /* [memoserv] */
+void *ms_save(void);
+void ms_restore(void *old);
+void ms_rehashed(void *old, char *kept, size_t keptsz);
+void ms_session_start(void); /* introduce MemoServ */
+int ms_privmsg(const char *target, const char *from_nick, const char *text); /* 1 if `target` is MemoServ */
+void ms_login(const char *nick, const char *account); /* a real login (not a services-restart resend): "you have N new memos" */
+/* SVCOFFLINE <uid> <nick>: a PRIVMSG from <uid> to <nick> found nobody. A registered <nick>: "leave a memo" to the sender. */
+void ms_offline(irc_message_t *msg);
 
 /* chanserv.c: HELP for a service. One entry per command: '|'-separated names ("SET MLOCK|MLOCK"), a one-line summary
  * for the command list, and the detailed text ('\n' between lines). HELP alone lists the commands; HELP <cmd> [sub]
@@ -56,6 +73,39 @@ int cs_registered_count(void);
 /* An account was dropped (DROP, FDROP, expiry): it is no channel's founder, access entry or successor any more, so whoever
  * registers that name next inherits nothing. Returns how many channels changed. */
 int cs_account_dropped(const char *account);
+/* MemoServ SEND #chan: cb(account, level) for the founder account (level 'F') and every =account ACCESS entry (v h o a q).
+ * -1 if the channel isn't registered. */
+int cs_chan_accounts(const char *chan, void (*cb)(const char *account, char level, void *ctx), void *ctx);
+/* GroupServ: a group was dropped -- its !group ACCESS entries go, so a group registered later under that name inherits nothing. */
+int cs_group_dropped(const char *group);
+/* GroupServ: the group's members changed -- channels that list it apply their ACCESS modes again to who is there. */
+void cs_group_changed(const char *group);
+/* GroupServ LISTCHANS: cb(channel, level) for each registered channel with an ACCESS entry for `group`. */
+void cs_group_chans(const char *group, void (*cb)(const char *chan, const char *level, void *ctx), void *ctx);
+
+/* groupserv.c ------------------------------------------------------------------------------------------------ */
+/* Groups of accounts ("!staff"): one entry in ChanServ ACCESS (or MemoServ SEND) for all of them. */
+#define GS_ROLE_MEMBER 1
+#define GS_ROLE_MANAGER 2
+#define GS_ROLE_FOUNDER 3
+int gs_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz); /* [groupserv] */
+void *gs_save(void);
+void gs_restore(void *old);
+void gs_rehashed(void *old, char *kept, size_t keptsz);
+int gs_start(char *err, size_t errsz); /* load groupserv.json; -1 + err if it exists but can't be read */
+void gs_session_start(void);           /* introduce GroupServ */
+int gs_privmsg(const char *target, const char *from_nick, const char *text);
+void gs_tick(void);                    /* flush */
+void gs_shutdown(void);
+int gs_enabled(void);                  /* introduced: groups exist and can be used */
+/* The group's role for `account` (GS_ROLE_*), 0 = not a member or no such group. `group` includes the '!'. */
+int gs_role(const char *group, const char *account);
+int gs_exists(const char *group);
+const char *gs_display_name(const char *group); /* as registered, or NULL */
+/* Up to `max` member accounts of `group`; returns how many. */
+int gs_members(const char *group, char (*out)[64], int max);
+/* An account was dropped: out of every group; a group it founded passes to its oldest manager, else member, else is dropped. */
+void gs_account_dropped(const char *account);
 
 /* tlslink.c -- TLS on the link to the hub ([link] tls = true), so services can run on another machine than the hub. */
 struct ssl_st;

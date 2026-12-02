@@ -1,6 +1,11 @@
 import time
 from harness import Server, ChanServ
-from test_accounts2 import ns
+from test_accounts2 import ns as _ns
+
+
+def ns(c, line, *a, **k):
+    return [l.replace("\x02", "") for l in _ns(c, line, *a, **k)]
+
 
 PW = "svcsecret"
 
@@ -17,7 +22,7 @@ def cs(c, line, wait=1.0):
     c.drain(0.05)
     c.send(f"PRIVMSG ChanServ :{line}")
     time.sleep(wait)
-    return [l for l in c.drain(0.2) if "ChanServ" in l or "NOTICE" in l]
+    return [l.replace("\x02", "") for l in c.drain(0.2) if "ChanServ" in l or "NOTICE" in l]  # help text without its bold
 
 
 def account_client(s, nick, account):
@@ -171,6 +176,11 @@ def test_help_per_command():
     s = net()
     with s, ChanServ(s, s.link_port, password=PW):
         c = s.client("helper")
+        c.drain(0.05)
+        c.send("PRIVMSG ChanServ :HELP ACCESS")
+        time.sleep(1.0)
+        bold = c.drain(0.2)  # raw: the labels and command names are bold (\x02); cs()/ns() strip it
+        assert any("\x02Syntax:\x02" in l for l in bold) and any("\x02Example" in l for l in bold), bold
         r = cs(c, "HELP")
         assert any("HELP <command>" in l for l in r) and any("ACCESS" in l for l in r), r
         assert not any("Syntax:" in l for l in r), "HELP alone is the short list"

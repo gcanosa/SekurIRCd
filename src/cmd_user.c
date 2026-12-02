@@ -605,7 +605,7 @@ static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char
          * under the same nick). */
         if (dst && !dst->registered) dst = NULL;
         if (!dst) {
-            if (!is_notice) err_no_such_nick(cl, target);
+            if (!is_notice) { err_no_such_nick(cl, target); services_offline_hint(srv, cl, target); }
             return;
         }
         if (!dst->remote && !pm_target_ok(cl, dst, textbuf, is_notice)) return;
@@ -755,7 +755,8 @@ void cmd_service_alias(server_t *srv, client_t *cl, irc_message_t *msg) {
         strncat(text, msg->params[i], sizeof text - strlen(text) - 1);
     }
     irc_message_t m = *msg;
-    m.params[0] = (char *)(msg->command[0] == 'N' ? "NickServ" : "ChanServ");
+    const char c0 = msg->command[0];
+    m.params[0] = (char *)(c0 == 'N' ? "NickServ" : c0 == 'M' ? "MemoServ" : c0 == 'G' ? "GroupServ" : "ChanServ");
     m.params[1] = text;
     m.nparams = 2;
     send_msg(srv, cl, &m, "PRIVMSG", 0);

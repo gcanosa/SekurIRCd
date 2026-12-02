@@ -177,7 +177,7 @@ footer{color:var(--muted);font-size:12px;padding:32px 0 40px;text-align:center}
 </section>
 
 <section id="services">
-  <h2>Services</h2><p class="sub">NickServ and ChanServ: availability and growth.</p>
+  <h2>Services</h2><p class="sub">NickServ, ChanServ, MemoServ and GroupServ: availability and growth.</p>
   <div class="grid g6" id="svcTiles"></div>
   <div class="grid g11" style="margin-top:14px">
     <div class="card"><h3>Registered accounts</h3><p class="note">Total, end of each day</p><div class="chart" id="accChart"></div></div>
@@ -360,7 +360,7 @@ function mapView(){
     svgEl('path',{d:dp,fill:'none',stroke:down?'var(--crit)':l.kind==='hub'?'var(--ink-2)':l.kind==='services'?'var(--s3)':'var(--s1)','stroke-width':u(l.kind==='hub'?2.4:1.3),opacity:down?1:l.kind==='hub'?.9:.6,'stroke-dasharray':down?`${u(4)} ${u(3)}`:null,'stroke-linecap':'round'},arcs);
     svgEl('path',{d:dp,fill:'none',stroke:'transparent','stroke-width':u(9),'data-tip':t},arcs)});
   const draw=name=>{const p=pos[name];if(!p)return;const s=byName[name],isSvc=name==='services',l=isSvc?svcLink:linkOf(name),down=isSvc?!D.services.up:(s&&!s.present),hub=s&&s.hub;
-    const t=isSvc?`<b>Services</b><br>NickServ + ChanServ, linked to ${esc(short(svcLink.b))}`:`<b>${esc(name)}</b><br>${hub?'Hub':'Leaf'}${s.loc?' · '+esc(s.loc):''}<br>${down?'<span class="down">Split '+(lastOut(l)?ago(T(lastOut(l)[0])):'')+'</span>':fmt(s.users)+' users'}`;
+    const t=isSvc?`<b>Services</b><br>NickServ, ChanServ, MemoServ, GroupServ, linked to ${esc(short(svcLink.b))}`:`<b>${esc(name)}</b><br>${hub?'Hub':'Leaf'}${s.loc?' · '+esc(s.loc):''}<br>${down?'<span class="down">Split '+(lastOut(l)?ago(T(lastOut(l)[0])):'')+'</span>':fmt(s.users)+' users'}`;
     if(hub){const r=u(6.5);svgEl('rect',{x:p[0]-r,y:p[1]-r,width:2*r,height:2*r,rx:u(2),fill:down?'var(--crit)':'var(--ink)',stroke:'var(--surface)','stroke-width':u(1.5),transform:`rotate(45 ${p[0]} ${p[1]})`,'data-tip':t},nodes)}
     else{const r=u(isSvc?4.5:3+Math.sqrt(Math.max(s?s.users:0,100)/350));
       if(down)svgEl('circle',{cx:p[0],cy:p[1],r:r*2.2,fill:'var(--crit)',opacity:.18},nodes);
@@ -425,7 +425,7 @@ function clients(){
 function svcTiles(){
   const s=D.services,l=LINKS.find(x=>x.kind==='services'),t0=Math.max(NOW-30*DAY,T(D.first));
   $('#svcTiles').innerHTML=[
-    tile('NickServ + ChanServ',statusPill(s.up,s.up?'Online':'No data'),s.version?'v'+esc(s.version):''),
+    tile('Services',statusPill(s.up,s.up?'Online':'No data'),s.version?'v'+esc(s.version):''),
     tile('Services uptime',l?pct(1-downFor(l,t0,NOW)/Math.max(1,NOW-t0),3):'—','last 30 days'),
     tile('Restarts',fmt(s.restarts30),'last 30 days'),
     tile('Registered accounts',cur.accounts>=0?fmt(cur.accounts):'—',s.accounts.length>1?`+${fmt(s.accounts.at(-1)[1]-s.accounts[0][1])} in ${s.accounts.length-1} days`:''),

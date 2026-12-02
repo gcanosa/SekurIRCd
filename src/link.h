@@ -59,7 +59,7 @@ typedef struct link_conn {
     unsigned long long bytes_in, bytes_out; /* STATS l / ?: traffic over this link */
     unsigned long msgs_in, msgs_out;
     struct client *service; /* the first pseudo-client this link introduced (ChanServ), or NULL -- the default actor */
-    struct client *bots[LINK_MAX_BOTS]; /* every one it introduced (a services daemon hosts ChanServ + NickServ) */
+    struct client *bots[LINK_MAX_BOTS]; /* every one it introduced (a services daemon hosts ChanServ, NickServ and MemoServ) */
     int n_bots;
     int watch_users;        /* sent SVCWATCH USERS: gets the network's users and their changes (NickServ) */
     int watch_stats;        /* sent SVCSTATS: gets server link/split, ban and stats-line events (the stats collector) */

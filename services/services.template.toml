@@ -1,9 +1,10 @@
 # =============================================================================
-#  SekurIRCd services -- NickServ + ChanServ (services/services.toml)
+#  SekurIRCd services -- NickServ, ChanServ, MemoServ, GroupServ (services.toml)
 # =============================================================================
 #  One process for the whole network: accounts, SASL, nick and channel
-#  registration, account vhosts and network-wide opers. It links to the hub
-#  like a server; run exactly ONE copy. Without it: no NickServ, ChanServ or SASL.
+#  registration, memos, groups, account vhosts and network-wide opers. It links to
+#  the hub like a server; run exactly ONE copy. Without it: no NickServ,
+#  ChanServ, MemoServ, GroupServ or SASL.
 #
 #  Setup:  1. cp services/services.template.toml services/services.toml
 #          2. in sekurircd.toml: [links] enabled and a [[links.peers]] entry
@@ -20,7 +21,8 @@
 #  [link], the bots' nick/user/host/realname and the database paths need a
 #  restart. A file with a mistake is refused and the running settings stay.
 #
-#  Contents: [link] [chanserv] [nickserv] [[opers]] [storage]
+#  Contents: [link] [chanserv] [nickserv] [memoserv] [groupserv] [[opers]]
+#            [storage]
 #  Related: ../stats/stats.toml (network stats collector, optional)
 # =============================================================================
 
@@ -145,6 +147,53 @@ realname = "Channel Registration Service"
 # [optional] Mail a warning this many days before (email_command purpose
 # "expire", days left as <code>). 0 = no warning.
 #expire_warn_days = 0
+
+# =============================================================================
+#  [memoserv] -- memos: messages left for registered users
+# =============================================================================
+# A logged-in user leaves a memo for a registered nick/account (or for a
+# registered channel's ops); it waits on the account until read. Memos are
+# kept in the [nickserv] account file, so they go with the account (DROP,
+# expiry, backups). Needs [nickserv] enabled. Users: /msg MemoServ HELP.
+[memoserv]
+# [optional] false = no MemoServ (restart to change).
+#enabled = true
+# [optional] The bot's identity (restart to change); host defaults to [chanserv] host.
+#nick = "MemoServ"
+#user = "MemoServ"
+#host = "services.sekurircd.local"
+#realname = "Memo Service"
+# [optional] Memos one account can hold (1-1000); a full box refuses new
+# ones until its owner deletes some.
+#max_memos = 30
+# [optional] Someone who messages a registered nick that is offline gets a
+# notice from MemoServ on how to leave a memo (once per nick every 10 min).
+#offline_hint = true
+
+# =============================================================================
+#  [groupserv] -- groups of accounts (!staff) for ChanServ access lists
+# =============================================================================
+# A group is a set of accounts with a founder and managers. One ChanServ
+# entry (ACCESS #chan ADD !staff o) gives every member that level, so people
+# are added or removed in one place; MemoServ SEND !staff reaches them all.
+# Needs [nickserv] enabled. Users: /msg GroupServ HELP.
+[groupserv]
+# [optional] false = no GroupServ (restart to change). !group entries already
+# on channel access lists then match nobody until it is back.
+#enabled = true
+# [optional] The bot's identity (restart to change); host defaults to [chanserv] host.
+#nick = "GroupServ"
+#user = "GroupServ"
+#host = "services.sekurircd.local"
+#realname = "Group Service"
+# [optional] Group file, relative to this file (restart to change), and its
+# rotating backups (<file>.bak1..N).
+#store_file = "groupserv.json"
+#backup_count = 5
+# [optional] Groups one account may found (1-100; services admins: no limit).
+#max_groups = 5
+# [optional] Accounts in one group (2-200).
+#max_members = 100
 
 # =============================================================================
 #  [[opers]] -- network-wide IRC operators (one block per account)

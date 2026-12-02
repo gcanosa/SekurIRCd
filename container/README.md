@@ -1,6 +1,6 @@
 # SekurIRCd in a container
 
-Run the ircd, services (NickServ + ChanServ) and the stats panel from one image, with podman or Docker, on x86-64 or arm64
+Run the ircd, services (NickServ, ChanServ, MemoServ, GroupServ) and the stats panel from one image, with podman or Docker, on x86-64 or arm64
 (servers, a Raspberry Pi 3/4/5 on a 64-bit OS). The image holds only code and templates; **everything you own lives in one
 directory on the host**, so you can rebuild, upgrade or delete the containers without losing your config, accounts or bans.
 
@@ -89,7 +89,7 @@ container/setup.sh logs ircd                    # follow a log (ircd | services 
 | Container | What happens when you stop or restart it |
 |---|---|
 | `ircd` | a graceful shutdown: **every user is disconnected** and linked servers see a split. Always-on sessions come back with it. Services reconnect to it by themselves |
-| `services` | NickServ and ChanServ are gone for a few seconds (no registering or identifying meanwhile). **Nobody is disconnected** |
+| `services` | NickServ, ChanServ, MemoServ and GroupServ are gone for a few seconds (no registering or identifying meanwhile). **Nobody is disconnected** |
 | `stats` | only the dashboard stops. The network is not affected |
 
 * Restarting keeps the same image. It does not pull a newer one: that is `upgrade`.

@@ -365,7 +365,7 @@ def runs_services(cfg, path):
         (os.path.abspath(path) == os.path.join(ROOT, "config/sekurircd.toml") and os.path.exists(os.path.join(ROOT, "services/services.toml")))
 
 
-SERVICES_ONE = ("A network runs ONE services daemon (NickServ + ChanServ), normally next to the hub; the other servers reach "
+SERVICES_ONE = ("A network runs ONE services daemon (NickServ, ChanServ, MemoServ, GroupServ), normally next to the hub; the other servers reach "
                 "it over the links. Two would fight over the same nicks and keep separate accounts.")
 
 

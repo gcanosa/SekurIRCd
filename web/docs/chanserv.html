@@ -21,14 +21,18 @@
 <div class="wrap docs-layout">
 <aside id="docs-nav" class="docs-nav"></aside>
 <main class="docs">
-<h1>Services: NickServ + ChanServ</h1>
-<p><code>bin/services</code> is a separate process. It links to the ircd as an ordinary server peer and introduces two bots:</p>
+<h1>Services: NickServ, ChanServ, MemoServ, GroupServ</h1>
+<p><code>bin/services</code> is a separate process. It links to the ircd as an ordinary server peer and introduces four bots:</p>
 <ul>
   <li><strong>NickServ</strong>, the network's account service. It owns the account database; every server relays SASL (PLAIN, SCRAM-SHA-256,
     EXTERNAL), <code>REGISTER</code> and <code>PASS</code> logins to it, so all servers share one set of accounts. Without services running there are
     no accounts and no SASL anywhere (users already logged in stay logged in).</li>
   <li><strong>ChanServ</strong>, which lets a channel be registered behind a password so its ops survive an empty channel instead of going to
     whoever joins first.</li>
+  <li><strong>MemoServ</strong>, memos: messages left for a registered user who is offline, waiting on their account until read
+    (<a href="#memoserv">below</a>).</li>
+  <li><strong>GroupServ</strong>, groups of accounts such as <code>!staff</code> that can stand on ChanServ access lists
+    (<a href="#groupserv">below</a>).</li>
 </ul>
 <p>Both stores are JSON on disk with rotating backups (<code>backup_count</code>, default 5). A corrupt file is never replaced by an empty one:
   the newest readable backup loads, or services refuse to start and leave the file alone. On a network of several servers, run exactly one copy,
@@ -112,6 +116,44 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 /msg NickServ GROUP  |  UNGROUP &lt;nick&gt;  |  CERT ADD|DEL|INFO  |  INFO [account]  |  DROP &lt;password&gt;
 /msg NickServ LISTLOGINS  |  LISTCHANS          # your logged-in connections; channels you found or have =account access in
 /msg NickServ STATUS|ACC [nick]                 # 3 = logged in to the nick's account, 1 = not, 0 = offline/unregistered (for bots)</pre>
+
+<h2 id="memoserv">MemoServ</h2>
+<p>A memo is a message for a registered user that waits until they read it, whether or not they are online. The recipient gets a notice at once
+  if they are on, and a count of new memos when they next log in. Sending and reading need a NickServ login. Memos are stored on the account in the
+  NickServ database, so they are backed up with it and go away with it (DROP, FDROP, expiry). <code>/MS</code> is a shorthand for
+  <code>/msg MemoServ</code>, and <code>/msg MemoServ HELP &lt;command&gt;</code> explains every command with examples.</p>
+<pre>/msg MemoServ SEND alice Your bot is flooding #help   # to a registered nick or account (at most 350 bytes, one every 3 s)
+/msg MemoServ SEND #help The FAQ link is dead          # to every op-level (o, a, q, founder) =account on #help's access list
+/msg MemoServ LIST [NEW]  |  READ &lt;n|1-3|NEW|LAST&gt;  |  DEL &lt;n|1,4|READ|ALL&gt;
+/msg MemoServ CANCEL alice                             # takes back your last memo to alice while it is unread
+/msg MemoServ IGNORE ADD|DEL &lt;account&gt;  |  IGNORE LIST  # refuse someone's memos
+/msg MemoServ SET NOTIFY ON|OFF  |  INFO</pre>
+<p>Only the founder and accounts on a channel's access list can send that channel a memo. In <code>services.toml</code>:</p>
+<pre>[memoserv]
+#enabled = true        # needs [nickserv]; restart to change
+#max_memos = 30        # per account (1-1000); a full box refuses new memos
+#offline_hint = true   # a /msg to a registered nick that is offline gets a "leave a memo" notice (once per nick per 10 min)</pre>
+
+<h2 id="groupserv">GroupServ</h2>
+<p>A group is a set of NickServ accounts with a founder, managers and members. Put the group on a channel's access list once
+  (<code>/msg ChanServ ACCESS #chan ADD !staff o</code>) and every member has that level there; add or remove people in the group and
+  every channel that lists it follows, at once for members already in the channel. <code>/msg MemoServ SEND !staff ...</code> reaches every member.
+  Managers add and remove members; the founder also makes managers, hands the group over and drops it. Services admins act as founder on every
+  group. A group can't be AKICKed or named as a SUCCESSOR (use <code>=account</code>). <code>/GS</code> is a shorthand.</p>
+<pre>/msg GroupServ REGISTER !staff Network staff          # you are its founder
+/msg GroupServ ADD !staff alice [member|manager]   |  DEL !staff alice  |  LEAVE !staff
+/msg GroupServ INFO !staff  |  LIST [!pattern*]  |  MYGROUPS  |  LISTCHANS !staff
+/msg GroupServ SET !staff DESC|URL &lt;text&gt;  |  SET !staff FOUNDER bob  |  DROP !staff</pre>
+<p>When an account is dropped or expires it leaves its groups; a group whose founder goes passes to its oldest manager, else its oldest member,
+  and a group with nobody left is dropped. A dropped group is removed from every access list, so a group registered later under the same name
+  inherits nothing. In <code>services.toml</code>:</p>
+<pre>[groupserv]
+#enabled = true                # needs [nickserv]; restart to change
+#store_file = "groupserv.json" # beside services.toml, with rotating backups
+#max_groups = 5                # groups one account may found
+#max_members = 100             # accounts in one group (2-200)</pre>
+<p>Add <code>"groupserv"</code> to <code>[security] reserved_nicks</code> in each server's <code>sekurircd.toml</code> if you set that list yourself,
+  so nobody can sit on the GroupServ nick before services link.</p>
 
 <h2 id="chanserv">ChanServ</h2>
 

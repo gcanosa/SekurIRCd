@@ -1,5 +1,6 @@
-/* SekurIRCd services: one process hosting ChanServ (this file: the link, config, main loop and the channel service) and
- * NickServ (nickserv.c, the account service). Built as bin/services.
+/* SekurIRCd services: one process hosting ChanServ (this file: the link, config, main loop and the channel service),
+ * NickServ (nickserv.c, the account service), MemoServ (memoserv.c, memos) and GroupServ (groupserv.c, groups of
+ * accounts). Built as bin/services.
  *
  * ChanServ -- channel-registration service.
  *
@@ -186,7 +187,10 @@ static int load_app_config(const char *path, app_cfg_t *cfg, char *errbuf, size_
     if (cfg->backup_count > 50) cfg->backup_count = 50; /* each rotation is that many rename()s */
     resolve_against_dir(path, cfg->storage_path, cfg->storage_path, sizeof cfg->storage_path);
 
-    if (ns_config(raw, path, errbuf, errbufsz) != 0) { toml_free(res); return -1; }
+    if (ns_config(raw, path, errbuf, errbufsz) != 0 || ms_config(raw, errbuf, errbufsz) != 0 || gs_config(raw, path, errbuf, errbufsz) != 0) {
+        toml_free(res);
+        return -1;
+    }
     toml_free(res);
     if (!cfg->link_name[0] || !cfg->link_password[0]) {
         snprintf(errbuf, errbufsz, "[link] name and password are required");
@@ -401,6 +405,7 @@ static const char *rec_str(cJSON *rec, const char *key);
 static void rec_set_str(cJSON *rec, const char *key, const char *val);
 
 int cs_account_dropped(const char *account) {
+    gs_account_dropped(account); /* out of its groups too (every drop path comes through here) */
     int changed = 0;
     cJSON *rec;
     cJSON_ArrayForEach(rec, g_store) {
@@ -472,6 +477,7 @@ static void rec_set_num(cJSON *rec, const char *key, double val) {
  * "Bob" matched it (and SUCCESSOR/INFO happily advertise which nick to grab). */
 static int normalize_mask(const char *mask, char *out, size_t outsz) {
     if (mask[0] == '=') { snprintf(out, outsz, "=%s", mask + 1); return 0; }
+    if (mask[0] == '!') { snprintf(out, outsz, "%s", mask); return 0; } /* a GroupServ group: ACCESS only (AKICK/SUCCESSOR refuse it) */
     const char *at = strchr(mask, '@');
     const char *host = at ? at + 1 : mask; /* bare-host form: the whole mask IS the host */
     if (!host[0] || strcmp(host, "*") == 0) return -1;
@@ -494,6 +500,7 @@ static int access_level_rank(const char *level) {
 static int entry_matches(const char *entry, const char *nick, const char *user,
                           const char *host, const char *account, int ident_confirmed) {
     if (entry[0] == '=') return account[0] && account[0] != '*' && strcasecmp(entry + 1, account) == 0;
+    if (entry[0] == '!') return account[0] && account[0] != '*' && gs_role(entry, account) > 0;
     return irc_mask_match(nick, user, host, entry, ident_confirmed);
 }
 
@@ -1001,9 +1008,13 @@ static char nick_level(cJSON *rec, const char *nick, const char *account) {
     if (is_identified(rec_str(rec, "name"), nick)) return 'F';
     if (!account || !account[0]) return 0;
     cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access"), *e;
-    cJSON_ArrayForEach(e, access)
-        if (cJSON_IsString(e) && e->string[0] == '=' && strcasecmp(e->string + 1, account) == 0) return e->valuestring[0];
-    return 0;
+    char best = 0; /* the highest of its =account entry and the !group entries it is a member of */
+    cJSON_ArrayForEach(e, access) {
+        if (!cJSON_IsString(e) || !e->valuestring[0]) continue;
+        int hit = (e->string[0] == '=' && strcasecmp(e->string + 1, account) == 0) || (e->string[0] == '!' && gs_role(e->string, account) > 0);
+        if (hit && (!best || lvl_rank(e->valuestring[0]) > lvl_rank(best))) best = e->valuestring[0];
+    }
+    return best;
 }
 static char sender_level(cJSON *rec, const char *from_nick) { return nick_level(rec, from_nick, g_from_account); }
 
@@ -1246,12 +1257,65 @@ void cs_account_chans(const char *account, void (*cb)(const char *chan, const ch
     for (cJSON *rec = g_store->child; rec; rec = rec->next) {
         if (strcasecmp(rec_str(rec, "founder"), account) == 0) { cb(rec_str(rec, "name"), "founder", ctx); continue; }
         cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access"), *e;
-        cJSON_ArrayForEach(e, access)
-            if (e->string[0] == '=' && strcasecmp(e->string + 1, account) == 0 && cJSON_IsString(e)) {
-                cb(rec_str(rec, "name"), e->valuestring, ctx);
-                break;
+        cJSON_ArrayForEach(e, access) {
+            if (!cJSON_IsString(e)) continue;
+            if (e->string[0] == '=' && strcasecmp(e->string + 1, account) == 0) cb(rec_str(rec, "name"), e->valuestring, ctx);
+            else if (e->string[0] == '!' && gs_role(e->string, account) > 0) {
+                char lv[100];
+                snprintf(lv, sizeof lv, "%s (via %s)", e->valuestring, e->string);
+                cb(rec_str(rec, "name"), lv, ctx);
             }
+        }
     }
+}
+
+int cs_group_dropped(const char *group) {
+    int changed = 0;
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_store) {
+        cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access");
+        if (!access || !cJSON_HasObjectItem(access, group)) continue;
+        cJSON_DeleteItemFromObject(access, group);
+        changed++;
+        log_info("chanserv", "%s: group %s is gone -- removed from the access list", rec_str(rec, "name"), group);
+        wire_svcmembers(rec_str(rec, "name"));
+    }
+    if (changed) store_save();
+    return changed;
+}
+
+void cs_group_changed(const char *group) {
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_store) {
+        cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access");
+        if (access && cJSON_HasObjectItem(access, group)) wire_svcmembers(rec_str(rec, "name"));
+    }
+}
+
+void cs_group_chans(const char *group, void (*cb)(const char *chan, const char *level, void *ctx), void *ctx) {
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_store) {
+        cJSON *e = cJSON_GetObjectItem(cJSON_GetObjectItemCaseSensitive(rec, "access"), group);
+        if (cJSON_IsString(e)) cb(rec_str(rec, "name"), e->valuestring, ctx);
+    }
+}
+
+int cs_chan_accounts(const char *chan, void (*cb)(const char *account, char level, void *ctx), void *ctx) {
+    cJSON *rec = store_get(chan);
+    if (!rec) return -1;
+    const char *fa = rec_str(rec, "founder");
+    if (fa[0]) cb(fa, 'F', ctx);
+    cJSON *e;
+    cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(rec, "access")) {
+        if (!cJSON_IsString(e) || !e->valuestring[0]) continue;
+        if (e->string[0] == '=') cb(e->string + 1, e->valuestring[0], ctx);
+        else if (e->string[0] == '!') { /* a group entry: each member, at the group's level */
+            char m[200][64];
+            int n = gs_members(e->string, m, 200);
+            for (int i = 0; i < n; i++) cb(m[i], e->valuestring[0], ctx);
+        }
+    }
+    return 0;
 }
 
 static void cmd_topiclock(const char *from_nick, char *args) {
@@ -1341,6 +1405,10 @@ static void cmd_access(const char *from_nick, char *args) {
         if (lvl_rank(levelbuf[0]) >= lvl_rank(got)) { reply(from_nick, "You can only give access levels below your own."); return; }
         char norm[300];
         if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host (a nick alone never grants access) -- see HELP ACCESS"); return; }
+        if (norm[0] == '!') {
+            if (!gs_enabled() || !gs_exists(norm)) { reply(from_nick, "No such group -- groups are made with /msg GroupServ REGISTER !name"); return; }
+            snprintf(norm, sizeof norm, "%s", gs_display_name(norm));
+        }
         cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access");
         if (!access) { access = cJSON_CreateObject(); cJSON_AddItemToObject(rec, "access", access); }
         cJSON *prev = cJSON_GetObjectItem(access, norm);
@@ -1409,6 +1477,7 @@ static void cmd_akick(const char *from_nick, char *args) {
         if (!authorize(from_nick, chan, save, 'o', NULL)) return;
         char norm[300];
         if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host -- see HELP AKICK"); return; }
+        if (norm[0] == '!') { reply(from_nick, "A group can't be AKICKed -- AKICK its members' accounts (=account) instead"); return; }
         cJSON *akick = cJSON_GetObjectItemCaseSensitive(rec, "akick");
         if (!akick) { akick = cJSON_CreateArray(); cJSON_AddItemToObject(rec, "akick", akick); }
         cJSON *dup;
@@ -1459,6 +1528,7 @@ static void cmd_successor(const char *from_nick, const char *prefix, char *args)
         if (!authorize(from_nick, chan, save, 'F', NULL)) return;
         char norm[300];
         if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host -- see HELP SUCCESSOR"); return; }
+        if (norm[0] == '!') { reply(from_nick, "The successor must be one person: an =account or a hostmask, not a group"); return; }
         rec_set_str(rec, "successor", norm);
         store_save();
         char msg[300]; snprintf(msg, sizeof msg, "%s may now CLAIM %s if nobody is IDENTIFY'd for it", norm, chan);
@@ -1826,11 +1896,22 @@ static int help_name_is(const char *names, const char *want, size_t wlen, int pr
     return 0;
 }
 
+/* A help line starting with one of these labels shows the label in bold (\002), so syntax and examples stand out. */
+static size_t help_label(const char *p, size_t len) {
+    static const char *const L[] = {"Syntax:", "Examples:", "Example:", "Levels:", "Note:", "Tip:"};
+    for (size_t i = 0; i < sizeof L / sizeof *L; i++) {
+        size_t n = strlen(L[i]);
+        if (n <= len && strncmp(p, L[i], n) == 0) return n;
+    }
+    return 0;
+}
+
 static void help_entry(const svc_help_t *e, void (*out)(const char *, const char *), const char *to) {
     char line[400];
     for (const char *p = e->text; *p;) {
-        size_t len = strcspn(p, "\n");
-        snprintf(line, sizeof line, "%.*s", (int)len, p);
+        size_t len = strcspn(p, "\n"), lab = help_label(p, len);
+        if (lab) snprintf(line, sizeof line, "\002%.*s\002%.*s", (int)lab, p, (int)(len - lab), p + lab);
+        else snprintf(line, sizeof line, "%.*s", (int)len, p);
         out(to, line);
         p += len;
         if (*p) p++;
@@ -1851,7 +1932,8 @@ void svc_help(const char *svc, const char *intro, const svc_help_t *t, size_t n,
         if (intro) help_entry(&(svc_help_t){NULL, NULL, intro, 0}, out, to);
         for (size_t i = 0; i < n; i++) {
             if (t[i].admin && !admin) continue;
-            snprintf(line, sizeof line, "  %-16.*s %s", (int)strcspn(t[i].names, "|"), t[i].names, t[i].summary);
+            int nl = (int)strcspn(t[i].names, "|"); /* the name in bold, padded outside the bold so the summaries line up */
+            snprintf(line, sizeof line, "  \002%.*s\002%*s %s", nl, t[i].names, nl < 16 ? 16 - nl : 0, "", t[i].summary);
             out(to, line);
         }
         return;
@@ -1886,17 +1968,23 @@ static const svc_help_t CS_HELP[] = {
      "The channel password still works for everything; IDENTIFY with it counts as founder until you quit.", 0},
     {"REGISTER", "register a channel you op",
      "Syntax: REGISTER #channel <password>\n"
-     "Registers a channel you hold ops in. The password is the channel's founder password. If you are logged\n"
-     "in to NickServ, your account also becomes the founder, so you never need the password yourself.\n"
+     "Registers a channel you hold ops (@) in, so it is yours even when everyone leaves. The password is the\n"
+     "channel's founder password -- keep it safe, it is the master key. If you are logged in to NickServ, your\n"
+     "account also becomes the founder, so you never need the password yourself.\n"
+     "How to: /join #mychan (an empty channel makes you its op), then REGISTER it. Afterwards the channel\n"
+     "shows +r, you are opped on join, and ACCESS, AKICK, MLOCK and the rest are yours to set up.\n"
+     "\"You must be a channel operator there\" means someone else holds the channel: ask them to op you.\n"
      "Example: /msg ChanServ REGISTER #mychan s3cretpass", 0},
     {"IDENTIFY", "become founder for this session",
      "Syntax: IDENTIFY #channel [password]\n"
-     "Counts you as founder until you quit, so later commands need no password. Without a password it works\n"
-     "when you are logged in to the founder account.\n"
+     "Counts you as founder until you quit, so later commands need no password, and gives you founder\n"
+     "status in the channel now. Without a password it works when you are logged in to the founder account.\n"
+     "Use it when you are not logged in to that account, e.g. a founder sharing the channel password.\n"
      "Example: /msg ChanServ IDENTIFY #mychan s3cretpass", 0},
     {"DROP", "unregister a channel (founder)",
      "Syntax: DROP #channel [password]\n"
-     "Unregisters the channel: its access list, AKICKs, modes lock and settings are deleted. Cannot be undone.\n"
+     "Unregisters the channel: its access list, AKICKs, mode lock and settings are deleted, and anyone can\n"
+     "register it again. Cannot be undone. Founder only. To hand the channel over instead, use SET FOUNDER.\n"
      "Example: /msg ChanServ DROP #mychan s3cretpass", 0},
     {"JOIN", "ChanServ joins and keeps the channel alive",
      "Syntax: JOIN #channel [password]\n"
@@ -1921,7 +2009,7 @@ static const svc_help_t CS_HELP[] = {
     {"INFO", "registration, founder and settings of a channel",
      "Syntax: INFO #channel\n"
      "Shows when the channel was registered, its founder, DESC, URL, and whether JOIN (guard), TOPICLOCK and\n"
-     "the SET options are on.\n"
+     "the SET options are on. Anyone can ask; it is also how to find out who to contact about a channel.\n"
      "Example: /msg ChanServ INFO #mychan", 0},
     {"LIST", "registered channels",
      "Syntax: LIST [pattern]\n"
@@ -1936,9 +2024,11 @@ static const svc_help_t CS_HELP[] = {
      "ADD gives everyone matching <mask> that rank on every JOIN, and lets them use the ChanServ commands of\n"
      "that level (HELP LEVELS). The mask is a host (*.example.com), user@host or nick!user@host -- a host is\n"
      "always required, so a nick alone never matches. =account matches a NickServ account instead: use it when\n"
-     "host masking is on, since a cloaked host changes and a hostmask can stop matching. You can only add or\n"
-     "remove levels below your own (level a and up).\n"
+     "host masking is on, since a cloaked host changes and a hostmask can stop matching. !group matches every\n"
+     "member of a GroupServ group (HELP in GroupServ): manage a team once, use it in many channels. You can only\n"
+     "add or remove levels below your own (level a and up).\n"
      "Examples: /msg ChanServ ACCESS #mychan ADD =alice o\n"
+     "          /msg ChanServ ACCESS #mychan ADD !staff o\n"
      "          /msg ChanServ ACCESS #mychan ADD *!*@*.example.com v\n"
      "          /msg ChanServ ACCESS #mychan DEL =alice\n"
      "          /msg ChanServ ACCESS #mychan LIST", 0},
@@ -1946,8 +2036,8 @@ static const svc_help_t CS_HELP[] = {
      "Syntax: AKICK #channel ADD <mask> [password]\n"
      "        AKICK #channel DEL <mask> [password]\n"
      "        AKICK #channel LIST\n"
-     "Anyone matching <mask> is banned and kicked when they join. Same mask forms as ACCESS; =account is the\n"
-     "one that still holds when someone's host or cloak changes. ADD and DEL need level o.\n"
+     "Anyone matching <mask> is banned and kicked when they join. Same mask forms as ACCESS (but not a !group);\n"
+     "=account is the one that still holds when someone's host or cloak changes. ADD and DEL need level o.\n"
      "Examples: /msg ChanServ AKICK #mychan ADD =spammer\n"
      "          /msg ChanServ AKICK #mychan ADD *!*@203.0.113.*\n"
      "          /msg ChanServ AKICK #mychan DEL =spammer", 0},
@@ -1967,7 +2057,9 @@ static const svc_help_t CS_HELP[] = {
      "          /msg ChanServ SET #mychan MLOCK", 0},
     {"SET FOUNDER|FOUNDER", "the founder account (founder)",
      "Syntax: SET #channel FOUNDER <account|-> [password]\n"
-     "The founder account is recognised on join and needs no password (or * as the password). - clears it.\n"
+     "Makes a NickServ account the founder: whoever is logged in to it is recognised on join and needs no\n"
+     "password (or * where a password is asked). This is how to give a channel to someone else: they get\n"
+     "full control, so change the channel password too (SETPASS). - clears the founder account.\n"
      "Example: /msg ChanServ SET #mychan FOUNDER alice s3cretpass", 0},
     {"SET PRIVATE|SET RESTRICTED|SET SECUREOPS|PRIVATE|RESTRICTED|SECUREOPS", "PRIVATE, RESTRICTED, SECUREOPS",
      "Syntax: SET #channel PRIVATE|RESTRICTED|SECUREOPS ON|OFF [password]\n"
@@ -1995,12 +2087,13 @@ static const svc_help_t CS_HELP[] = {
      "          /msg ChanServ INVITE #mychan bob", 0},
     {"UNBAN", "remove the bans matching you or someone",
      "Syntax: UNBAN #channel [nick] [password]\n"
-     "Removes every ban that matches you (or nick). Yourself needs level v, someone else h.\n"
+     "Removes every ban that matches you (or nick). Yourself needs level v, someone else h. Banned from your\n"
+     "own channel? Send this from outside it, then /join again (an AKICK still applies: AKICK DEL it first).\n"
      "Examples: /msg ChanServ UNBAN #mychan\n"
      "          /msg ChanServ UNBAN #mychan bob", 0},
     {"KICK", "kick someone out",
      "Syntax: KICK #channel <nick> [reason] [password]\n"
-     "Kicks nick, who must be below your level. Needs level h.\n"
+     "Kicks nick, who must be below your level. Needs level h. To keep someone out for good, AKICK them.\n"
      "Example: /msg ChanServ KICK #mychan troll stop flooding", 0},
     {"TOPIC", "set the topic",
      "Syntax: TOPIC #channel <text> [password]\n"
@@ -2022,8 +2115,9 @@ static const svc_help_t CS_HELP[] = {
 };
 
 static void cmd_help(const char *from_nick, char *args) {
-    svc_help("ChanServ", "  Logged in to NickServ? Your account's access level decides what you may do (HELP LEVELS);\n"
-             "  [password] is the channel password, needed only without that.",
+    svc_help("ChanServ", "  ChanServ keeps registered channels yours: founder, access list (auto-op/voice), bans and locks.\n"
+             "  Logged in to NickServ? Your account's access level decides what you may do (HELP LEVELS);\n"
+             "  [password] is the channel password, needed only without that. New here? HELP REGISTER.",
              CS_HELP, sizeof CS_HELP / sizeof *CS_HELP, args, 0, reply, from_nick);
 }
 
@@ -2591,6 +2685,8 @@ static void process_line(char *line) {
         char from_nick[64];
         nick_from_prefix(msg.prefix, from_nick, sizeof from_nick);
         if (ns_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
+        if (ms_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
+        if (gs_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
         if (strcasecmp(msg.params[0], g_cfg.nick) != 0) return; /* not addressed to us (e.g. channel chatter while GUARD-joined) */
         g_from_account[0] = '\0';
         for (int i = 0; i < msg.ntags; i++)
@@ -2602,6 +2698,7 @@ static void process_line(char *line) {
     if (strcasecmp(msg.command, "SVCREHASH") == 0) { g_hup = 1; return; } /* the hub was rehashed: services.toml again */
     if (st_event(&msg)) return;
     if (ns_event(&msg)) return;
+    if (strcasecmp(msg.command, "SVCOFFLINE") == 0) { ms_offline(&msg); return; }
     if (strcasecmp(msg.command, "SVCJOIN") == 0) { handle_svcjoin(&msg); return; }
     if (strcasecmp(msg.command, "SVCNEW") == 0) { handle_svcnew(&msg); return; }
     if (strcasecmp(msg.command, "SVCSYNC") == 0) { handle_svcsync(&msg); return; }
@@ -2664,6 +2761,8 @@ static int run_session(void) {
     g_last_activity = time(NULL);
     log_info("services", "session established as '%s'%s", g_cfg.nick, ns_enabled() ? " + NickServ" : "");
     ns_session_start();
+    ms_session_start();
+    gs_session_start();
     st_session_start();
     guard_join_all();
 
@@ -2706,6 +2805,7 @@ static int run_session(void) {
         expire_sweep();
         store_flush();
         ns_tick();
+        gs_tick();
         st_tick();
         if (g_pending_register.active && difftime(time(NULL), g_pending_register.sent_at) > 5) {
             g_pending_register.active = 0;
@@ -2765,11 +2865,13 @@ static void daemonize(void) {
  * bots are introduced when it starts, and the databases are loaded at start (a new path would leave the loaded data
  * behind or overwrite another file). */
 static void services_rehash(void) {
-    void *ns_old = ns_save();
+    void *ns_old = ns_save(), *ms_old = ms_save(), *gs_old = gs_save();
     app_cfg_t n;
     char err[256], kept[400] = "";
     if (load_app_config(g_config_path, &n, err, sizeof err) != 0) {
         ns_restore(ns_old);
+        ms_restore(ms_old);
+        gs_restore(gs_old);
         log_error("services", "rehash failed: %s -- still running the previous config", err);
         return;
     }
@@ -2785,6 +2887,8 @@ static void services_rehash(void) {
     KEEP(strcmp(n.storage_path, g_cfg.storage_path), "[storage] path", memcpy(n.storage_path, g_cfg.storage_path, sizeof n.storage_path));
 #undef KEEP
     ns_rehashed(ns_old, kept, sizeof kept);
+    ms_rehashed(ms_old, kept, sizeof kept);
+    gs_rehashed(gs_old, kept, sizeof kept);
     g_cfg = n;
     if (kept[0]) log_warn("services", "rehashed %s; these stay as they were until a restart: %s", g_config_path, kept);
     else log_info("services", "rehashed %s", g_config_path);
@@ -2918,6 +3022,12 @@ int main(int argc, char **argv) {
         if (pidfile[0]) unlink(pidfile);
         return 1;
     }
+    if (gs_start(errbuf, sizeof errbuf) != 0) {
+        log_error("groupserv", "%s", errbuf);
+        fprintf(stderr, "services:  %s\n", errbuf);
+        if (pidfile[0]) unlink(pidfile);
+        return 1;
+    }
     log_info("services", "starting (v%s), ChanServ storage=%s", SERVICES_VERSION, g_cfg.storage_path);
     st_config(config_path);
     st_started();
@@ -2955,6 +3065,7 @@ int main(int argc, char **argv) {
     log_info("services", "shutting down");
     st_stopping();
     store_flush();
+    gs_shutdown();
     ns_shutdown();
     if (pidfile[0]) unlink(pidfile);
     store_index_clear();

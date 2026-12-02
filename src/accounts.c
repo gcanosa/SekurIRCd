@@ -241,19 +241,27 @@ int accounts_exists(account_store_t *st, const char *name) {
     return find(st, name) != NULL;
 }
 
+cJSON *accounts_record(account_store_t *st, const char *name) { return find(st, name); }
+void accounts_changed(account_store_t *st, cJSON *rec) { if (rec) commit(st, rec); }
+
 int accounts_count(account_store_t *st) {
     return st->data ? cJSON_GetArraySize(st->data) : 0;
 }
 
-void accounts_register_hashed(account_store_t *st, const char *name, const char *hash) {
+cJSON *accounts_create(account_store_t *st, const char *name) {
     cJSON *rec = cJSON_CreateObject();
     cJSON_AddStringToObject(rec, "name", name);
-    cJSON_AddStringToObject(rec, "pw_hash", hash);
     cJSON_AddNumberToObject(rec, "created_at", (double)time(NULL));
     char cf[64];
     irc_casefold(cf, sizeof cf, name);
     cJSON_AddItemToObject(st->data, cf, rec);
     idx_put(&st->by_name, cf, rec);
+    return rec;
+}
+
+void accounts_register_hashed(account_store_t *st, const char *name, const char *hash) {
+    cJSON *rec = accounts_create(st, name);
+    cJSON_AddStringToObject(rec, "pw_hash", hash);
     commit(st, rec);
 }
 

@@ -5,7 +5,7 @@
 #   mkdir -p data
 #   docker compose run --rm -it ircd makeconf                   # the config wizard: writes data/config/ (and services, stats)
 #   docker compose up -d                                        # the ircd
-#   docker compose --profile services --profile stats up -d     # add services (NickServ + ChanServ) and the stats panel
+#   docker compose --profile services --profile stats up -d     # add services (NickServ, ChanServ, MemoServ, GroupServ) and the stats panel
 #
 # Settings (shell or a .env file next to this one): SEKURIRCD_DATA (default ./data), SEKURIRCD_IMAGE (default the latest release).
 x-sekurircd: &base

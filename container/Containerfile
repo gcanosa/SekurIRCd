@@ -1,4 +1,4 @@
-# SekurIRCd in a container: the ircd, services (NickServ + ChanServ), the stats panel and the config tools in one image.
+# SekurIRCd in a container: the ircd, services (NickServ, ChanServ, MemoServ, GroupServ), the stats panel and the config tools in one image.
 # Build it from the repository root with container/build.sh (it passes the version arguments), or by hand:
 #   podman build -f container/Containerfile -t sekurircd .
 # Everything the admin owns lives in the /data volume (see container/README.md); the image holds only code and templates.

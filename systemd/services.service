@@ -4,7 +4,7 @@
 # $(PREFIX)/$(SYSCONFDIR)/$(STATEDIR) -- see the Makefile's install target.
 # Edit those by hand if installing this file directly.
 [Unit]
-Description=SekurIRCd services (NickServ + ChanServ)
+Description=SekurIRCd services (NickServ, ChanServ, MemoServ, GroupServ)
 # Started and stopped with the ircd: `systemctl --user restart sekurircd` restarts services too.
 After=network.target sekurircd.service
 PartOf=sekurircd.service

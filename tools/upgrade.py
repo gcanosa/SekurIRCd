@@ -34,7 +34,7 @@ TEMPLATES = {  # template -> the live file an admin copied it to
     "services/services.template.toml": "services/services.toml",
     "stats/stats.template.toml": "stats/stats.toml",
 }
-# bin/services is the services daemon (NickServ + ChanServ); bin/chanserv is the same program under its old name, kept so
+# bin/services is the services daemon (NickServ, ChanServ, MemoServ, GroupServ); bin/chanserv is the same program under its old name, kept so
 # an install upgraded by an older upgrade.py keeps working (see the Makefile).
 BINARIES = ("sekurircd", "services", "chanserv")
 BACKUP_EXCLUDE = {".git", "build", "build-debug", "build.new", "bin.new", "logs",
@@ -346,11 +346,11 @@ def restart_daemons(services_only=False):
     """services_only: the ircd code didn't change, so only bin/services restarts and nobody is disconnected."""
     out()
     if services_only:
-        ok(bold("The ircd is unchanged: only services (NickServ + ChanServ) restart -- nobody is disconnected"))
+        ok(bold("The ircd is unchanged: only services (NickServ, ChanServ, MemoServ, GroupServ) restart -- nobody is disconnected"))
         info("NickServ/ChanServ leave and re-link within seconds; SASL/IDENTIFY wait for them meanwhile.")
     else:
         warn(bold("Restarting disconnects every connected user"))
-        info("Users are dropped and must reconnect; services (NickServ + ChanServ) re-link after the ircd is back.")
+        info("Users are dropped and must reconnect; services (NickServ, ChanServ, MemoServ, GroupServ) re-link after the ircd is back.")
         info("Usually a few seconds -- pick a quiet moment.")
     if ARGS.restart: go = True
     elif ARGS.no_restart: go = False
@@ -547,7 +547,7 @@ def install_binaries():
 # /etc/sekurircd, /var/lib/sekurircd). A git-clone install lives in ROOT and is
 # driven by ./sekurircd (config/sekurircd.toml, services/services.toml, pidfiles
 # sekurircd.pid + services/services.pid), so render the templates for that layout.
-# services.service replaced chanserv.service (bin/services hosts NickServ + ChanServ); the old unit is retired below.
+# services.service replaced chanserv.service (bin/services hosts NickServ, ChanServ, MemoServ, GroupServ); the old unit is retired below.
 UNITS = {"sekurircd": None, "services": "services/services.toml", "netstats": "stats/stats.toml"}  # unit -> config it needs
 
 
@@ -629,7 +629,7 @@ def systemd_step():
         # Two units would mean two ChanServs. Disabled now; stopped and removed at the restart, when services.service
         # takes over (until then it keeps running the old ChanServ).
         run(["systemctl", "--user", "disable", "chanserv"], check=False)
-        ok("chanserv.service disabled -- services.service (NickServ + ChanServ) replaces it at the restart")
+        ok("chanserv.service disabled -- services.service (NickServ, ChanServ, MemoServ, GroupServ) replaces it at the restart")
     run(["systemctl", "--user", "daemon-reload"], check=False)
     if mode == "enable":
         p = run(["systemctl", "--user", "enable", *units], check=False)

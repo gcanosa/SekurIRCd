@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SekurIRCd</title>
-<meta name="description" content="SekurIRCd is a lightweight, secure IRC daemon written in C11 for Linux, macOS, FreeBSD, OpenBSD, NetBSD and Windows. TLS, SASL, IRCv3, server linking and services (NickServ + ChanServ). MIT licensed.">
+<meta name="description" content="SekurIRCd is a lightweight, secure IRC daemon written in C11 for Linux, macOS, FreeBSD, OpenBSD, NetBSD and Windows. TLS, SASL, IRCv3, server linking and services (NickServ, ChanServ, MemoServ, GroupServ). MIT licensed.">
 <meta name="google-site-verification" content="X9H5mFTmDWg8ktJSEcmN1iy6Y3tfXJKRK9VbffkwNWQ" />
 <link rel="canonical" href="https://gcanosa.github.io/SekurIRCd/">
 <meta property="og:url" content="https://gcanosa.github.io/SekurIRCd/">
 <meta property="og:title" content="SekurIRCd">
-<meta property="og:description" content="A lightweight, secure IRC daemon written in C11. TLS, SASL, IRCv3, server linking, NickServ + ChanServ. MIT licensed.">
+<meta property="og:description" content="A lightweight, secure IRC daemon written in C11. TLS, SASL, IRCv3, server linking, NickServ, ChanServ, MemoServ, GroupServ. MIT licensed.">
 <meta property="og:image" content="https://gcanosa.github.io/SekurIRCd/img/og.png">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
@@ -87,7 +87,7 @@
       <tr><th>Language</th><td>C11</td><td>C</td><td>C++</td><td>C</td><td>C</td><td>Go</td></tr>
       <tr><th>License</th><td class="y">MIT</td><td>GPLv2</td><td>GPLv2</td><td>GPLv2</td><td>GPLv2</td><td class="y">MIT</td></tr>
       <tr><th>Server linking</th><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="n">no</td></tr>
-      <tr><th>NickServ + ChanServ included</th><td class="y">yes</td><td class="n">no (Anope/Atheme)</td><td class="n">no (Anope/Atheme)</td><td class="n">no (Atheme)</td><td class="n">no</td><td class="y">yes</td></tr>
+      <tr><th>NickServ, ChanServ, MemoServ, GroupServ included</th><td class="y">yes</td><td class="n">no (Anope/Atheme)</td><td class="n">no (Anope/Atheme)</td><td class="n">no (Atheme)</td><td class="n">no</td><td class="y">yes</td></tr>
       <tr><th>Active open-proxy scanner</th><td class="y">built in, our own</td><td class="n">external (BOPM/HOPM)</td><td class="n">external (BOPM/HOPM)</td><td class="n">external (HOPM)</td><td class="n">external (BOPM/HOPM)</td><td class="n">external script</td></tr>
       <tr><th>DNSBL checks</th><td class="y">built in</td><td class="y">built in</td><td class="y">module</td><td class="y">built in</td><td class="n">no</td><td class="n">via script</td></tr>
       <tr><th>Native WebSocket</th><td class="y">yes</td><td class="y">yes</td><td class="y">module</td><td class="n">no (removed)</td><td class="n">no</td><td class="y">yes</td></tr>
@@ -153,7 +153,7 @@
     <a class="card" href="docs/commands.html"><h3>Commands &amp; modes</h3><p>User, channel and operator commands.</p></a>
     <a class="card" href="docs/protection.html"><h3>Protection bundle</h3><p>DNSBL, proxy scanner, connection limits, flood and spam protection.</p></a>
     <a class="card" href="docs/ircv3.html"><h3>IRCv3 &amp; SASL</h3><p>Capabilities, accounts and certificate login.</p></a>
-    <a class="card" href="docs/chanserv.html"><h3>Services</h3><p>Setting up NickServ and ChanServ.</p></a>
+    <a class="card" href="docs/chanserv.html"><h3>Services</h3><p>Setting up NickServ, ChanServ, MemoServ and GroupServ.</p></a>
     <a class="card" href="docs/webchat.html"><h3>Web chat</h3><p>The browser client and its WebSocket listener.</p></a>
     <a class="card" href="changelog.html"><h3>Changelog</h3><p>What changed in each release.</p></a>
   </div>

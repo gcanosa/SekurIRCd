@@ -291,6 +291,23 @@ const char *ns_account_of(const char *nick) {
     return u && u->account[0] ? u->account : NULL;
 }
 
+account_store_t *ns_accounts(void) { return C.enabled ? &g_acc : NULL; }
+
+const char *ns_nick_of_uid(const char *uid) {
+    nsuser_t *u = user_by_uid(uid);
+    return u ? u->nick : NULL;
+}
+
+int ns_is_admin_account(const char *account) {
+    for (int i = 0; account && i < C.n_admins; i++) if (strcasecmp(C.admins[i], account) == 0) return 1;
+    return 0;
+}
+
+void ns_each_login(const char *account, void (*cb)(const char *nick, void *ctx), void *ctx) {
+    nsuser_t *u, *tmp;
+    HASH_ITER(hh, g_by_uid, u, tmp) if (u->account[0] && strcasecmp(u->account, account) == 0) cb(u->nick, ctx);
+}
+
 static void user_set_nick(nsuser_t *u, const char *nick) {
     nsuser_t *f = NULL;
     if (u->cf[0]) { HASH_FIND(hn, g_by_nick, u->cf, strlen(u->cf), f); if (f == u) HASH_DELETE(hn, g_by_nick, u); }
@@ -909,7 +926,7 @@ static void ev_user(irc_message_t *m) {
     snprintf(u->certfp, sizeof u->certfp, "%s", strcmp(m->params[6], "*") ? m->params[6] : "");
     snprintf(u->server, sizeof u->server, "%s", m->params[7]);
     if (renamed) enforce_check(u);
-    if (fresh && sasl_seen_check(u)) ajoin_send(u->uid, u->account); /* SASL: no SVCACCOUNT follows */
+    if (fresh && sasl_seen_check(u)) { ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); } /* SASL: no SVCACCOUNT follows */
     oper_sync(u); /* a SASL login made before registration, or a user the hub resent after a services restart */
     vhost_sync(u, 0);
 }
@@ -942,7 +959,7 @@ int ns_event(irc_message_t *m) {
             if (strcasecmp(u->account, strcmp(m->params[1], "*") ? m->params[1] : "") != 0) u->oper_sent[0] = '\0';
             snprintf(u->account, sizeof u->account, "%s", strcmp(m->params[1], "*") ? m->params[1] : "");
             if (u->account[0] && strcasecmp(u->account, u->enforce_owner) == 0) u->enforce_at = 0;
-            if (u->account[0]) { cs_user_login(u->nick); sasl_seen_check(u); ajoin_send(u->uid, u->account); }
+            if (u->account[0]) { cs_user_login(u->nick); sasl_seen_check(u); ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); }
             oper_sync(u);
             vhost_sync(u, 0);
         }
@@ -1418,16 +1435,19 @@ static void cmd_listchans(nsuser_t *u) {
 static const svc_help_t NS_HELP[] = {
     {"REGISTER", "register your nick as an account",
      "Syntax: REGISTER <password> [email]\n"
-     "Registers the nick you are using as an account and logs you in to it. Password: 6-199 characters.\n"
-     "With an email address, a code is mailed to you -- confirm it with VERIFY. A verified email is what\n"
-     "lets you RESETPASS a forgotten password. Some networks need the email: then the account starts\n"
-     "working (and logs you in) once you VERIFY the code.\n"
+     "Registers the nick you are using as an account and logs you in to it. Password: 5-200 characters,\n"
+     "case sensitive; don't reuse one from elsewhere. Pick your nick first (/nick alice): it becomes the\n"
+     "account name. With an email address, a code is mailed to you -- confirm it with VERIFY. A verified\n"
+     "email is what lets you RESETPASS a forgotten password. Some networks need the email: then the account\n"
+     "starts working (and logs you in) once you VERIFY the code.\n"
+     "Tip: set your client's SASL login to this account and password, and it logs you in on every connect.\n"
      "Examples: /msg NickServ REGISTER s3cretpass\n"
      "          /msg NickServ REGISTER s3cretpass me@example.org", 0},
     {"IDENTIFY|ID", "log in (ID works too)",
      "Syntax: IDENTIFY [account] <password>\n"
-     "Logs you in. Without an account, your current nick is used. Repeated wrong passwords lock you out for\n"
-     "a minute. Tip: SASL logs you in while you connect, before you join anything.\n"
+     "Logs you in. Without an account, your current nick is used, so on another nick name the account.\n"
+     "Repeated wrong passwords lock you out for a minute. Forgot the password? HELP RESETPASS.\n"
+     "Tip: SASL logs you in while you connect, before you join anything -- set it up in your client.\n"
      "Examples: /msg NickServ IDENTIFY s3cretpass\n"
      "          /msg NickServ ID alice s3cretpass", 0},
     {"LOGOUT", "log out (you keep your nick)",
@@ -1455,7 +1475,8 @@ static const svc_help_t NS_HELP[] = {
      "          /msg NickServ RESETPASS alice 4f9a1c2e7b30 newpass456", 0},
     {"DROP", "delete your account for good",
      "Syntax: DROP <password>\n"
-     "Permanently deletes your account and logs out every session on it. Cannot be undone.\n"
+     "Permanently deletes your account and logs out every session on it: its grouped nicks, memos and\n"
+     "settings go, and it is removed as founder and from the access lists of channels. Cannot be undone.\n"
      "Example: /msg NickServ DROP s3cretpass", 0},
     {"SET PASSWORD|PASSWORD", "change your password",
      "Syntax: SET PASSWORD <current> <new>\n"
@@ -1506,12 +1527,13 @@ static const svc_help_t NS_HELP[] = {
     {"GHOST", "disconnect a session using your nick",
      "Syntax: GHOST <nick>\n"
      "Disconnects whoever is using one of your nicks, e.g. your own stale connection after a dropped link.\n"
-     "Needs you logged in.\n"
+     "Then /nick to it. Needs you logged in (IDENTIFY <account> <password> works from any nick).\n"
+     "REGAIN does both steps in one, and renames instead of disconnecting.\n"
      "Example: /msg NickServ GHOST alice", 0},
     {"REGAIN", "take your nick back",
      "Syntax: REGAIN <nick>\n"
      "Takes one of your nicks back: whoever has it is renamed to a guest nick and you switch to it.\n"
-     "Needs you logged in.\n"
+     "Needs you logged in -- from another nick, first: /msg NickServ IDENTIFY <account> <password>.\n"
      "Example: /msg NickServ REGAIN alice", 0},
     {"STATUS", "is a nick logged in to its account?",
      "Syntax: STATUS [nick]\n"
@@ -1569,8 +1591,9 @@ static const svc_help_t NS_HELP[] = {
 };
 
 static void cmd_help(nsuser_t *u, const char *args) {
-    svc_help("NickServ", "  Your account is named after the nick you REGISTER with. Logging in (IDENTIFY, or SASL when you\n"
-             "  connect) is what ChanServ, AJOIN and always-on go by.",
+    svc_help("NickServ", "  NickServ keeps accounts: register your nick, and log in to prove it is yours. Your account is named\n"
+             "  after the nick you REGISTER with. Logging in (IDENTIFY, or SASL when you connect) is what ChanServ,\n"
+             "  MemoServ, AJOIN and always-on go by. New here? HELP REGISTER.",
              NS_HELP, sizeof NS_HELP / sizeof *NS_HELP, args, is_admin(u), say, u->nick);
 }
 
