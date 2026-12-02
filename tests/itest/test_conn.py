@@ -337,3 +337,58 @@ def test_per_host_refusals_give_back_their_class_slot():
         b = s.client("b")
         assert any("keep" in l for l in b.say("PING keep", 0.3)), "the class has room again"
 
+
+def _strict_tls(port):
+    """A TLS client that, like OpenSSL 3 clients, calls a close without close_notify an error (SSLEOFError)."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=3), server_hostname="localhost",
+                           suppress_ragged_eofs=False)
+
+
+def _read_to_close(sock):
+    """Everything until the server closes, and whether it closed cleanly (close_notify) -- else the error."""
+    buf, end = b"", time.time() + 3
+    while time.time() < end:
+        try:
+            d = sock.recv(4096)
+        except ssl.SSLEOFError as e:
+            return buf, f"no close_notify: {e}"
+        except socket.timeout:
+            continue
+        if not d:
+            return buf, "clean"
+        buf += d
+    return buf, "still open"
+
+
+def test_tls_connections_the_server_ends_get_a_close_notify():
+    # without one, OpenSSL 3 clients (irssi, WeeChat, HexChat, iSekur) print "unexpected eof" beside the real reason
+    opers = [{"name": "boss", "password": "bosspw", "hosts": ["*@*"]}]
+    s = _tls_refusal_server({"max_connections_per_ip": 2, "connect_flood_max": 100})
+    s.cfg["operators"] = opers
+    with s:
+        o = s.client("op")
+        assert any(" 381 " in l for l in o.say("OPER boss bosspw", 0.5))
+        quitter = _strict_tls(s.tls_port)
+        quitter.sendall(b"NICK q1\r\nUSER q1 0 * :q\r\n")
+        time.sleep(0.5)
+        quitter.sendall(b"QUIT :bye\r\n")
+        out, how = _read_to_close(quitter)
+        assert how == "clean", (how, out[-200:])
+
+        victim = _strict_tls(s.tls_port)
+        victim.sendall(b"NICK k1\r\nUSER k1 0 * :k\r\n")
+        time.sleep(0.5)
+        o.say("KILL k1 :go", 0.3)
+        out, how = _read_to_close(victim)
+        assert how == "clean", (how, out[-200:])
+
+        keep = _strict_tls(s.tls_port)  # the oper and this one fill the per-host limit
+        keep.sendall(b"NICK k2\r\nUSER k2 0 * :k\r\n")
+        time.sleep(0.5)
+        refused = _strict_tls(s.tls_port)
+        out, how = _read_to_close(refused)
+        assert how == "clean" and b"Too many connections from your host" in out, (how, out)
+        keep.close()

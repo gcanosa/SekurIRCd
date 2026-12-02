@@ -343,6 +343,7 @@ static ssize_t io_read(client_t *cl, void *buf, size_t len) {
     int err = SSL_get_error(cl->ssl, n);
     if (err == SSL_ERROR_ZERO_RETURN) return 0;
     if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) { errno = EAGAIN; return -1; }
+    SSL_set_quiet_shutdown(cl->ssl, 1); /* a failed session gets no close_notify (tls_close) */
     errno = EIO;
     return -1;
 }
@@ -354,6 +355,7 @@ static ssize_t io_write(client_t *cl, const void *buf, size_t len) {
     if (n > 0) { count_out(cl, n); return n; }
     int err = SSL_get_error(cl->ssl, n);
     if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) { errno = EAGAIN; return -1; }
+    SSL_set_quiet_shutdown(cl->ssl, 1);
     errno = EIO;
     return -1;
 }
@@ -985,7 +987,8 @@ void net_detach_client(server_t *srv, client_t *cl, const char *why, int quiet) 
     if (cl->conn_id) worker_cancel(cl->conn_id);
     server_unlink_connection(srv, cl); /* needs fd >= 0 */
     net_release_class(srv, cl);
-    if (cl->ssl) { SSL_free(cl->ssl); cl->ssl = NULL; }
+    tls_close(cl->ssl);
+    cl->ssl = NULL;
     if (cl->fd >= 0) close(cl->fd);
     cl->fd = -1;
     cl->tls_handshaking = cl->tls_want_write = 0;
@@ -2128,6 +2131,8 @@ int net_run(server_t *srv) {
             if (!cl->tls_handshaking) write_client(cl);
             const char *msg = "ERROR :Server shutting down\r\n";
             io_write(cl, msg, strlen(msg));
+            tls_close(cl->ssl); /* while the fd is open */
+            cl->ssl = NULL;
             close(cl->fd);
         }
         client_free(cl);
@@ -2148,7 +2153,7 @@ int net_run(server_t *srv) {
     while (lc) {
         link_conn_t *next = lc->next;
         for (int b = 0; b < lc->n_bots; b++) client_free(lc->bots[b]);
-        if (lc->ssl) SSL_free(lc->ssl);
+        tls_close(lc->ssl);
         if (lc->fd >= 0) close(lc->fd);
         free(lc->sbuf);
         free(lc);

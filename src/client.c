@@ -4,6 +4,7 @@
 #include "proto.h"
 #include "server.h"
 
+#include <openssl/err.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,11 +54,25 @@ client_t *client_new(int fd, struct server *srv) {
     return cl;
 }
 
+/* Ends a TLS session with one close_notify, so the peer sees a clean close and not OpenSSL 3's "unexpected eof",
+ * then frees it. Not waited for: the socket is non-blocking and about to close. Nothing is sent when the handshake
+ * never finished or the connection already failed (the I/O wrappers set quiet shutdown on a fatal error). The fd
+ * must still be open. */
+void tls_close(SSL *ssl) {
+    if (!ssl) return;
+    if (SSL_is_init_finished(ssl)) {
+        ERR_clear_error();
+        (void)SSL_shutdown(ssl);
+        ERR_clear_error();
+    }
+    SSL_free(ssl);
+}
+
 void client_free(client_t *cl) {
     if (!cl) return;
     chan_node_t *n = cl->channels;
     while (n) { chan_node_t *next = n->next; free(n); n = next; }
-    if (cl->ssl) SSL_free(cl->ssl); /* abrupt close, no SSL_shutdown close_notify -- fine for a teardown path */
+    tls_close(cl->ssl);
     free(cl->sbuf);
     free(cl->rbuf);
     free(cl->ml);

@@ -284,6 +284,7 @@ void client_send(client_t *cl, const char *line);
  * teardown (setting cl->quitting directly is still caught, by the 1-second tick). client_mark_dirty queues a flush /
  * interest update (output queued, DNSBL verdict in, TLS state changed...). Both ignore remote/service clients. */
 void client_mark_quit(client_t *cl);
+void tls_close(SSL *ssl); /* close_notify (unless the session failed), then SSL_free */
 void client_mark_dirty(client_t *cl);
 void client_unmark_dirty(client_t *cl);
 

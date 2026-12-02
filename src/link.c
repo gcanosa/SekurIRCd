@@ -44,6 +44,7 @@ static ssize_t link_io_read(link_conn_t *lc, void *buf, size_t len) {
     int err = SSL_get_error(lc->ssl, n);
     if (err == SSL_ERROR_ZERO_RETURN) return 0;
     if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) { errno = EAGAIN; return -1; }
+    SSL_set_quiet_shutdown(lc->ssl, 1); /* a failed session gets no close_notify (tls_close) */
     errno = EIO;
     return -1;
 }
@@ -55,6 +56,7 @@ static ssize_t link_io_write(link_conn_t *lc, const void *buf, size_t len) {
     if (n > 0) return n;
     int err = SSL_get_error(lc->ssl, n);
     if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) { errno = EAGAIN; return -1; }
+    SSL_set_quiet_shutdown(lc->ssl, 1);
     errno = EIO;
     return -1;
 }
@@ -720,12 +722,14 @@ void link_reap(server_t *srv) {
         if (lc->sbuf_len > lc->sbuf_off && !lc->tls_handshaking) /* best effort: a parting ERROR tells the peer why */
             (void)link_io_write(lc, lc->sbuf + lc->sbuf_off, lc->sbuf_len - lc->sbuf_off);
         free(lc->sbuf);
-        if (lc->ssl) SSL_free(lc->ssl); /* abrupt close, no SSL_shutdown close_notify -- fine for a teardown path */
+        int was_tls = lc->ssl != NULL;
+        tls_close(lc->ssl); /* before close(): the close_notify needs the fd */
+        lc->ssl = NULL;
         if (lc->fd >= 0) {
             ev_forget(lc->fd, &lc->ev_mask);
             /* Unread input at close() makes the kernel send RST, which can destroy the parting ERROR before the peer
              * reads it: finish our side, then drain what it already sent (the fd is non-blocking; bounded). */
-            if (!lc->ssl) {
+            if (!was_tls) {
                 shutdown(lc->fd, SHUT_WR);
                 char junk[4096];
                 for (int i = 0; i < 16 && recv(lc->fd, junk, sizeof junk, 0) > 0; i++) {}
