@@ -297,6 +297,8 @@ static SSL_CTX *tls_setup(server_t *srv) {
     return ctx;
 }
 
+static void refuse_now(client_t *cl);
+
 /* Drives (or re-drives) SSL_accept() until it completes or genuinely needs
  * to wait for more I/O. On success, grants +Z (see client.h's UMODE_Z). */
 static void tls_try_handshake(client_t *cl) {
@@ -307,6 +309,7 @@ static void tls_try_handshake(client_t *cl) {
         cl->tls_want_write = 0;
         cl->umodes |= UMODE_Z;
         log_debug("tls", "handshake complete for %s (%s)", cl->ip, SSL_get_version(cl->ssl));
+        if (cl->refuse[0] && !cl->ws) refuse_now(cl);
         return;
     }
     int err = SSL_get_error(cl->ssl, rc);
@@ -452,6 +455,7 @@ static ssize_t ws_read(client_t *cl, void *buf, size_t len) {
             ws_out_append(cl, (const unsigned char *)resp, strlen(resp));
             cl->ws = 2;
             cl->ws_bin = wr.proto == WS_PROTO_BINARY;
+            if (cl->refuse[0]) refuse_now(cl); /* in a frame, which the browser can read */
             /* Behind a trusted reverse proxy the socket peer is the proxy: believe its forwarded client address,
              * and that the browser reached it over TLS (+z, so +z channels and +Z users accept it). */
             for (int i = 0; i < srv->cfg.websocket.n_trusted_proxies; i++) {
@@ -681,7 +685,28 @@ void net_reset_host(server_t *srv, client_t *cl) {
     apply_masked_host(srv, cl, resolved ? cl->realhost : cl->ip, resolved ? cl->realhost : NULL);
 }
 
-static client_t *accept_common(server_t *srv, int listen_fd) {
+/* A refusal goes out in what the listener speaks: an IRC line can't be read on a TLS port (the client wants a
+ * handshake: it sees "wrong version number") or by a browser still waiting for its WebSocket upgrade. */
+static void refuse_raw(int fd, int mode, const char *line) {
+    char msg[400];
+    if (mode == 0) snprintf(msg, sizeof msg, "%s\r\n", line);
+    else if (mode == 2) snprintf(msg, sizeof msg, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    else return; /* TLS: nothing; the reason needs a handshake first */
+    if (write(fd, msg, strlen(msg)) < 0) { /* best effort; peer may already be gone */ }
+}
+
+/* The refusal accept_common held back (cl->refuse), now that the client can read it, as UnrealIRCd does it. */
+static void refuse_now(client_t *cl) {
+    client_send(cl, cl->refuse);
+    client_mark_quit(cl);
+    const char *why = strncmp(cl->refuse, "ERROR :", 7) == 0 ? cl->refuse + 7 : cl->refuse;
+    snprintf(cl->quit_reason, sizeof cl->quit_reason, "%s", why);
+}
+
+/* mode: as accept_clients. Refusals a real user meets (server or class full, too many from the host, a K-line,
+ * DEFCON 1) are told after the TLS handshake / WebSocket upgrade (cl->refuse); a connect flood is shut at once,
+ * a handshake per attempt being the cost the throttle saves. */
+static client_t *accept_common(server_t *srv, int listen_fd, int mode) {
     struct sockaddr_storage peer;
     socklen_t plen = sizeof peer;
     int fd = accept(listen_fd, (struct sockaddr *)&peer, &plen);
@@ -693,33 +718,27 @@ static client_t *accept_common(server_t *srv, int listen_fd) {
     int peer_port = 0;
     if (irc_sockaddr_ip((struct sockaddr *)&peer, ipbuf, sizeof ipbuf, &peer_port) != 0) { close(fd); return NULL; }
 
+    char refuse[350] = "";
     if (srv->cfg.security.max_connections > 0 && srv->n_clients >= srv->cfg.security.max_connections) {
-        const char *msg = "ERROR :Too many connections\r\n";
-        if (write(fd, msg, strlen(msg)) < 0) { /* best effort; peer may already be gone */ }
-        close(fd);
+        snprintf(refuse, sizeof refuse, "ERROR :Too many connections");
         srv->refused_connections++;
         char snote[200];
         snprintf(snote, sizeof snote, "Rejected connection from %s: Server is full", ipbuf);
         server_notify_opers(srv, snote);
-        return NULL;
     }
     net_set_nonblocking(fd);
 
     /* Accept time: no USER/ident/rDNS yet, so only the IP and the raw host
      * are known. A hostname K-line is re-checked once registration
      * completes -- see cmd_send_welcome_if_ready. */
-    const char *kline_reason = server_kline_match(srv, ipbuf, NULL, ipbuf, 0, NULL);
+    const char *kline_reason = refuse[0] ? NULL : server_kline_match(srv, ipbuf, NULL, ipbuf, 0, NULL);
     if (kline_reason) {
-        char err[350];
-        snprintf(err, sizeof err, "ERROR :Closing Link: %s (%s)\r\n", ipbuf, kline_reason);
-        if (write(fd, err, strlen(err)) < 0) { /* best effort; peer may already be gone */ }
-        close(fd);
+        snprintf(refuse, sizeof refuse, "ERROR :Closing Link: %s (%s)", ipbuf, kline_reason);
         srv->refused_connections++;
         log_warn("net", "refused %s: %s", ipbuf, kline_reason);
         char snote[400];
         snprintf(snote, sizeof snote, "Rejected connection from %s: %s", ipbuf, kline_reason);
         server_notify_opers(srv, snote);
-        return NULL;
     }
 
     /* A scan probe relays back to our own listener from the address being
@@ -728,12 +747,9 @@ static client_t *accept_common(server_t *srv, int listen_fd) {
     int scan_related = protection_ip_related(srv, ipbuf);
     int elined = server_eline_ip(srv, ipbuf); /* an ELINE on this address: no flood throttle, per-IP cap, DNSBL or scan (server_kline_match skips its lines) */
     int defcon = server_defcon(srv);
-    if (defcon <= 1 && !elined) { /* DEFCON 1: lockdown */
-        const char *msg = "ERROR :Closing Link: this server is not taking new connections right now (DEFCON 1)\r\n";
-        if (write(fd, msg, strlen(msg)) < 0) { /* best effort; peer may already be gone */ }
-        close(fd);
+    if (!refuse[0] && defcon <= 1 && !elined) { /* DEFCON 1: lockdown */
+        snprintf(refuse, sizeof refuse, "ERROR :Closing Link: this server is not taking new connections right now (DEFCON 1)");
         srv->refused_connections++;
-        return NULL;
     }
 
     char limit_key[64]; /* an IPv6 client counts as its whole /64 (ipv6_limit_prefix): rotating addresses in it doesn't help */
@@ -744,17 +760,23 @@ static client_t *accept_common(server_t *srv, int listen_fd) {
         flood_max = flood_max > 0 ? (flood_max > 1 ? flood_max / 2 : 1) : 3;
         if (flood_win <= 0 || srv->cfg.security.connect_flood_max <= 0) flood_win = 10.0;
     }
-    if (!scan_related && !elined && connect_flood_hit_n(flood_max, flood_win, limit_key)) {
+    if (!refuse[0] && !scan_related && !elined && connect_flood_hit_n(flood_max, flood_win, limit_key)) {
         long dur = srv->cfg.security.connect_flood_kline_duration[0]
             ? irc_parse_duration(srv->cfg.security.connect_flood_kline_duration) : 0;
         if (dur < 0) dur = 0;
         server_kline_add(srv, limit_key, "Connecting too fast (connect flood protection)",
                           "connect-flood", "Z", dur); /* pure-IP pre-registration ban; itself calls server_notify_opers */
-        const char *msg = "ERROR :Closing Link: reconnecting too fast\r\n";
-        if (write(fd, msg, strlen(msg)) < 0) { /* best effort; peer may already be gone */ }
+        refuse_raw(fd, mode, "ERROR :Closing Link: reconnecting too fast");
         close(fd);
         srv->refused_connections++;
         return NULL;
+    }
+    /* Full, K-lined or DEFCON 1 (the check above skipped them): the same rate, so an address that keeps coming back
+     * gets no socket held open for its handshake -- just the cheap close it always had. */
+    if (refuse[0] && !scan_related && !elined && connect_flood_hit_n(flood_max, flood_win, limit_key)) {
+        refuse_raw(fd, mode, refuse);
+        close(fd);
+        return NULL; /* counted in refused_connections when refuse was set */
     }
 
     client_t *cl = client_new(fd, srv);
@@ -764,36 +786,35 @@ static client_t *accept_common(server_t *srv, int listen_fd) {
     snprintf(cl->realhost, sizeof cl->realhost, "%s", ipbuf);
 
     cl->class_idx = -1;
-    if (net_assign_class(srv, cl) != 0) {
-        const char *msg = "ERROR :Too many connections in your class\r\n";
-        if (write(fd, msg, strlen(msg)) < 0) { /* best effort; peer may already be gone */ }
-        close(fd);
+    if (!refuse[0] && net_assign_class(srv, cl) != 0) {
+        snprintf(refuse, sizeof refuse, "ERROR :Too many connections in your class");
         srv->refused_connections++;
-        client_free(cl);
         char snote[200];
         snprintf(snote, sizeof snote, "Rejected connection from %s: its connection class is full", ipbuf);
         server_notify_opers(srv, snote);
-        return NULL;
     }
     int per_ip_cap = srv->cfg.security.max_connections_per_ip;
     if (cl->class_idx >= 0 && srv->class_tab[cl->class_idx]->max_per_ip > 0) per_ip_cap = srv->class_tab[cl->class_idx]->max_per_ip;
     if (defcon <= 4 && (per_ip_cap <= 0 || per_ip_cap > 2)) per_ip_cap = 2; /* DEFCON 4: two connections per address */
-    if (!scan_related && !elined && per_ip_cap > 0) {
+    if (!refuse[0] && !scan_related && !elined && per_ip_cap > 0) {
         /* O(1): server_add_connection/unlink_connection keep this exact.
          * Walking all_clients here cost O(connections) on every accept(),
          * times ACCEPT_BURST per poll wakeup, exactly when under a flood. */
         int count = server_ip_count(srv, cl->ip);
         if (count >= per_ip_cap) {
-            const char *msg = "ERROR :Too many connections from your host\r\n";
-            if (write(fd, msg, strlen(msg)) < 0) { /* best effort; peer may already be gone */ }
-            close(fd);
+            snprintf(refuse, sizeof refuse, "ERROR :Too many connections from your host");
             srv->refused_connections++;
-            client_free(cl);
             char snote[200];
             snprintf(snote, sizeof snote, "Rejected connection from %s: Too many connections from your host", ipbuf);
             server_notify_opers(srv, snote);
-            return NULL;
         }
+    }
+    if (refuse[0]) { /* kept only to say why: no lookups, scan or banner; tick() closes it 10 s on if its handshake stalls */
+        snprintf(cl->host, sizeof cl->host, "%s", ipbuf);
+        snprintf(cl->refuse, sizeof cl->refuse, "%s", refuse);
+        cl->conn_id = ++srv->next_conn_id;
+        server_add_connection(srv, cl);
+        return cl;
     }
 
     if (srv->cfg.security.host_masking) {
@@ -881,7 +902,7 @@ static void accept_clients(server_t *srv, int listen_fd, int mode) {
     int tls = (mode == 1 || mode == 3);
     for (int i = 0; i < ACCEPT_BURST; i++) {
         long before = srv->total_connections;
-        client_t *cl = accept_common(srv, listen_fd);
+        client_t *cl = accept_common(srv, listen_fd, mode);
         if (!cl) {
             if (srv->total_connections == before) {
                 /* accept() itself failed. EAGAIN just means the backlog is
@@ -902,6 +923,7 @@ static void accept_clients(server_t *srv, int listen_fd, int mode) {
         if (mode >= 2) cl->ws = 1;
         if (!tls) {
             log_debug("net", "connection from %s:%d (fd=%d)", cl->ip, cl->port, cl->fd);
+            if (cl->refuse[0] && !cl->ws) refuse_now(cl); /* a WebSocket hears it after its upgrade (ws_read) */
             continue;
         }
         cl->ssl = SSL_new(srv->tls_ctx);
@@ -1713,6 +1735,11 @@ static void tick(server_t *srv) {
         if (cl->fd < 0 || cl->quitting) continue; /* service pseudo-clients have no timeout of their own */
         if (cl->resume_uid[0] && !cl->registered) cmd_send_welcome_if_ready(srv, cl); /* waiting on a remote resume */
         double age = difftime(now, cl->signon_time);
+        if (cl->refuse[0] && age > 10) { /* refused, and its TLS handshake / WebSocket upgrade never finished */
+            client_mark_quit(cl);
+            snprintf(cl->quit_reason, sizeof cl->quit_reason, "Refused (handshake not finished)");
+            continue;
+        }
         /* Worker results can be lost (full result ring) or stuck on a hung
          * resolver: never let a pending lookup gate a client forever. */
         if ((cl->rdns_pending || cl->ident_pending || cl->dnsbl_pending) && age > 30) {

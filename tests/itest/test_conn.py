@@ -239,3 +239,101 @@ def test_wss_asks_for_client_cert_only_when_told():
 
     assert sent_cert(False) == (False, True), "wss not asked, the TLS port still asked"
     assert sent_cert(True) == (True, True), "both asked"
+
+
+def _tls_refusal_server(security):
+    import tempfile
+    crt, key = make_cert(tempfile.mkdtemp(prefix="itest-cert-"))
+    s = Server(cfg={"tls": {"enabled": True, "port": 0, "cert_file": crt, "key_file": key},
+                    "websocket": {"enabled": True, "port": 0}, "security": security})
+    s.cfg["tls"]["port"] = s.tls_port
+    s.cfg["websocket"]["port"] = s.ws_port
+    return s
+
+
+def _tls(port):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=3), server_hostname="localhost")
+
+
+def test_refusals_reach_tls_and_websocket_clients_after_their_handshake():
+    # a refusal at accept went out as a plain line on every port: TLS clients saw "wrong version number" and
+    # browsers a broken upgrade. Now (as UnrealIRCd) the line comes once the client can read it.
+    with _tls_refusal_server({"max_connections_per_ip": 1, "connect_flood_max": 100}) as s:
+        a = s.client("a")
+        plain = socket.create_connection(("127.0.0.1", s.port), timeout=3)
+        assert b"ERROR :Too many connections from your host" in ws_read(plain, 0.6)
+        tls = _tls(s.tls_port)  # the handshake completes: before, it failed on the plain ERROR line
+        assert b"ERROR :Too many connections from your host" in ws_read(tls, 0.8)
+        ws = ws_connect(s.ws_port)
+        buf = ws_read(ws, 0.8)
+        assert buf.startswith(b"HTTP/1.1 101"), buf[:80]
+        frames, _ = ws_parse(buf[buf.index(b"\r\n\r\n") + 4:])
+        assert any("Too many connections from your host" in str(f) for f in frames), frames
+        for k in (plain, tls, ws):
+            k.close()
+        assert any("keep" in l for l in a.say("PING keep", 0.3))
+        a.close()
+        time.sleep(0.3)
+        assert s.client("b"), "the refused connections left no count behind"
+
+
+def test_refused_tls_connection_that_never_handshakes_is_closed():
+    with _tls_refusal_server({"max_connections_per_ip": 1, "connect_flood_max": 100}) as s:
+        a = s.client("a")
+        raw = socket.create_connection(("127.0.0.1", s.tls_port), timeout=3)  # no ClientHello: never readable
+        raw.settimeout(14)
+        t0 = time.time()
+        assert raw.recv(100) == b"", "closed, and without a plain-text line"
+        assert 9 < time.time() - t0 < 14, time.time() - t0
+        assert a.say("PING keep", 0.3)
+
+
+def test_turned_away_address_coming_back_fast_gets_the_cheap_close():
+    # a full server holds no handshake open for an address over the connect rate (5 in 10 s by default)
+    with _tls_refusal_server({"max_connections": 1, "connect_flood_max": 5, "connect_flood_window": 10}) as s:
+        a = s.client("a")  # the one slot; one connection of the rate
+        socks = [socket.create_connection(("127.0.0.1", s.tls_port), timeout=3) for _ in range(6)]
+        time.sleep(0.5)
+        for k in socks:
+            k.settimeout(0.3)
+        def closed(k):
+            try:
+                return k.recv(100) == b""
+            except socket.timeout:
+                return False
+        state = [closed(k) for k in socks]
+        # within the rate they wait for a handshake; past it (the harness's own port probe counts too) each is shut at once
+        assert not state[0] and state[-1] and state == sorted(state), state
+        assert b"ERROR :Too many connections" in ws_read(_tls_handshake_on(socks[0]), 0.8)
+        for k in socks:
+            k.close()
+        assert a.say("PING keep", 0.3)
+
+
+def _tls_handshake_on(raw):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    raw.settimeout(3)
+    return ctx.wrap_socket(raw, server_hostname="localhost")
+
+
+def test_per_host_refusals_give_back_their_class_slot():
+    # the per-host refusal took a class slot and freed the client without returning it: each one leaked a slot,
+    # until the class looked full and everyone in it got "Too many connections in your class"
+    cfg = {"classes": [{"name": "local", "hosts": ["127.0.0.*"], "max_clients": 3}],
+           "security": {"max_connections_per_ip": 1}}
+    with Server(cfg=cfg) as s:
+        a = s.client("a")
+        for _ in range(4):
+            k = socket.create_connection(("127.0.0.1", s.port), timeout=3)
+            assert b"Too many connections from your host" in ws_read(k, 0.5)
+            k.close()
+        a.close()
+        time.sleep(0.3)
+        b = s.client("b")
+        assert any("keep" in l for l in b.say("PING keep", 0.3)), "the class has room again"
+

@@ -73,6 +73,8 @@ typedef struct client {
     int tls_want_write;           /* last SSL_accept() said WANT_WRITE -- see net.c tls_try_handshake */
     int quitting;                /* marked for removal at end of this poll tick */
     char quit_reason[256];
+    char refuse[350];             /* refused at accept ("ERROR :Too many connections from your host"): sent once the
+                                   * client can read it -- after the TLS handshake / WebSocket upgrade -- then closed */
 
     char ip[64];
     char count_key[64];      /* what server_add_connection counted this connection under (its accept-time address, an
