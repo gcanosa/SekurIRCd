@@ -192,6 +192,7 @@ const char *client_ident(const client_t *cl) {
 
 void client_send(client_t *cl, const char *line) {
     if (cl->quitting) return;
+    if (strncmp(line, "ERROR ", 6) == 0) cl->error_sent = 1;
     if (cl->fd < 0) {
         /* service pseudo-client (see link.h): no real socket, forward the
          * already-built line (its sender prefix is already in it) to the
@@ -264,6 +265,16 @@ void client_send(client_t *cl, const char *line) {
     *d = '\n';
     if (pending == 0) client_mark_dirty(cl);
     cl->sbuf_len += total;
+}
+
+/* The parting ERROR of a connection being closed: client_send drops lines for a quitting client. Not marked dirty
+ * (close_client writes it at once, then frees the client); a failed append can't requeue it, dead_q stays set. */
+void client_send_closing(client_t *cl, const char *line) {
+    int q = cl->quitting;
+    cl->quitting = 0;
+    client_send(cl, line);
+    cl->quitting = q;
+    client_unmark_dirty(cl);
 }
 
 void client_reply(client_t *cl, const char *code, const char **params, int nparams, const char *trailing) {

@@ -968,6 +968,14 @@ static void close_client(server_t *srv, client_t *cl) {
               cl->nick[0] ? cl->nick : "*", cl->ip, cl->quit_reason);
     int fd = cl->fd;
     int soft = cl->soft_quit; /* before the last write: its failure must not turn a KILL into a detach */
+    /* Why, as other ircds tell it ("ERROR :Closing Link: host (Quit: bye)"), unless an ERROR already went (a refusal,
+     * DEFCON, X-line, takeover). Not to a WebSocket still before its upgrade: it reads HTTP. */
+    if (fd >= 0 && !cl->tls_handshaking && !cl->error_sent && cl->ws != 1) {
+        char err[512];
+        snprintf(err, sizeof err, "ERROR :Closing Link: %s (%s)", cl->host[0] ? cl->host : cl->ip,
+                 cl->quit_reason[0] ? cl->quit_reason : "Client Quit");
+        client_send_closing(cl, err);
+    }
     if (fd >= 0 && !cl->tls_handshaking) write_client(cl); /* best effort: ERROR/flood notice etc. */
     if (soft && fd >= 0 && cl->always_on && cl->account[0] && cl->registered && !cl->is_service) {
         net_detach_client(srv, cl, cl->quit_reason, 0);
@@ -1008,6 +1016,7 @@ void net_detach_client(server_t *srv, client_t *cl, const char *why, int quiet) 
     free(cl->ml); cl->ml = NULL;
     cl->conn_id = 0;
     cl->quitting = cl->soft_quit = 0;
+    cl->error_sent = 0; /* the next connection it gets is told why it closes too */
     cl->dead_q = 0; /* already off the dead list (net_run pops before close_client) */
     cl->quit_reason[0] = '\0';
     cl->ping_sent = 0;

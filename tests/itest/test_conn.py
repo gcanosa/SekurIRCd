@@ -377,6 +377,7 @@ def test_tls_connections_the_server_ends_get_a_close_notify():
         quitter.sendall(b"QUIT :bye\r\n")
         out, how = _read_to_close(quitter)
         assert how == "clean", (how, out[-200:])
+        assert out.rstrip().endswith(b"ERROR :Closing Link: 127.0.0.1 (Quit: bye)"), out[-200:]  # as other ircds say it
 
         victim = _strict_tls(s.tls_port)
         victim.sendall(b"NICK k1\r\nUSER k1 0 * :k\r\n")
@@ -384,11 +385,19 @@ def test_tls_connections_the_server_ends_get_a_close_notify():
         o.say("KILL k1 :go", 0.3)
         out, how = _read_to_close(victim)
         assert how == "clean", (how, out[-200:])
+        assert b"ERROR :Closing Link: 127.0.0.1 (Killed (op (go)))" in out, out[-200:]
 
         keep = _strict_tls(s.tls_port)  # the oper and this one fill the per-host limit
         keep.sendall(b"NICK k2\r\nUSER k2 0 * :k\r\n")
         time.sleep(0.5)
         refused = _strict_tls(s.tls_port)
         out, how = _read_to_close(refused)
-        assert how == "clean" and b"Too many connections from your host" in out, (how, out)
+        assert how == "clean" and out == b"ERROR :Too many connections from your host\r\n", (how, out)  # one ERROR, not two
         keep.close()
+
+
+def test_a_plain_connection_closed_by_the_server_is_told_why():
+    with Server() as s:
+        c = s.client("pq")
+        c.send("QUIT :later")
+        assert c.expect(r"^ERROR :Closing Link: 127\.0\.0\.1 \(Quit: later\)")
