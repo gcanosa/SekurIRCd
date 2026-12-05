@@ -377,13 +377,9 @@ void cmd_testline(server_t *srv, client_t *cl, irc_message_t *msg) {
     if (!hits) notice_self(srv, cl, "No active line matches that address");
 }
 
-/* CHGIDENT <nick> <ident>: change a user's ident (the user part of nick!user@host),
- * announced with IRCv3 CHGHOST like CHGHOST/SETHOST. */
-void cmd_chgident(server_t *srv, client_t *cl, irc_message_t *msg) {
-    client_t *target = server_find_user(srv, msg->params[0]);
-    if (!target || !target->registered) { err_no_such_nick(cl, msg->params[0]); return; }
-    if (target->remote) { netsync_encap(srv, cl, target, "CHGIDENT", msg->params + 1, msg->nparams - 1); return; }
-    const char *ident = msg->params[1];
+/* Sets `target`'s ident (the user part of nick!user@host), announced with IRCv3 CHGHOST like CHGHOST/SETHOST; `verb` names the command
+ * in the confirmation and the oper notice. */
+static void set_ident(server_t *srv, client_t *cl, client_t *target, const char *ident, const char *verb) {
     if (!irc_valid_user(ident, USERLEN - 1)) {
         char m[300]; snprintf(m, sizeof m, "Invalid ident: %s", ident);
         notice_self(srv, cl, m);
@@ -395,8 +391,37 @@ void cmd_chgident(server_t *srv, client_t *cl, irc_message_t *msg) {
     target->ident_confirmed = 1; /* an oper-set ident is authoritative -- no "~" self-provided marker */
     target->shun_gen = 0; /* the cached SHUN verdict was for the old user@host */
     broadcast_chghost(srv, target, old_prefix);
+    char m[300]; snprintf(m, sizeof m, "%s's ident is now %s", target->nick, ident);
+    notice_self(srv, cl, m);
     char snote[400];
-    snprintf(snote, sizeof snote, "%s used CHGIDENT on %s -> %s", cl->nick, target->nick, ident);
+    snprintf(snote, sizeof snote, "%s used %s on %s -> %s", cl->nick, verb, target->nick, ident);
+    log_info("oper", "%s", snote);
+    server_notify_opers(srv, snote);
+}
+
+/* CHGIDENT <nick> <ident>: change a user's ident. */
+void cmd_chgident(server_t *srv, client_t *cl, irc_message_t *msg) {
+    client_t *target = server_find_user(srv, msg->params[0]);
+    if (!target || !target->registered) { err_no_such_nick(cl, msg->params[0]); return; }
+    if (target->remote) { netsync_encap(srv, cl, target, "CHGIDENT", msg->params + 1, msg->nparams - 1); return; }
+    set_ident(srv, cl, target, msg->params[1], "CHGIDENT");
+}
+
+/* SETIDENT <ident>: an oper's own ident, as in UnrealIRCd and InspIRCd. */
+void cmd_setident(server_t *srv, client_t *cl, irc_message_t *msg) { set_ident(srv, cl, cl, msg->params[0], "SETIDENT"); }
+
+/* CHGNAME <nick> :<realname>: change a user's realname (gecos), as in UnrealIRCd and InspIRCd; shown with IRCv3 SETNAME. */
+void cmd_chgname(server_t *srv, client_t *cl, irc_message_t *msg) {
+    client_t *target = server_find_user(srv, msg->params[0]);
+    if (!target || !target->registered) { err_no_such_nick(cl, msg->params[0]); return; }
+    if (target->remote) { netsync_encap(srv, cl, target, "CHGNAME", msg->params + 1, msg->nparams - 1); return; }
+    const char *name = msg->params[msg->nparams - 1];
+    if (!name[0]) { notice_self(srv, cl, "The realname can't be empty"); return; }
+    user_set_realname(srv, target, name);
+    char m[500]; snprintf(m, sizeof m, "%s's realname is now %s", target->nick, target->realname);
+    notice_self(srv, cl, m);
+    char snote[600];
+    snprintf(snote, sizeof snote, "%s used CHGNAME on %s -> %s", cl->nick, target->nick, target->realname);
     log_info("oper", "%s", snote);
     server_notify_opers(srv, snote);
 }

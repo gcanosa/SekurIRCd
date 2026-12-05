@@ -91,9 +91,21 @@ def test_sanick_chgident_globops():
         t = s.client("tgt")
         boss.say("SANICK tgt newname")
         assert t.saw(r":tgt!.* NICK :newname")
-        boss.say("CHGIDENT newname fresh")
+        r = boss.say("CHGIDENT newname fresh")
+        assert any("newname's ident is now fresh" in l for l in r), r  # the oper is told, as CHGHOST does
         r = boss.say("WHOIS newname")
         assert any(re.search(r" 311 boss newname fresh \S+ \* :", l) for l in r), r  # RFC 2812: "*" before realname
+        r = boss.say("SETIDENT myid")
+        assert any("boss's ident is now myid" in l for l in r), r
+        assert any(re.search(r" 311 boss boss myid ", l) for l in boss.say("WHOIS boss")), "SETIDENT sets the oper's own ident"
+        assert any(" 481 " in l for l in t.say("SETIDENT nope")), "SETIDENT is for opers only"
+        mate = s.client("mate", caps=["setname"])
+        mate.say("JOIN #cn"); t.say("JOIN #cn"); mate.drain()
+        r = boss.say("CHGNAME newname :A New Name")
+        assert any("newname's realname is now A New Name" in l for l in r), r
+        assert mate.saw(r":newname!.* SETNAME :A New Name"), "channel-mates with the setname cap see it"
+        assert any(l.endswith(" :A New Name") and " 311 " in l for l in boss.say("WHOIS newname"))
+        assert any(" 481 " in l for l in t.say("CHGNAME mate :x")), "CHGNAME is for opers only"
         boss.send("GLOBOPS :hello opers")
         assert boss.saw(r"GLOBOPS :hello opers")
 

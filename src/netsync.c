@@ -1787,7 +1787,7 @@ void netsync_rquery(server_t *srv, client_t *cl, const netserver_t *dest, const 
  * dropped (it sees the effect -- the JOIN, NICK, host change -- through normal propagation). */
 static void handle_encap(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     static const struct { const char *name; void (*fn)(server_t *, client_t *, irc_message_t *); } CMDS[] = {
-        {"SAJOIN", cmd_sajoin}, {"SAPART", cmd_sapart}, {"SANICK", cmd_sanick}, {"CHGHOST", cmd_chghost}, {"CHGIDENT", cmd_chgident},
+        {"SAJOIN", cmd_sajoin}, {"SAPART", cmd_sapart}, {"SANICK", cmd_sanick}, {"CHGHOST", cmd_chghost}, {"CHGIDENT", cmd_chgident}, {"CHGNAME", cmd_chgname},
     };
     client_t *oper = src_user(srv, lc, msg->prefix);
     if (!oper || !(oper->umodes & UMODE_O) || msg->nparams < 3) return;
@@ -1796,7 +1796,7 @@ static void handle_encap(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (!target) return;
     if (target->remote) { /* not ours yet: pass it on toward the user's server */
         char fl[900];
-        irc_build(fl, sizeof fl, NULL, 0, msg->prefix, "ENCAP", (const char **)msg->params, msg->nparams, NULL);
+        irc_build(fl, sizeof fl, NULL, 0, msg->prefix, "ENCAP", (const char **)msg->params, msg->nparams - 1, msg->params[msg->nparams - 1]);
         route_to(srv, target->nserver, fl);
         return;
     }
@@ -1818,9 +1818,9 @@ void netsync_encap(server_t *srv, client_t *oper, client_t *target, const char *
     if (netsync_scope_refuse(srv, oper, cmd)) return;
     const char *p[IRC_MAX_PARAMS] = {target->uid, cmd};
     int np = 2;
-    for (int i = 0; i < nargs && np < IRC_MAX_PARAMS; i++) p[np++] = args[i];
-    char line[900];
-    irc_build(line, sizeof line, NULL, 0, oper->uid, "ENCAP", p, np, NULL);
+    for (int i = 0; i < nargs - 1 && np < IRC_MAX_PARAMS; i++) p[np++] = args[i];
+    char line[900]; /* the last argument as trailing: a middle parameter's spaces would turn into '_' (a SAPART reason, a CHGNAME realname) */
+    irc_build(line, sizeof line, NULL, 0, oper->uid, "ENCAP", p, np, nargs > 0 ? args[nargs - 1] : NULL);
     route_to(srv, target->nserver, line);
     char m[300];
     snprintf(m, sizeof m, "%s is on %s -- %s sent there", target->nick, target->nserver->name, cmd);

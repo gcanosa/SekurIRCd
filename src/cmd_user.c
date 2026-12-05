@@ -1105,8 +1105,11 @@ void cmd_whowas(server_t *srv, client_t *cl, irc_message_t *msg) {
     client_reply(cl, N_ENDOFWHOWAS, pe, 1, "End of WHOWAS");
 }
 
-void cmd_setname(server_t *srv, client_t *cl, irc_message_t *msg) {
-    snprintf(cl->realname, sizeof cl->realname, "%.390s", msg->params[0]);
+void cmd_setname(server_t *srv, client_t *cl, irc_message_t *msg) { user_set_realname(srv, cl, msg->params[0]); }
+
+/* A local user's realname, announced with IRCv3 SETNAME to them, their channel-mates and the network. SETNAME and CHGNAME. */
+void user_set_realname(server_t *srv, client_t *cl, const char *name) {
+    snprintf(cl->realname, sizeof cl->realname, "%.390s", name);
 
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);

@@ -37,6 +37,8 @@
   11/KILL <nick> <reason>  disconnect a user
   11/SAJOIN /SAPART /SAMODE  force channel actions (use sparingly)
   11/CHGHOST /SETHOST  change a user's displayed host
+  11/CHGIDENT /SETIDENT  change a user's ident
+  11/CHGNAME  change a user's realname
   11/WALLOPS <text>  message every oper
   11/REHASH  reload config, MOTD, oper MOTD and rules
   11/OPERMOTD  show this text again

@@ -109,7 +109,7 @@ hosts = ["*@*"]                                       # or restrict, e.g. ["*@20
   that are already opered under it until they reconnect.</p>
 <p>An optional <code>privileges</code> list limits which oper commands a login may use (without it, everything is allowed):
   <code>kill</code>, <code>kline</code> (KLINE/GLINE/ZLINE, SPAMFILTER, PROTECT), <code>sa</code> (SAJOIN/SAPART/SAMODE/SANICK),
-  <code>host</code> (CHGHOST/SETHOST/CHGIDENT/USERIP), <code>wallops</code>, <code>rehash</code>, <code>die</code>,
+  <code>host</code> (CHGHOST/SETHOST/CHGIDENT/SETIDENT/CHGNAME/USERIP), <code>wallops</code>, <code>rehash</code>, <code>die</code>,
   <code>link</code> (SQUIT/CONNECT), <code>override</code> (act past channel rules: join through +i/+k/+l/bans, talk through +m/+n/bans,
   kick anyone, MODE and TOPIC without ops, message users past +D/+R/+g/+Z), <code>auspex</code> (see what is hidden: real hosts and IPs,
   +i users, +p channels, +H opers, idle times, channel keys, TRACE), <code>immune</code> (exempt from SHUN, spam filters and channel

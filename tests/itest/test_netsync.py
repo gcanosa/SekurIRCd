@@ -424,8 +424,12 @@ def test_oper_overrides_reach_users_on_other_servers():
         boss.send("CHGIDENT carol2 newid")
         time.sleep(0.6)
         assert any(" 311 boss carol2 newid moved.example" in l for l in boss.say("WHOIS carol2", 0.6))
-        boss.send("SAPART carol2 #forced :out")
-        assert c.saw(r":carol2!.* PART #forced", 2)
+        boss.send("CHGNAME carol2 :Carol the Second")
+        time.sleep(0.6)
+        assert any(" 311 boss carol2 " in l and l.endswith(":Carol the Second") for l in boss.say("WHOIS carol2", 0.6)), \
+            "CHGNAME's realname crosses two hops with its spaces"
+        boss.send("SAPART carol2 #forced :out of here")
+        assert c.saw(r":carol2!.* PART #forced :out of here", 2), "a SAPART reason keeps its spaces across the link"
         plain = n.client("b", "plain")
         plain.send("SAJOIN carol2 #nope")
         assert plain.saw(r" 481 ", 1), "non-opers still can't"

@@ -312,7 +312,7 @@ registration_timeout = 60
 #                    kill      KILL            kline   K/G/Z/Q/X-LINE, RESV, SHUN,
 #                    sa        SAJOIN/SAPART/          ELINE, SPAMFILTER, CLASS,
 #                              SAMODE/SANICK           DEFCON, PROTECT
-#                    host      CHGHOST/SETHOST/CHGIDENT/USERIP, VHOST ADD|DEL
+#                    host      CHGHOST/SETHOST/CHGIDENT/SETIDENT/CHGNAME/USERIP, VHOST ADD|DEL
 #                    wallops   WALLOPS/GLOBOPS rehash  REHASH
 #                    die       DIE/RESTART     link    SQUIT/CONNECT
 #                    override  past channel rules (+i/+k/+l/+b/+m/+n/+t, kick

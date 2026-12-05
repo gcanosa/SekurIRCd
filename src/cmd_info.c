@@ -235,6 +235,8 @@ static const help_entry_t HELP_TABLE[] = {
     {"CHGHOST", {"CHGHOST <nick> <new-host>",
                  "Non-standard, server-oper only: force-set another local user's displayed host."}},
     {"SETHOST", {"SETHOST <host>|off", "Non-standard, server-oper only: set your own displayed host to any value, or clear it (\"off\")."}},
+    {"CHGNAME", {"CHGNAME <nick> :<realname>", "Non-standard, server-oper only: change a user's realname (shown to clients with IRCv3 SETNAME)."}},
+    {"SETIDENT", {"SETIDENT <ident>", "Non-standard, server-oper only: set your own ident (CHGIDENT for someone else's)."}},
     {"SAJOIN", {"SAJOIN <nick> <channel>[,<channel2>...]",
                 "Non-standard, server-oper only: force a local user into one or more channels, bypassing +i/+k/+l/+b/+z."}},
     {"SAPART", {"SAPART <nick> <channel>[,<channel2>...] [:reason]",
@@ -283,8 +285,8 @@ static const char *GENERAL_HELP[] = {
     "SekurIRCd commands: NICK USER JOIN PART QUIT PRIVMSG NOTICE TOPIC NAMES",
     "WHO WHOIS WHOWAS AWAY SETNAME MODE OPER INVITE KNOCK LIST LINKS MAP KICK",
     "KILL MONITOR WATCH SILENCE USERHOST ISON WALLOPS ADMIN LUSERS STATS VERSION",
-    "TIME INFO MOTD RULES OPERMOTD REHASH VHOST CHGHOST SETHOST SAJOIN SAPART SAMODE CONNECT",
-    "SQUIT TRACE SERVLIST SQUERY REGISTER AUTHENTICATE CERT.",
+    "TIME INFO MOTD RULES OPERMOTD REHASH VHOST CHGHOST SETHOST CHGIDENT SETIDENT CHGNAME",
+    "SAJOIN SAPART SAMODE CONNECT SQUIT TRACE SERVLIST SQUERY REGISTER AUTHENTICATE CERT.",
     "Type /HELP <command> for that command's usage and parameters.",
 };
 
