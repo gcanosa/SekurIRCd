@@ -650,14 +650,50 @@ static void finish_vhost(server_t *srv, client_t *cl, int success) {
     vhost_activate(srv, cl, v);
 }
 
-/* IRCv3 chghost: only delivered to `cl` itself and channel-mates that
- * negotiated the cap. */
+/* A host change for the local channel-mates of `cl` without the chghost cap, as UnrealIRCd shows it: the old address quits
+ * ("Changing host"), once, then the new one joins each shared channel and the server gives back its rank, and its away. Otherwise
+ * those clients never learn the change. Members kept from seeing `cl` (+D, +u) are left out, as for a real join. */
+void chghost_fallback(server_t *srv, client_t *cl, const char *old_prefix) {
+    char quit[400], prefix[320], away[600] = "";
+    irc_build(quit, sizeof quit, NULL, 0, old_prefix, "QUIT", NULL, 0, "Changing host");
+    client_prefix(cl, prefix, sizeof prefix);
+    if (cl->away[0]) irc_build(away, sizeof away, NULL, 0, prefix, "AWAY", NULL, 0, cl->away);
+    uint64_t gen = ++srv->fanout_gen;
+    cl->fanout_mark = gen;
+    for (chan_node_t *n = cl->channels; n; n = n->next) {
+        channel_t *chan = n->chan;
+        member_t *subject = channel_find_member(chan, cl), *m, *tmp;
+        if (!subject) continue;
+        char plain[400], ext[600], mode[600] = "";
+        irc_build(plain, sizeof plain, NULL, 0, prefix, "JOIN", (const char *[]){chan->name}, 1, NULL);
+        irc_build(ext, sizeof ext, NULL, 0, prefix, "JOIN", (const char *[]){chan->name, cl->account[0] ? cl->account : "*"}, 2, cl->realname);
+        static const struct { int rank; char letter; } R[] = {{RANK_OWNER, 'q'}, {RANK_ADMIN, 'a'}, {RANK_OP, 'o'}, {RANK_HALFOP, 'h'}, {RANK_VOICE, 'v'}};
+        char letters[8] = "+";
+        const char *mp[8] = {chan->name, letters};
+        int np = 2;
+        for (size_t i = 0; i < sizeof R / sizeof R[0]; i++)
+            if (subject->rank & R[i].rank) letters[np - 1] = R[i].letter, letters[np] = 0, mp[np++] = cl->nick;
+        if (np > 2) irc_build(mode, sizeof mode, NULL, 0, srv->cfg.server.name, "MODE", mp, np, NULL);
+        HASH_ITER(hh, chan->members, m, tmp) {
+            client_t *c = m->client;
+            if (c == cl || c->remote || (c->caps & CAP_CHGHOST) || !channel_member_visible(chan, subject, m)) continue;
+            int first = c->fanout_mark != gen;
+            if (first) c->fanout_mark = gen, client_send(c, quit);
+            client_send(c, (c->caps & CAP_EXTENDED_JOIN) ? ext : plain);
+            if (mode[0]) client_send(c, mode);
+            if (first && away[0] && (c->caps & CAP_AWAY_NOTIFY)) client_send(c, away);
+        }
+    }
+}
+
+/* IRCv3 chghost: delivered to `cl` itself and channel-mates that negotiated the cap; the others get chghost_fallback. */
 void broadcast_chghost(server_t *srv, client_t *cl, const char *old_prefix) {
     char line[400];
     const char *p[] = {client_ident(cl), cl->host};
     irc_build(line, sizeof line, NULL, 0, old_prefix, "CHGHOST", p, 2, NULL);
     if (cl->caps & CAP_CHGHOST) client_send(cl, line);
     server_send_common_channels(srv, cl, line, CAP_CHGHOST);
+    chghost_fallback(srv, cl, old_prefix);
     server_monitor_extend(srv, cl, line, CAP_CHGHOST);
     netsync_user_chghost(srv, cl);
 }

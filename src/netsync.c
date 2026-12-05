@@ -926,6 +926,7 @@ static void handle_chghost(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (msg->nparams >= 4) u->ident_confirmed = msg->params[3][0] == '1'; /* older peers send 3 params */
     irc_build(line, sizeof line, NULL, 0, oldprefix, "CHGHOST", (const char *[]){client_ident(u), u->host}, 2, NULL);
     server_send_common_channels(srv, u, line, CAP_CHGHOST);
+    chghost_fallback(srv, u, oldprefix);
     server_monitor_extend(srv, u, line, CAP_CHGHOST);
     char fl[400];
     const char *p[] = {u->uid, u->user, u->host, u->ident_confirmed ? "1" : "0"};

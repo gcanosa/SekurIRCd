@@ -65,6 +65,7 @@ void cmd_svsoper(server_t *srv, client_t *cl, const char *account, const char *p
 void cmd_deoper(server_t *srv, client_t *cl, const char *why); /* -o and the oper-only modes, here and on the network */
 int cmd_opers_rehash(server_t *srv); /* after a rehash: privileges from [[operators]] as it is now; gone -> de-opered */
 void broadcast_chghost(server_t *srv, client_t *cl, const char *old_prefix); /* IRCv3 CHGHOST to cap holders + the network */
+void chghost_fallback(server_t *srv, client_t *cl, const char *old_prefix); /* QUIT + JOIN + MODE for local channel-mates without the cap */
 struct channel;
 int channel_flood_event(server_t *srv, struct channel *chan, char type);
 void server_chan_mode(server_t *srv, struct channel *chan, const char *modes, const char *arg);

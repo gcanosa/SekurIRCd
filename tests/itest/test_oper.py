@@ -155,3 +155,27 @@ def test_override_auspex_immune_privileges():
         assert any(" 381 " in l for l in s.client("olduser").say("OPER old oldpw", 0.8)), "an old \"accounts\" login still loads and works"
         st = "\n".join(boss.say("STATS o", 0.4))
         assert "junior :kline" in st and "boss :all" in st and "accounts" not in st, st
+
+
+def test_chghost_fallback_for_clients_without_the_cap():
+    with Server(cfg=CFG) as s:
+        boss = oper(s, "boss")
+        u = s.client("hopper")
+        plain = s.client("plain", caps=["away-notify"])
+        capped = s.client("capped", caps=["chghost"])
+        plain.say("JOIN #fb2"); boss.say("JOIN #fb"); u.say("JOIN #fb"); u.say("JOIN #fb2"); plain.say("JOIN #fb"); capped.say("JOIN #fb")
+        boss.say("MODE #fb +v hopper"); u.say("AWAY :brb")
+        plain.drain(); capped.drain()
+        boss.say("CHGHOST hopper moved.example", 0.5)
+        got = plain.drain(0.5)
+        quits = [l for l in got if " QUIT " in l]
+        assert len(quits) == 1 and quits[0].startswith(":hopper!") and "moved.example" not in quits[0] and quits[0].endswith(":Changing host"), got
+        joins = [l for l in got if " JOIN " in l]
+        assert len(joins) == 2 and all(l.startswith(":hopper!") and "@moved.example JOIN " in l for l in joins), got
+        assert got.index(quits[0]) < got.index(joins[0]), "the old address quits before the new one joins"
+        assert any(re.search(r"^:\S+ MODE #fb \+v hopper$", l) for l in got), "its voice comes back"
+        assert not any(" MODE #fb2 " in l for l in got), "no rank there: no MODE"
+        assert sum(" AWAY :brb" in l for l in got) == 1, "away-notify: still away, said once"
+        assert not any(" CHGHOST " in l for l in got)
+        got = capped.drain(0.5)
+        assert any(" CHGHOST " in l and "moved.example" in l for l in got) and not any(" QUIT " in l or " JOIN " in l for l in got), got
