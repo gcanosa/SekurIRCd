@@ -641,7 +641,7 @@ static const char *do_register(const char *account, const char *password, const 
         snprintf(why, sizeof why, "ACCOUNT_EXISTS Account %s already exists", account);
         return why;
     }
-    if (strlen(password) < 5 || strlen(password) > 200) return "BAD_PASSWORD The password must be 5-200 characters";
+    if (strlen(password) < 6 || strlen(password) >= 200) return "BAD_PASSWORD The password must be 6-199 characters"; /* as SET PASSWORD/RESETPASS */
     if (C.max_accounts > 0 && accounts_count(&g_acc) >= C.max_accounts)
         return "REG_UNAVAILABLE This network has reached its account limit -- ask an operator";
     if (fail_throttled(ip)) return "TEMPORARILY_UNAVAILABLE Too many attempts -- wait a minute";
@@ -1435,7 +1435,7 @@ static void cmd_listchans(nsuser_t *u) {
 static const svc_help_t NS_HELP[] = {
     {"REGISTER", "register your nick as an account",
      "Syntax: REGISTER <password> [email]\n"
-     "Registers the nick you are using as an account and logs you in to it. Password: 5-200 characters,\n"
+     "Registers the nick you are using as an account and logs you in to it. Password: 6-199 characters,\n"
      "case sensitive; don't reuse one from elsewhere. Pick your nick first (/nick alice): it becomes the\n"
      "account name. With an email address, a code is mailed to you -- confirm it with VERIFY. A verified\n"
      "email is what lets you RESETPASS a forgotten password. Some networks need the email: then the account\n"
