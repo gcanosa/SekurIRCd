@@ -90,7 +90,7 @@ void cmd_announce_join(channel_t *chan, client_t *cl) {
         /* account-notify's own ACCOUNT line would just duplicate what
          * extended-join already embedded in JOIN -- skip it for those. */
         if (cl->account[0] && (m->client->caps & CAP_ACCOUNT_NOTIFY) && !(m->client->caps & CAP_EXTENDED_JOIN))
-            client_send(m->client, account_line);
+            server_fbatch_send(cl->srv, m->client, account_line); /* after its JOIN, in the same batch */
     }
     link_notify_channel_join(chan, cl);
     if (!cl->remote) send_join_burst(cl, chan); /* a remote user's topic/NAMES come from its own server */

@@ -581,7 +581,8 @@ void server_broadcast_channel(channel_t *chan, const char *line, client_t *excep
     if (chan->members) server_history_event(chan->members->client->srv, chan, line);
     HASH_ITER(hh, chan->members, m, tmp) {
         if (m->client == except) continue;
-        client_send(m->client, line);
+        server_fbatch_send(m->client->srv, m->client, line); /* in a netjoin: its rank MODEs go in the batch after the JOINs (irc-framework/TheLounge
+                                                              * holds batched lines until BATCH -, so a MODE sent outside ran first and was lost) */
     }
 }
 

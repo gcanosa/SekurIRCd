@@ -1,5 +1,6 @@
 import base64
 import re
+import time
 from harness import Server
 from test_netsync import unlinked_pair, link_now
 
@@ -130,9 +131,16 @@ def test_netjoin_and_netsplit_batches():
         watcher.say("JOIN #nj")
         far = n.client("b", "farguy")
         far.say("JOIN #nj")
+        far.say("JOIN #njop")  # farguy's #njop is older: he keeps his op across the netjoin
+        time.sleep(1.1)
+        watcher.say("JOIN #njop")
         boss = link_now(n)
         lines = batch_lines(watcher, r"netjoin a\.test\.net b\.test\.net", 5)
         assert any(re.match(r"^@batch=\S+ :farguy!\S+ JOIN #nj", l) for l in lines), lines
+        # The rank MODE goes in the batch after the JOIN: irc-framework (TheLounge) holds batched lines until BATCH -,
+        # so a MODE sent outside it ran before the JOIN and the op was lost from the nick list.
+        j = next(i for i, l in enumerate(lines) if re.match(r"^@batch=\S+ :farguy!\S+ JOIN #njop", l))
+        assert any(re.match(r"^@batch=\S+ :\S+ MODE #njop \+o farguy", l) for l in lines[j + 1:]), lines
         watcher.drain()
         boss.send("SQUIT a.test.net :split test")
         lines = batch_lines(watcher, r"netsplit a\.test\.net b\.test\.net", 5)
