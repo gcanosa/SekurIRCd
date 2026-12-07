@@ -60,6 +60,7 @@ void services_offline_hint(server_t *srv, client_t *cl, const char *nick);
 void cmd_services_tick(server_t *srv, time_t now);
 void cmd_channels_tick(server_t *srv, time_t now);
 void cmd_defcon(server_t *srv, client_t *cl, irc_message_t *msg);
+void defcon_apply(server_t *srv, int level, time_t until, const char *who, const char *where); /* where: the server a DEFCON GLOBAL came from */
 void cmd_svshost(server_t *srv, client_t *cl, const char *host); /* SVSHOST from services: the account's vhost, or "-" for the usual host */
 void cmd_svsoper(server_t *srv, client_t *cl, const char *account, const char *privs); /* SVSOPER from services: privs csv, or "-" to take it back */
 void cmd_deoper(server_t *srv, client_t *cl, const char *why); /* -o and the oper-only modes, here and on the network */

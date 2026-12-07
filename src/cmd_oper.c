@@ -865,15 +865,27 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
             if (k->expires_at) {
                 char exp[32];
                 format_expiry(k->expires_at, exp, sizeof exp);
-                snprintf(m, sizeof m, "%s-line %s (by %s, expires %s): %s",
-                         k->line_type, k->mask, k->set_by, exp, k->reason);
-            } else snprintf(m, sizeof m, "%s-line %s (by %s, permanent): %s", k->line_type, k->mask, k->set_by, k->reason);
+                snprintf(m, sizeof m, "%s-line %s%s (by %s, expires %s): %s",
+                         k->line_type, k->mask, k->global ? " [global]" : "", k->set_by, exp, k->reason);
+            } else snprintf(m, sizeof m, "%s-line %s%s (by %s, permanent): %s", k->line_type, k->mask, k->global ? " [global]" : "", k->set_by, k->reason);
             notice_self(srv, cl, m);
         }
         if (!any) notice_self(srv, cl, "No active K/G/Z-lines");
         return;
     }
     if ((line_type[0] == 'G' || line_type[0] == 'S') && netsync_scope_refuse(srv, cl, line_type[0] == 'G' ? "GLINE (a network-wide ban; use KLINE for this server)" : "SHUN (a network-wide shun)")) return;
+    /* ZLINE GLOBAL / ELINE GLOBAL <mask> ...: held by every server (GZLINE/GELINE), lifted everywhere by UNZLINE/UNELINE */
+    irc_message_t shifted;
+    int global = 0;
+    if ((line_type[0] == 'Z' || line_type[0] == 'E') && !strcasecmp(msg->params[0], "GLOBAL")) {
+        if (msg->nparams < 2) { notice_self(srv, cl, line_type[0] == 'Z' ? "Usage: ZLINE GLOBAL <ip|cidr> [duration] [:reason]" : "Usage: ELINE GLOBAL <mask> [duration] [:reason]"); return; }
+        if (netsync_scope_refuse(srv, cl, line_type[0] == 'Z' ? "ZLINE GLOBAL (a network-wide Z-line; leave out GLOBAL for this server)" : "ELINE GLOBAL (a network-wide exemption; leave out GLOBAL for this server)")) return;
+        shifted = *msg;
+        for (int i = 1; i < msg->nparams; i++) shifted.params[i - 1] = msg->params[i];
+        shifted.nparams--;
+        msg = &shifted;
+        global = 1;
+    }
     char maskbuf[256];
     snprintf(maskbuf, sizeof maskbuf, "%s", msg->params[0]);
     /* A Z-line is enforced at accept(), before any user/host exists, so it
@@ -925,13 +937,18 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
     long expires = duration > 0 ? (long)time(NULL) + duration : 0;
     if (line_type[0] == 'G') netsync_gline(srv, maskbuf, cl->nick, expires, reason); /* G and SHUN are network-wide */
     if (line_type[0] == 'S') netsync_shun(srv, maskbuf, cl->nick, expires, reason);
+    if (global) {
+        kline_entry_t *k = server_kline_find(srv, maskbuf, line_type[0]);
+        if (k) { k->global = 1; srv->klines_dirty = 1; }
+        netsync_global_line(srv, line_type[0], 0, maskbuf, cl->nick, expires, reason);
+    }
 
     char m[400];
     if (duration) {
         char exp[32];
         format_expiry(time(NULL) + duration, exp, sizeof exp);
-        snprintf(m, sizeof m, "%s-line added: %s (%s) [expires %s]", line_type, maskbuf, reason, exp);
-    } else snprintf(m, sizeof m, "%s-line added: %s (%s) [permanent]", line_type, maskbuf, reason);
+        snprintf(m, sizeof m, "%s-line added%s: %s (%s) [expires %s]", line_type, global ? " on every server" : "", maskbuf, reason, exp);
+    } else snprintf(m, sizeof m, "%s-line added%s: %s (%s) [permanent]", line_type, global ? " on every server" : "", maskbuf, reason);
     notice_self(srv, cl, m);
     int is_ban = line_type[0] != 'S' && line_type[0] != 'E'; /* SHUN/ELINE disconnect nobody */
     if (is_ban && server_client_line_hits(maskbuf, line_type, cl))
@@ -968,15 +985,40 @@ static void unline_typed(server_t *srv, client_t *cl, const char *mask, char typ
     notice_self(srv, cl, m);
 }
 void cmd_unshun(server_t *srv, client_t *cl, irc_message_t *msg) { if (netsync_scope_refuse(srv, cl, "UNSHUN")) return; unline_typed(srv, cl, msg->params[0], 'S'); netsync_unshun(srv, msg->params[0]); }
-void cmd_uneline(server_t *srv, client_t *cl, irc_message_t *msg) { unline_typed(srv, cl, msg->params[0], 'E'); }
+/* UNZLINE/UNELINE: a line set with GLOBAL is lifted on every server, which needs the same reach as setting it. */
+static int unline_global(server_t *srv, client_t *cl, const char *mask, char type) {
+    kline_entry_t *k = server_kline_find(srv, mask, type);
+    if (!k || !k->global) return 0;
+    if (netsync_scope_refuse(srv, cl, type == 'Z' ? "UNZLINE of a global Z-line" : "UNELINE of a global ELINE")) return 1;
+    char m[300];
+    snprintf(m, sizeof m, "%s", k->mask); /* k is freed below */
+    unline_typed(srv, cl, m, type);
+    netsync_global_line(srv, type, 1, m, NULL, 0, NULL);
+    return 1;
+}
+void cmd_uneline(server_t *srv, client_t *cl, irc_message_t *msg) { if (!unline_global(srv, cl, msg->params[0], 'E')) unline_typed(srv, cl, msg->params[0], 'E'); }
 void cmd_unkline(server_t *srv, client_t *cl, irc_message_t *msg) { unline_common(srv, cl, msg->params[0]); }
 void cmd_ungline(server_t *srv, client_t *cl, irc_message_t *msg) { if (netsync_scope_refuse(srv, cl, "UNGLINE")) return; unline_typed(srv, cl, msg->params[0], 'G'); netsync_ungline(srv, msg->params[0]); }
-void cmd_unzline(server_t *srv, client_t *cl, irc_message_t *msg) { unline_common(srv, cl, msg->params[0]); }
+void cmd_unzline(server_t *srv, client_t *cl, irc_message_t *msg) { if (!unline_global(srv, cl, msg->params[0], 'Z')) unline_common(srv, cl, msg->params[0]); }
 
 /* DEFCON [level [duration]]: see server_defcon. Local to this server; the level resets with a restart. */
+static const char *const DEFCON_WHAT[] = {"", "lockdown: no new connections", "TLS and a login (SASL) are required to connect",
+                                          "a login (SASL) is required to connect", "half the connect rate, two connections per address", "normal"};
+
+/* Sets this server's DEFCON `level` (1..5) until `until` (0 = until lifted); `who` set it, `where` names the server a
+ * DEFCON GLOBAL came from (NULL for one set here). */
+void defcon_apply(server_t *srv, int level, time_t until, const char *who, const char *where) {
+    srv->defcon_level = level == 5 ? 0 : level;
+    srv->defcon_until = level < 5 ? until : 0;
+    char snote[400];
+    snprintf(snote, sizeof snote, "%s%s%s set DEFCON to %d (%s)%s%s", who, where ? " on " : "", where ? where : "", level, DEFCON_WHAT[level],
+             where ? " on every server" : "", srv->defcon_until ? " for a limited time" : "");
+    server_notify_opers(srv, snote);
+    log_info("defcon", "%s set level %d%s%s", who, level, where ? " from " : "", where ? where : "");
+}
+
 void cmd_defcon(server_t *srv, client_t *cl, irc_message_t *msg) {
-    static const char *const WHAT[] = {"", "lockdown: no new connections", "TLS and a login (SASL) are required to connect",
-                                       "a login (SASL) is required to connect", "half the connect rate, two connections per address", "normal"};
+    const char *const *WHAT = DEFCON_WHAT;
     int now_level = server_defcon(srv);
     char m[300];
     if (msg->nparams < 1) {
@@ -990,21 +1032,23 @@ void cmd_defcon(server_t *srv, client_t *cl, irc_message_t *msg) {
         notice_self(srv, cl, m);
         return;
     }
+    /* DEFCON GLOBAL <level> [duration]: every server that understands it (older ones ignore it) */
+    int global = !strcasecmp(msg->params[0], "GLOBAL");
+    int a = global;
+    if (msg->nparams <= a) { notice_self(srv, cl, "Usage: DEFCON [GLOBAL] <5|4|3|2|1> [duration]"); return; }
     char *end;
-    long level = strtol(msg->params[0], &end, 10);
-    if (*end || level < 1 || level > 5) { notice_self(srv, cl, "Usage: DEFCON [<5|4|3|2|1> [duration]]"); return; }
+    long level = strtol(msg->params[a], &end, 10);
+    if (*end || level < 1 || level > 5) { notice_self(srv, cl, "Usage: DEFCON [GLOBAL] <5|4|3|2|1> [duration]"); return; }
     long dur = 0;
-    if (msg->nparams > 1) {
-        dur = irc_parse_duration(msg->params[1]);
+    if (msg->nparams > a + 1) {
+        dur = irc_parse_duration(msg->params[a + 1]);
         if (dur <= 0) { notice_self(srv, cl, "DEFCON: the duration is like 30m or 2h"); return; }
     }
-    srv->defcon_level = level == 5 ? 0 : (int)level;
-    srv->defcon_until = level < 5 && dur > 0 ? time(NULL) + dur : 0;
-    char snote[400];
-    snprintf(snote, sizeof snote, "%s set DEFCON to %ld (%s)%s", cl->nick, level, WHAT[level], srv->defcon_until ? " for a limited time" : "");
-    server_notify_opers(srv, snote);
-    log_info("defcon", "%s set level %ld", cl->nick, level);
-    snprintf(m, sizeof m, "DEFCON %ld (%s)", level, WHAT[level]);
+    if (global && netsync_scope_refuse(srv, cl, "DEFCON GLOBAL (every server's level; leave out GLOBAL for this server)")) return;
+    time_t until = dur > 0 ? time(NULL) + dur : 0;
+    defcon_apply(srv, (int)level, until, cl->nick, NULL);
+    if (global) netsync_defcon(srv, (int)level, until, cl->nick);
+    snprintf(m, sizeof m, "DEFCON %ld (%s)%s", level, WHAT[level], global ? " on every server" : "");
     notice_self(srv, cl, m);
 }
 

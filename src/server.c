@@ -1090,6 +1090,7 @@ static void kline_save(server_t *srv) {
         cJSON_AddStringToObject(o, "set_by", k->set_by);
         cJSON_AddStringToObject(o, "line_type", k->line_type);
         cJSON_AddNumberToObject(o, "expires_at", (double)k->expires_at);
+        if (k->global) cJSON_AddBoolToObject(o, "global", 1); /* an older binary ignores it: the line stays, as this server's own */
         cJSON_AddItemToArray(arr, o);
     }
     char *text = cJSON_Print(arr);
@@ -1141,6 +1142,7 @@ void server_kline_load(server_t *srv) {
         if ((v = cJSON_GetObjectItemCaseSensitive(o, "set_by")) && cJSON_IsString(v)) snprintf(k->set_by, sizeof k->set_by, "%s", v->valuestring);
         if ((v = cJSON_GetObjectItemCaseSensitive(o, "line_type")) && cJSON_IsString(v)) snprintf(k->line_type, sizeof k->line_type, "%s", v->valuestring);
         if ((v = cJSON_GetObjectItemCaseSensitive(o, "expires_at")) && cJSON_IsNumber(v)) k->expires_at = (time_t)v->valuedouble;
+        k->global = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "global"));
         int dup = 0; /* a rehash onto another klines_file merges it: a line we already hold isn't added twice */
         for (kline_entry_t *e = srv->klines; e && !dup; e = e->next) dup = !strcasecmp(e->mask, k->mask) && !strcmp(e->line_type, k->line_type);
         if (dup) { free(k); continue; }
@@ -1287,6 +1289,12 @@ int server_kline_remove_typed(server_t *srv, const char *mask, char type) {
 }
 
 int server_kline_remove(server_t *srv, const char *mask) { return server_kline_remove_typed(srv, mask, 0); }
+
+kline_entry_t *server_kline_find(server_t *srv, const char *mask, char type) {
+    for (kline_entry_t *k = srv->klines; k; k = k->next)
+        if (k->line_type[0] == type && strcasecmp(k->mask, mask) == 0) return k;
+    return NULL;
+}
 
 int server_line_mask_hits(const char *mask, const char *line_type, const char *ip,
                            const char *user, const char *host, int ident_confirmed) {

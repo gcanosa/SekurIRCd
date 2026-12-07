@@ -201,6 +201,11 @@ static int server_hop_cmp(const void *a, const void *b) {
 }
 
 /* Everything we know that isn't already on `lc`'s side of the network. */
+/* The link verb of a network-wide line type: G-lines and SHUNs always, Z-lines and ELINEs when set with GLOBAL. NULL for K. */
+static const char *line_verb(char type) {
+    return type == 'G' ? "GLINE" : type == 'S' ? "SHUN" : type == 'Z' ? "GZLINE" : type == 'E' ? "GELINE" : NULL;
+}
+
 static void send_burst(server_t *srv, link_conn_t *lc) {
     char line[1200];
     /* 1. servers, parents before children */
@@ -293,11 +298,12 @@ static void send_burst(server_t *srv, link_conn_t *lc) {
     }
     /* 4. global lines */
     for (kline_entry_t *k = srv->klines; k; k = k->next) {
-        if (k->line_type[0] != 'G' && k->line_type[0] != 'S') continue;
+        const char *verb = line_verb(k->line_type[0]);
+        if (!verb || ((k->line_type[0] == 'Z' || k->line_type[0] == 'E') && !k->global)) continue; /* a plain Z/E-line is this server's */
         char exp[24];
         snprintf(exp, sizeof exp, "%ld", (long)k->expires_at);
         const char *p[] = {k->mask, k->set_by, exp};
-        irc_build(line, sizeof line, NULL, 0, self_sid(srv), k->line_type[0] == 'G' ? "GLINE" : "SHUN", p, 3, k->reason);
+        irc_build(line, sizeof line, NULL, 0, self_sid(srv), verb, p, 3, k->reason);
         send_link(lc, line);
     }
     /* 4b. Q-lines, RESVs and X-lines */
@@ -1545,12 +1551,18 @@ static void handle_gline(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     long exp = atol(msg->params[2]);
     long dur = exp > 0 ? exp - (long)time(NULL) : 0;
     if (exp > 0 && dur <= 0) return; /* already expired */
-    int shun = !strcmp(msg->command, "SHUN"); /* SHUN travels the same way; it disconnects nobody */
-    server_kline_add(srv, msg->params[0], msg->params[3], msg->params[1], shun ? "S" : "G", dur);
-    if (!shun) {
+    /* SHUN, and a global Z-line or ELINE (GZLINE/GELINE: older servers ignore them), travel the same way */
+    const char *c = msg->command;
+    const char *type = !strcmp(c, "SHUN") ? "S" : !strcmp(c, "GZLINE") ? "Z" : !strcmp(c, "GELINE") ? "E" : "G";
+    server_kline_add(srv, msg->params[0], msg->params[3], msg->params[1], type, dur);
+    if (type[0] == 'Z' || type[0] == 'E') {
+        kline_entry_t *k = server_kline_find(srv, msg->params[0], type[0]);
+        if (k && !k->global) { k->global = 1; srv->klines_dirty = 1; } /* a local line on the same mask becomes the network's */
+    }
+    if (type[0] == 'G' || type[0] == 'Z') { /* SHUN and ELINE disconnect nobody */
         char rsn[300];
-        snprintf(rsn, sizeof rsn, "G-Lined: %s", msg->params[3]);
-        server_kline_enforce(srv, msg->params[0], "G", rsn, NULL);
+        snprintf(rsn, sizeof rsn, "%s-Lined: %s", type, msg->params[3]);
+        server_kline_enforce(srv, msg->params[0], type, rsn, NULL);
     }
     char fl[600];
     const char *p[] = {msg->params[0], msg->params[1], msg->params[2]};
@@ -1562,7 +1574,9 @@ static void handle_ungline(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (msg->nparams < 1) return;
     if (limited_link(srv, lc)) { log_debug("netsync", "%s %s from %s dropped (oper_scope = local)", msg->command, msg->params[0], lc->peer_name); return; }
     if (!src_server(srv, lc, msg->prefix) && !(msg->prefix && lc->nserver && strcmp(msg->prefix, lc->nserver->sid) == 0)) return;
-    server_kline_remove_typed(srv, msg->params[0], !strcmp(msg->command, "UNSHUN") ? 'S' : 'G'); /* never a local K/Z with that mask */
+    const char *c = msg->command;
+    char type = !strcmp(c, "UNSHUN") ? 'S' : !strcmp(c, "UNGZLINE") ? 'Z' : !strcmp(c, "UNGELINE") ? 'E' : 'G';
+    server_kline_remove_typed(srv, msg->params[0], type); /* never a K-line with that mask */
     char fl[300];
     irc_build(fl, sizeof fl, NULL, 0, msg->prefix, msg->command, (const char *[]){msg->params[0]}, 1, NULL);
     flood(srv, lc, fl);
@@ -1828,6 +1842,8 @@ void netsync_encap(server_t *srv, client_t *oper, client_t *target, const char *
     notice_self(srv, oper, m);
 }
 
+static void handle_defcon(server_t *srv, link_conn_t *lc, irc_message_t *msg);
+
 void netsync_handle(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (!lc->nserver) return;
     const char *c = msg->command;
@@ -1859,9 +1875,10 @@ void netsync_handle(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     else if (!strcmp(c, "INVITE")) handle_invite(srv, lc, msg);
     else if (!strcmp(c, "PUSH")) handle_push(srv, lc, msg);
     else if (!strcmp(c, "WALLOPS") || !strcmp(c, "GLOBOPS")) handle_wallops(srv, lc, msg);
-    else if (!strcmp(c, "GLINE") || !strcmp(c, "SHUN")) handle_gline(srv, lc, msg);
-    else if (!strcmp(c, "UNGLINE") || !strcmp(c, "UNSHUN")) handle_ungline(srv, lc, msg);
+    else if (!strcmp(c, "GLINE") || !strcmp(c, "SHUN") || !strcmp(c, "GZLINE") || !strcmp(c, "GELINE")) handle_gline(srv, lc, msg);
+    else if (!strcmp(c, "UNGLINE") || !strcmp(c, "UNSHUN") || !strcmp(c, "UNGZLINE") || !strcmp(c, "UNGELINE")) handle_ungline(srv, lc, msg);
     else if (!strcmp(c, "CLASS")) handle_class(srv, lc, msg);
+    else if (!strcmp(c, "DEFCON")) handle_defcon(srv, lc, msg);
     else if (!strcmp(c, "XLN")) handle_xln(srv, lc, msg);
     else if (!strcmp(c, "UNXLN")) handle_unxln(srv, lc, msg);
     else if (!strcmp(c, "SPAMFILTER")) handle_spamfilter(srv, lc, msg);
@@ -2142,6 +2159,42 @@ void netsync_unxline(server_t *srv, char type, const char *mask) {
     char line[400], t[2] = {type, 0};
     irc_build(line, sizeof line, NULL, 0, self_sid(srv), "UNXLN", (const char *[]){t, mask}, 2, NULL);
     flood(srv, NULL, line);
+}
+
+/* A Z-line or ELINE set with GLOBAL (type 'Z'/'E'), or lifted (unset = 1): GZLINE/GELINE, UNGZLINE/UNGELINE. */
+void netsync_global_line(server_t *srv, char type, int unset, const char *mask, const char *setter, long expires, const char *reason) {
+    if (!netsync_has_links(srv)) return;
+    char line[600], exp[24];
+    const char *verb = type == 'Z' ? (unset ? "UNGZLINE" : "GZLINE") : (unset ? "UNGELINE" : "GELINE");
+    snprintf(exp, sizeof exp, "%ld", expires);
+    if (unset) irc_build(line, sizeof line, NULL, 0, self_sid(srv), verb, (const char *[]){mask}, 1, NULL);
+    else irc_build(line, sizeof line, NULL, 0, self_sid(srv), verb, (const char *[]){mask, setter, exp}, 3, reason);
+    flood(srv, NULL, line);
+}
+
+/* DEFCON GLOBAL: :<sid> DEFCON <level> <until> :<setter> -- `until` is absolute (0 = until lifted), so every server lifts it together. */
+void netsync_defcon(server_t *srv, int level, time_t until, const char *setter) {
+    if (!netsync_has_links(srv)) return;
+    char line[300], lv[8], ut[24];
+    snprintf(lv, sizeof lv, "%d", level);
+    snprintf(ut, sizeof ut, "%ld", (long)until);
+    irc_build(line, sizeof line, NULL, 0, self_sid(srv), "DEFCON", (const char *[]){lv, ut}, 2, setter);
+    flood(srv, NULL, line);
+}
+
+static void handle_defcon(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
+    if (limited_link(srv, lc)) { log_debug("netsync", "DEFCON from %s dropped (oper_scope = local)", lc->peer_name); return; }
+    netserver_t *s = src_server(srv, lc, msg->prefix);
+    if (!s && msg->prefix && lc->nserver && strcmp(msg->prefix, lc->nserver->sid) == 0) s = lc->nserver;
+    if (!s || msg->nparams < 3) return;
+    int level = atoi(msg->params[0]);
+    time_t until = (time_t)atol(msg->params[1]);
+    if (level < 1 || level > 5) return;
+    if (until && until <= time(NULL)) level = 5; /* it already ran out */
+    defcon_apply(srv, level, until, msg->params[2], s->name);
+    char fl[300];
+    irc_build(fl, sizeof fl, NULL, 0, s->sid, "DEFCON", (const char *[]){msg->params[0], msg->params[1]}, 2, msg->params[2]);
+    flood(srv, lc, fl);
 }
 
 void netsync_ungline(server_t *srv, const char *mask) {

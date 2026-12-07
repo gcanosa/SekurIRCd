@@ -150,6 +150,8 @@ void netsync_broadcast_rank_modes(struct channel *chan, const char *source, char
 void netsync_wallops(struct server *srv, struct client *from, const char *verb, const char *text); /* WALLOPS / GLOBOPS */
 void netsync_gline(struct server *srv, const char *mask, const char *setter, long expires, const char *reason);
 void netsync_ungline(struct server *srv, const char *mask);
+void netsync_defcon(struct server *srv, int level, time_t until, const char *setter);
+void netsync_global_line(struct server *srv, char type, int unset, const char *mask, const char *setter, long expires, const char *reason);
 void netsync_shun(struct server *srv, const char *mask, const char *setter, long expires, const char *reason);
 void netsync_unshun(struct server *srv, const char *mask);
 /* Q-lines / RESVs / X-lines (xline.h): `:<sid> XLN <Q|R|X> <mask> <setter> <expires> :<reason>` and `:<sid> UNXLN <type> <mask>`. */

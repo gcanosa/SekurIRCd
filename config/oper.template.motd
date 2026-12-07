@@ -34,6 +34,7 @@
 
   11/KLINE /GLINE /ZLINE  ban a host, a global mask, or an IP
   11/UNKLINE /UNGLINE /UNZLINE  lift them again
+  11/ZLINE GLOBAL /ELINE GLOBAL /DEFCON GLOBAL  the same on every server
   11/KILL <nick> <reason>  disconnect a user
   11/SAJOIN /SAPART /SAMODE  force channel actions (use sparingly)
   11/CHGHOST /SETHOST  change a user's displayed host

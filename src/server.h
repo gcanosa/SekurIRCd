@@ -45,6 +45,7 @@ typedef struct kline_entry {
     char set_by[128];
     char line_type[2];   /* "K" or "G" -- both enforced identically in v1.0.1 */
     time_t expires_at;   /* 0 = permanent */
+    int global;          /* a Z-line or ELINE set with GLOBAL (or received over a link): every server holds it, UNZLINE/UNELINE lifts it everywhere */
     struct kline_entry *next;
 } kline_entry_t;
 
@@ -310,6 +311,7 @@ void server_kline_add(server_t *srv, const char *mask, const char *reason,
 /* Returns 1 and removes+saves, or 0 if no line matched `mask` exactly. */
 int server_kline_remove(server_t *srv, const char *mask);
 int server_kline_remove_typed(server_t *srv, const char *mask, char type); /* type 'S'/'E' for SHUN/ELINE; 0 = ban lines */
+kline_entry_t *server_kline_find(server_t *srv, const char *mask, char type); /* the line of that type on exactly that mask, or NULL */
 int server_is_shunned(server_t *srv, client_t *cl);
 /* First matching line's reason (K-Lined: <reason>), or NULL if `ip` isn't
  * listed. Does NOT prune expired lines itself -- call server_kline_prune_expired

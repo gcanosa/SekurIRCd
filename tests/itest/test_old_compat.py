@@ -1,5 +1,5 @@
 """A server of this tree linked with one of the release before it ($OLD_IRCD_BIN, a build of the previous version), in both orders:
-the new link lines (XLN, UNXLN, CLASS) and config keys are ignored by the old side, users and channels still sync, and what
+the new link lines (XLN, UNXLN, CLASS, GZLINE, GELINE, DEFCON) and config keys are ignored by the old side, users and channels still sync, and what
 the new side keeps (Q-lines, global classes) still works locally. Does nothing when OLD_IRCD_BIN is not set."""
 import os, time
 import harness
@@ -67,6 +67,9 @@ def exercise(hub_old):
         assert any("added" in l for l in o.say("XLINE zz_* 1h x", 0.5))
         assert any("added" in l for l in o.say("CLASS ADD GLOBAL cc 127.0.0.1 max_per_ip=30", 0.5))
         assert any("DEFCON 5" in l for l in o.say("DEFCON 5", 0.5))
+        assert any("added on every server" in l for l in o.say("ZLINE GLOBAL 203.0.113.0/24 1h x", 0.5))  # GZLINE: unknown to the old side
+        assert any("added on every server" in l for l in o.say("ELINE GLOBAL 203.0.113.5 1h x", 0.5))
+        assert any("on every server" in l for l in o.say("DEFCON GLOBAL 5", 0.5))
         time.sleep(1.0)
         a.say("PRIVMSG #c :still linked", 0.3)
         assert b.saw(r"PRIVMSG #c :still linked", 1.0), "the link stayed up"
@@ -75,8 +78,10 @@ def exercise(hub_old):
         n.send("NICK zzbad"); n.send("USER n 0 * :n")
         assert n.saw(r" 437 ", 1.0), "enforced on the new server"
         ob = Client(old.port, "o1", register=False)
-        ob.send("NICK zzfine"); ob.send("USER o 0 * :o")
-        assert ob.saw(r" 001 ", 1.5), "the old server ignores it and is unharmed"
+        ob.send("NICK okfine"); ob.send("USER o 0 * :o")  # not zz*: a prod build from 1.3.6 on syncs Q-lines too
+        assert ob.saw(r" 001 ", 1.5), "the old server is unharmed"
+        oo = oper(old, "oboss")
+        assert not any("203.0.113.0/24" in l for l in oo.say("ZLINE", 0.5)), "the old server ignores GZLINE"
         # a relink of the pair goes through a burst that now holds the new lines
         leaf.proc.terminate(); leaf.proc.wait(5)
         start(leaf, not hub_old)
