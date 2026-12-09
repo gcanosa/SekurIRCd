@@ -521,7 +521,8 @@ int spam_check_message(server_t *srv, client_t *cl, const char *target, const ch
     if (cl->fd < 0 || cl->is_service || (sp->exempt_opers && OPER_CAN(cl, OPER_PRIV_IMMUNE))) return 0;
 
     const char *t = target;
-    if (t[0] && strchr("~&@%+", t[0]) && t[1] == '#') t++; /* STATUSMSG (the same prefixes send_msg accepts) */
+    size_t sm = strspn(t, "~&@%+"); /* STATUSMSG (the same prefixes send_msg accepts) */
+    if (t[sm] == '#') t += sm;
     int chan = t[0] == '#';
     if (!chan) {
         client_t *dst = server_find_user(srv, t);

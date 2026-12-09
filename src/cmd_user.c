@@ -423,7 +423,21 @@ static const char *hist_body(const server_t *srv, const msg_extra_t *x, const ch
     return buf + 1;
 }
 
+/* "@+#chan": several STATUSMSG prefixes mean the lowest rank among them. Rewritten in place to that one prefix, which
+ * is all that delivery, other servers and clients understand. */
+static void status_target(char *t) {
+    size_t n = strspn(t, "~&@%+");
+    if (n < 2 || t[n] != '#') return;
+    for (const char *r = "+%@&~"; *r; r++) { /* lowest first */
+        if (!memchr(t, *r, n)) continue;
+        t[0] = *r;
+        memmove(t + 1, t + n, strlen(t + n) + 1);
+        return;
+    }
+}
+
 static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char *verb, int is_notice) {
+    status_target(msg->params[0]);
     const char *target = msg->params[0];
     int is_tagmsg = strcmp(verb, "TAGMSG") == 0;
     msg_extra_t x = {.tagmsg = is_tagmsg};

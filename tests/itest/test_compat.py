@@ -54,6 +54,21 @@ def test_statusmsg_is_echoed():
         assert op.saw(r":sop!.* PRIVMSG @#st :ops only")
 
 
+def test_statusmsg_with_several_prefixes_goes_to_the_lowest_rank():
+    with Server() as s:
+        op, voiced, plain = s.client("mop"), s.client("mvo"), s.client("mpl")
+        for c in (op, voiced, plain):
+            c.say("JOIN #st")
+        op.say("MODE #st +v mvo")
+        for c in (op, voiced, plain):
+            c.drain()
+        op.send("NOTICE @+#st :ops and voices")
+        assert voiced.saw(r":mop!.* NOTICE \+#st :ops and voices")
+        assert not any("ops and voices" in l for l in plain.drain(0.3))
+        voiced.send("PRIVMSG +@#st :either order")
+        assert op.saw(r":mvo!.* PRIVMSG \+#st :either order")
+
+
 def test_labeled_chathistory_keeps_one_batch_tag_per_line():
     with Server() as s:
         c = s.client("lab", caps=["batch", "labeled-response", "message-tags", "draft/chathistory"])
