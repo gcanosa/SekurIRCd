@@ -129,7 +129,8 @@ static void deliver_ml(client_t *rcpt, client_t *from, const msg_extra_t *x) {
     server_t *srv = from->srv;
     char prefix[320];
     client_prefix(from, prefix, sizeof prefix);
-    channel_t *chan = ml->target[0] == '#' ? server_find_channel(srv, ml->target) : NULL;
+    const char *cn = ml->target + strspn(ml->target, "~&@%+"); /* @#chan is that channel too: its +S/+G apply */
+    channel_t *chan = cn[0] == '#' ? server_find_channel(srv, cn) : NULL;
     int strip = chan && (chan->modes & CMODE_STRIPCOLOR), censor = chan && (chan->modes & CMODE_CENSOR);
     const char *tp[] = {ml->target};
     char line[1200], txt[420], tmp[420];

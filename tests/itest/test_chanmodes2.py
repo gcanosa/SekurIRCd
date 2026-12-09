@@ -75,6 +75,26 @@ def test_auditorium_hides_ordinary_members():
         assert m1.saw(r"from the stage") and m2.saw(r"from the stage")
 
 
+def test_censor_and_strip_apply_to_a_multiline_batch_to_a_status_target():
+    with Server(cfg={"messages": {"censor_words": ["darn"]}}) as s:
+        a = s.client("a1", caps=["draft/multiline", "batch", "message-tags"])
+        b = s.client("b1", caps=["draft/multiline", "batch", "message-tags"])
+        old = s.client("c1")  # no multiline cap: gets the lines one by one
+        a.say("JOIN #c")
+        b.say("JOIN #c")
+        old.say("JOIN #c")
+        a.say("MODE #c +GSoo b1 c1")
+        b.drain()
+        old.drain()
+        a.send("BATCH +r draft/multiline @#c")
+        a.send("@batch=r PRIVMSG @#c :darn \x02one")
+        a.send("@batch=r PRIVMSG @#c :two darn")
+        a.send("BATCH -r")
+        for who in (b, old):
+            got = [l for l in who.drain(0.6) if " PRIVMSG @#c " in l]
+            assert len(got) == 2 and got[0].endswith(":**** one") and got[1].endswith(":two ****"), got
+
+
 def test_censor_mode_stars_configured_words():
     with Server(cfg={"messages": {"censor_words": ["darn", "heck"]}}) as s:
         a, b = s.client("a1"), s.client("b1")
