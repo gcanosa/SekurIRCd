@@ -151,11 +151,12 @@ cmd_start() {
         [ "$(links_mode)" = leaf ] && say_bad "services:  this server is a leaf (links.mode = \"leaf\") but $SERVICES_CONFIG exists -- a network runs ONE services daemon, next to the hub; if the hub runs them, this one is refused. '$0 disable-services' turns them off here"
         require_bin "$SERVICES_BIN"
         stop_old_chanserv || return 1
+        mkdir -p logs # services log there; a services-only box has no ircd to make it
         "$SERVICES_BIN" --config "$SERVICES_CONFIG" --daemon --pidfile "$SERVICES_PIDFILE" || {
-            say_bad "services:  failed to start (exit $?) -- see services/services.log"
+            say_bad "services:  failed to start (exit $?) -- see logs/services.log"
             return 1
         }
-        confirm_up "services: " "$SERVICES_PIDFILE" services/services.log || return 1
+        confirm_up "services: " "$SERVICES_PIDFILE" logs/services.log || return 1
     else
         say_info "services:  $(services_off_reason)"
     fi
@@ -260,14 +261,15 @@ cmd_restart_services() {
     old_svc=$(pid_of "$SERVICES_PIDFILE")
     stop_one "services: " "$SERVICES_BIN" "$SERVICES_PIDFILE"
     stop_old_chanserv || return 1
+    mkdir -p logs
     for _ in $(seq 1 20); do pid_running "$SERVICES_PIDFILE" || break; sleep 0.5; done
     pid_running "$SERVICES_PIDFILE" && { say_fail restart-services: "services still running after 10s -- not starting a second copy"; return 1; }
     "$SERVICES_BIN" --config "$SERVICES_CONFIG" --daemon --pidfile "$SERVICES_PIDFILE" || {
-        say_bad "services:  failed to start (exit $?) -- see services/services.log"
+        say_bad "services:  failed to start (exit $?) -- see logs/services.log"
         say_fail restart-services: "services are down$(services_only || echo ", sekurircd is still running")"
         return 1
     }
-    confirm_up "services: " "$SERVICES_PIDFILE" services/services.log || { say_fail restart-services: "services are down$(services_only || echo ", sekurircd is still running")"; return 1; }
+    confirm_up "services: " "$SERVICES_PIDFILE" logs/services.log || { say_fail restart-services: "services are down$(services_only || echo ", sekurircd is still running")"; return 1; }
     say_ok restart-services: "$(what_happened services "$old_svc" "$(cat "$SERVICES_PIDFILE")")"
     services_only || say_info "sekurircd was not touched (pid $(cat "$IRCD_PIDFILE")) -- nobody was disconnected"
 }

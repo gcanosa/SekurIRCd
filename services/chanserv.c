@@ -2991,12 +2991,24 @@ int main(int argc, char **argv) {
     lcfg.level = LOG_INFO;
     if (do_daemon) {
         /* daemonize() points stderr at /dev/null, so without a file every
-         * store-write failure / hub-unreachable message would vanish. Log next
-         * to the store. */
+         * store-write failure / hub-unreachable message would vanish. Log to
+         * logs/ with the other daemons'; where the working directory has none
+         * (a make install), next to the store. */
         char dir[sizeof g_cfg.storage_path];
         snprintf(dir, sizeof dir, "%s", g_cfg.storage_path);
         char *slash = strrchr(dir, '/');
         if (slash) *slash = '\0'; else snprintf(dir, sizeof dir, ".");
+        if (access("logs", W_OK) == 0) {
+            /* up to 1.3.7 the log was next to the store: bring it and its rotations along, never over a newer one */
+            static const char *const sfx[] = {"", ".1", ".2", ".3"};
+            for (int i = 0; i < 4; i++) {
+                char from[sizeof dir + 32], to[32];
+                snprintf(from, sizeof from, "%s/services.log%s", dir, sfx[i]);
+                snprintf(to, sizeof to, "logs/services.log%s", sfx[i]);
+                if (access(to, F_OK) != 0) rename(from, to);
+            }
+            snprintf(dir, sizeof dir, "logs");
+        }
         lcfg.enabled = 1;
         snprintf(lcfg.directory, sizeof lcfg.directory, "%s", dir);
         snprintf(lcfg.file, sizeof lcfg.file, "services.log");

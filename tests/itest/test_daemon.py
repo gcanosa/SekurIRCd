@@ -50,6 +50,28 @@ def test_services_return_only_once_their_pidfile_exists():
         time.sleep(0.3)
 
 
+def test_services_log_into_logs_and_bring_the_old_log_along():
+    d = tempfile.mkdtemp(prefix="itest-svclog-")
+    os.mkdir(os.path.join(d, "services"))
+    os.mkdir(os.path.join(d, "logs"))
+    for name in ("services.log", "services.log.1"):
+        with open(os.path.join(d, "services", name), "w") as f:
+            f.write("from before " + name + "\n")
+    with open(os.path.join(d, "services", "services.toml"), "w") as f:
+        f.write(f'[link]\nhost = "127.0.0.1"\nport = {free_port()}\nname = "services.test.net"\npassword = "pw12345"\n'
+                '[storage]\npath = "chanserv.json"\n')
+    pf = os.path.join(d, "services.pid")
+    p = subprocess.run([SERVICES, "-c", "services/services.toml", "--daemon", "--pidfile", pf], cwd=d, capture_output=True, text=True, timeout=30)
+    try:
+        assert p.returncode == 0, p.stderr
+        log = open(os.path.join(d, "logs", "services.log")).read()
+        assert "from before services.log\n" in log and "starting (v" in log
+        assert open(os.path.join(d, "logs", "services.log.1")).read() == "from before services.log.1\n"
+        assert not [f for f in os.listdir(os.path.join(d, "services")) if ".log" in f]
+    finally:
+        stopped(SERVICES, pf)
+
+
 def test_a_daemon_that_dies_while_starting_makes_the_command_fail():
     """Services with a corrupt accounts file refuse to start after they have daemonized: the command used to return 0 and
     leave nothing running; now it returns non-zero (a systemd unit reports the failed start, and the wrapper can too)."""

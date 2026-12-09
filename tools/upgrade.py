@@ -385,9 +385,9 @@ def restart_daemons(services_only=False):
         for name, up in st.items(): (ok if up else fail)(f"{name}: {'running' if up else 'NOT running'}")
         if st.get("services"): return True
         for l in (r.stdout + r.stderr).strip().splitlines(): info(dim("  " + l))
-        if os.path.exists("services/services.log"):
-            info(dim("tail of services/services.log:"))
-            for l in open("services/services.log", errors="replace").read().splitlines()[-8:]: info(dim("  " + l))
+        if os.path.exists("logs/services.log"):
+            info(dim("tail of logs/services.log:"))
+            for l in open("logs/services.log", errors="replace").read().splitlines()[-8:]: info(dim("  " + l))
         return None
     print(dim("  --- ./sekurircd stop")); run(["./sekurircd", "stop"], check=False)
     for _ in range(20):
