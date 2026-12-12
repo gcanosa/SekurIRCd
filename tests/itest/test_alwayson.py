@@ -62,6 +62,8 @@ def test_detach_keeps_nick_and_resume_takes_it_over():
         assert any(l.startswith(":aonick!") and " JOIN #ao" in l for l in burst), "its channels are replayed: %r" % burst
         assert any(" 353 " in l and "#ao" in l for l in burst), "with NAMES"
         assert any("Resumed your always-on session (1 channel)" in l for l in burst), burst
+        got = c.say("JOIN #ao", 0.5)  # the client's own autojoin: already in, so no error and no second JOIN
+        assert not any(" 443 " in l or " JOIN " in l for l in got), "a JOIN to a channel you're in is ignored: %r" % got
         seen = b.drain(1.0)
         assert not any(" JOIN " in l or " QUIT" in l for l in seen), "the resume is silent for others: %r" % seen
         assert any("AWAY" in l and l.startswith(":aonick!") for l in seen), "only the away status clears: %r" % seen

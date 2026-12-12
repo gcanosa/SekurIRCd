@@ -217,11 +217,9 @@ static void do_join_one(server_t *srv, client_t *cl, const char *chan_name, cons
         }
     }
     channel_t *chan = server_find_channel(srv, chan_name);
-    if (chan && channel_find_member(chan, cl)) {
-        const char *p[] = {chan->name};
-        client_reply(cl, N_USERONCHANNEL, p, 1, "You're already on that channel");
-        return;
-    }
+    /* Already in: nothing happens, as on other ircds. A client's autojoin lands here whenever it resumes an always-on
+     * session or NickServ AJOIN got there first. */
+    if (chan && channel_find_member(chan, cl)) return;
     if (n_channels_of(cl) >= srv->cfg.limits.channels_per_user && !OPER_CAN(cl, OPER_PRIV_OVERRIDE)) {
         const char *p[] = {chan_name};
         client_reply(cl, N_TOOMANYCHANNELS, p, 1, "You have joined too many channels");
