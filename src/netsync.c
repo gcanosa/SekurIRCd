@@ -717,6 +717,17 @@ static void evict_local_for_collision(server_t *srv, client_t *old) {
     client_mark_quit(old);
 }
 
+/* A collision removes a user of another server here. KILL only travels toward that user's server, and the QUIT it answers with
+ * finds no such user here and goes no further -- so everyone not on the user's side is told it left, or keeps it as a ghost. */
+static void remove_collided(server_t *srv, client_t *cl) {
+    char line[300];
+    irc_build(line, sizeof line, NULL, 0, self_sid(srv), "KILL", (const char *[]){cl->uid}, 1, "Nick collision");
+    flood(srv, NULL, line);
+    irc_build(line, sizeof line, NULL, 0, cl->uid, "QUIT", NULL, 0, "Nick collision");
+    flood(srv, cl->nserver ? cl->nserver->route : NULL, line);
+    server_remove_client(srv, cl, "Nick collision");
+}
+
 /* A local nick-collision loser. A service bot has no socket, so marking it quitting would leave a ghost that nothing
  * tears down: its whole services link goes instead (that daemon is the second one on the network). */
 static void drop_local(server_t *srv, client_t *cl) {
@@ -745,15 +756,8 @@ static int resolve_collision(server_t *srv, link_conn_t *lc, const char *nick, l
     }
     if (tie || !newcomer_wins) kill_back(srv, lc, newcomer_uid, "Nick collision"); /* newcomer loses (or both do) */
     if (tie || newcomer_wins) {
-        if (old->remote) {
-            char line[300];
-            const char *p[] = {old->uid};
-            irc_build(line, sizeof line, NULL, 0, self_sid(srv), "KILL", p, 1, "Nick collision");
-            flood(srv, NULL, line);
-            server_remove_client(srv, old, "Nick collision");
-        } else {
-            drop_local(srv, old);
-        }
+        if (old->remote) remove_collided(srv, old);
+        else drop_local(srv, old);
     }
     return newcomer_wins && !tie;
 }
@@ -838,20 +842,10 @@ static void handle_nick(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     client_t *clash = server_find_user(srv, newnick);
     if (clash && clash != u) {
         if (ts < clash->nick_ts && !clash->is_service) { /* the renamer is older: the holder loses (never a service) */
-            if (clash->remote) {
-                char kl[300];
-                const char *kp[] = {clash->uid};
-                irc_build(kl, sizeof kl, NULL, 0, self_sid(srv), "KILL", kp, 1, "Nick collision");
-                flood(srv, NULL, kl);
-                server_remove_client(srv, clash, "Nick collision");
-            } else drop_local(srv, clash);
+            if (clash->remote) remove_collided(srv, clash);
+            else drop_local(srv, clash);
         } else { /* the renamer loses (or ties): kill it everywhere */
-            kill_back(srv, lc, u->uid, "Nick collision");
-            char kl[300];
-            const char *kp[] = {u->uid};
-            irc_build(kl, sizeof kl, NULL, 0, self_sid(srv), "KILL", kp, 1, "Nick collision");
-            flood(srv, lc, kl);
-            server_remove_client(srv, u, "Nick collision");
+            remove_collided(srv, u);
             return;
         }
     }
