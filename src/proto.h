@@ -110,6 +110,9 @@ int irc_sockaddr_ip(const struct sockaddr *sa, char *out, size_t outsz, int *por
  * applies the same to the host part of a user@host mask. */
 int irc_ip_mask_match(const char *mask, const char *ip);
 
+/* Copies `src` without mIRC formatting: bold/italic/underline/..., \x03[fg[,bg]] and \x04[RRGGBB[,RRGGBB]] colours. */
+void irc_strip_formatting(char *dst, size_t dstsz, const char *src);
+
 /* The key per-IP limits count by: an IPv6 address cut to its first `prefix6` bits ("2001:db8:1:2::/64" -- providers hand
  * every customer a whole /64, so one address each would be no limit), anything else unchanged. */
 void irc_ip_limit_key(const char *ip, int prefix6, char *out, size_t outsz);

@@ -464,9 +464,13 @@
       P.push("", "[blacklist]", "enabled = " + tf(c("p_dnsbl")));
       if (c("p_dnsbl")) P.push("action = " + q(f.p_dnsbl_action.value), 'ban_duration = "1d"', "timeout = 5.0", "",
         "[[blacklist.zone]]", "# EFnet RBL: IRC-focused (open proxies, drones, spam hosts), free, no query limits.",
-        'name = "rbl.efnetrbl.org"', 'type = "reply"', "ban_unknown = true",
+        'name = "rbl.efnetrbl.org"', 'type = "reply"', "ban_unknown = false",
         'reason = "Blacklisted (%r) -- for more information, visit https://rbl.efnetrbl.org/?i=%i"',
-        'replies = ["1:open proxy", "2:spamtrap666", "3:spamtrap50", "4:TOR", "5:drones / flooding"]');
+        'replies = ["1:open proxy", "2:spamtrap666", "3:spamtrap50", "4:TOR", "5:drones / flooding"]', "",
+        "[[blacklist.zone]]", "# DroneBL: drones, proxies and compromised hosts seen on IRC networks, free.",
+        'name = "dnsbl.dronebl.org"', 'type = "reply"', "ban_unknown = false",
+        'reason = "Blacklisted by DroneBL (%r) -- for more information, visit https://dronebl.org/lookup?ip=%i"',
+        'replies = ["3:IRC spam drone", "5:bottler", "6:worm or spambot", "7:DDoS drone", "8:SOCKS proxy", "9:HTTP proxy", "10:proxy chain", "13:dictionary attacks", "14:WinGate proxy", "15:compromised router", "16:autorooting worm", "17:botnet"]');
       P.push("", "[scanner]", "enabled = " + tf(c("p_scan")));
       if (c("p_scan")) P.push("action = " + q(f.p_scan_action.value), 'ban_duration = "1d"',
         'protocols = ["http:80", "http:8080", "http:3128", "http:6588", "httppost:80", "httppost:8080", "socks4:1080", "socks5:1080"]', "",

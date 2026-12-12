@@ -72,8 +72,8 @@ $EDITOR /etc/sekurircd/protection.toml
   <code>d.c.b.a.&lt;zone&gt;</code> on a worker thread, and reads the answer's last octet, the <em>reply code</em>, which says <em>why</em> it is listed.
   Lookups never block the main loop: the new connection is simply held, with no input read, until the verdict arrives. IPv6 addresses are not checked, and a zone that
   does not answer fails open, so the connection is let through.</p>
-<p>No zone is hardcoded, so a provider changing its policy can't surprise you. The template enables the EFnet RBL, an IRC-focused
-  list of open proxies, drones and spamming hosts with no query-volume restrictions.</p>
+<p>No zone is hardcoded, so a provider changing its policy can't surprise you. The template enables the EFnet RBL and DroneBL, two free,
+  IRC-focused lists of open proxies, drones and spamming hosts.</p>
 
 <h3>configure</h3>
 <pre>[blacklist]
@@ -85,9 +85,16 @@ ban_duration = "1d"           # "1d", "12h", "30m", or seconds; "" = permanent
 [[blacklist.zone]]
 name = "rbl.efnetrbl.org"
 type = "reply"                # "reply": last octet must equal a code below; "bitmask": bit test
-ban_unknown = true            # listed with a code that is not below: ban anyway?
+ban_unknown = false           # listed with a code that is not below: ban anyway?
 reason = "Blacklisted (%r) -- for more information, visit https://rbl.efnetrbl.org/?i=%i"
-replies = ["1:open proxy", "2:spamtrap666", "3:spamtrap50", "4:TOR", "5:drones / flooding"]</pre>
+replies = ["1:open proxy", "2:spamtrap666", "3:spamtrap50", "4:TOR", "5:drones / flooding"]
+
+[[blacklist.zone]]
+name = "dnsbl.dronebl.org"
+type = "reply"
+ban_unknown = false
+reason = "Blacklisted by DroneBL (%r) -- for more information, visit https://dronebl.org/lookup?ip=%i"
+replies = ["3:IRC spam drone", "8:SOCKS proxy", "9:HTTP proxy"]   # the template has the full list</pre>
 <ul>
   <li>Add one <code>[[blacklist.zone]]</code> per zone. All are queried together, and the first in file order whose rules match decides.</li>
   <li><code>replies</code> is what makes a general-purpose list usable: list only the categories you care about and set <code>ban_unknown = false</code>, and everything else is
@@ -97,7 +104,10 @@ replies = ["1:open proxy", "2:spamtrap666", "3:spamtrap50", "4:TOR", "5:drones /
     connection from that address is dropped too. <code>"reject"</code> only refuses that one attempt and leaves no lasting ban.</li>
   <li>Keep <code>ban_duration</code> short (the default is one day). Dynamic IPs get reassigned, and a permanent ban from a single listing is rarely right.</li>
   <li>Add more zones only after confirming they are still live and accept your query volume; a dead zone just times out silently. The template comments
-    weigh Spamhaus ZEN (email-focused, licensing limits), Tor exit lists (blocks every Tor user) and DroneBL (its public DNSBL was shut down in 2021, not recommended).</li>
+    show Spamhaus ZEN (email-focused, licensing limits). Tor exit lists block every Tor user.</li>
+  <li>Only answers inside 127.0.0.0/8 count as a listing, and 127.255.255.x ("query refused") does not. Some providers' resolvers answer every name, which used to ban everyone.</li>
+  <li>Users who arrive through a trusted gateway (<code>[[webirc]]</code>, PROXY protocol, a WebSocket <code>trusted_proxies</code> entry) are looked up, scanned, throttled and capped by their own address, not the gateway's.</li>
+  <li>A listed IPv6 address bans its whole <code>ipv6_limit_prefix</code> (a /64 by default), as the connect-flood throttle does.</li>
 </ul>
 <p>To see whether an address is listed, reverse its octets and query the zone yourself: <code>dig +short 4.3.2.1.rbl.efnetrbl.org</code> checks
   <code>1.2.3.4</code>. Any answer means listed; the last octet is the reply code.</p>
@@ -235,6 +245,8 @@ filters_file = "spamfilters.conf"</pre>
 <pre>pcnN block - "advertisement" (buy|cheap) +(viagra|followers|likes)
 pc warn - "possible invite spam" (join|server) .*(discord\.gg|t\.me)
 qPt zline 1h "advertising in reason" https?://[^ ]+.*(casino|porn)</pre>
+<p>An <code>INVITE</code> is treated as a private message whose text is the channel name, and a <code>TAGMSG</code> as a notice whose text is its tag values
+  (plain typing indicators are skipped), so the new-connection lock, the filters and the target limits cover both.</p>
 <h3>managing rules live</h3>
 <pre>/SPAMFILTER                                   # list rules (with numbers) and the hit counter
 /SPAMFILTER ADD pc block - ad_spam :cheap +viagra
@@ -320,7 +332,7 @@ ban_duration = "1d"
 
 [[blacklist.zone]]
 name = "rbl.efnetrbl.org"
-ban_unknown = true
+ban_unknown = false
 replies = ["1:open proxy", "2:spamtrap666", "3:spamtrap50", "4:TOR", "5:drones / flooding"]
 
 # sekurircd.toml

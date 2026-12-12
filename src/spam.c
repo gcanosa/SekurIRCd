@@ -173,7 +173,7 @@ static void rule_tag(server_t *srv, const spam_filter_t *f, char *out, size_t ou
     } else if (f->global) snprintf(out, outsz, "[global] ");
 }
 
-/* Our rules, then the ones other servers sent: the order they are checked in, and the numbers SPAMFILTER DEL takes. */
+/* The rules other servers sent, then ours: the order they are checked in, and the numbers SPAMFILTER DEL takes. */
 static void rule_line(server_t *srv, const spam_filter_t *f, int n, char *out, size_t outsz) {
     char rule[600], tag[80];
     format_rule(f, rule, sizeof rule);
@@ -183,19 +183,15 @@ static void rule_line(server_t *srv, const spam_filter_t *f, int n, char *out, s
 
 void spam_stats(server_t *srv, client_t *cl) {
     int n = 0;
-    for (const spam_filter_t *f = srv->spam_filters; f; f = f->next) {
-        char line[760];
-        rule_line(srv, f, ++n, line, sizeof line);
-        client_reply(cl, N_STATSDEBUG, (const char *[]){"f"}, 1, line);
-    }
-    for (const spam_filter_t *f = srv->spam_net; f; f = f->next) {
-        char line[760];
-        rule_line(srv, f, ++n, line, sizeof line);
-        client_reply(cl, N_STATSDEBUG, (const char *[]){"f"}, 1, line);
-    }
+    for (int pass = 0; pass < 2; pass++) /* as SPAMFILTER LIST numbers them */
+        for (const spam_filter_t *f = pass ? srv->spam_filters : srv->spam_net; f; f = f->next) {
+            char line[760];
+            rule_line(srv, f, ++n, line, sizeof line);
+            client_reply(cl, N_STATSDEBUG, (const char *[]){"f"}, 1, line);
+        }
     char sum[160];
     snprintf(sum, sizeof sum, "%d filter%s loaded (%s), %ld message%s acted on since start", n, n == 1 ? "" : "s",
-             srv->cfg.spam.enabled && srv->cfg.spam.filters_enabled ? "active" : "not active", srv->spam_hits, srv->spam_hits == 1 ? "" : "s");
+             srv->cfg.spam.enabled && srv->cfg.spam.filters_enabled ? "active" : srv->spam_net ? "only other servers' global rules active" : "not active", srv->spam_hits, srv->spam_hits == 1 ? "" : "s");
     client_reply(cl, N_STATSDEBUG, (const char *[]){"f"}, 1, sum);
 }
 
@@ -393,11 +389,20 @@ void spam_track(client_t *cl, const char *target, const char *text, time_t now,
 
 /* --- enforcement ------------------------------------------------------------- */
 
+/* exempt_identified is meant for an account this server has trusted for
+ * a while, not "anyone who just ran /REGISTER" -- that's instant,
+ * unverified self-service (NickServ REGISTER), so without an age floor it's
+ * a one-line bypass of every check here. Age-gate it against the same
+ * new_user_period a fresh *connection* already has to wait out; with
+ * new_user_period == 0 (the feature off) any account with a known
+ * registration time passes. */
 static int is_exempt(const cfg_spam_t *sp, const client_t *cl) {
     if (cl->fd < 0 || cl->is_service) return 1;
     if (sp->exempt_opers && OPER_CAN(cl, OPER_PRIV_IMMUNE)) return 1;
-    if (sp->exempt_identified && cl->account[0]) return 1;
-    return 0;
+    if (!sp->exempt_identified || !cl->account[0]) return 0;
+    /* the account's registration time came with the login (services' SVSLOGIN, see cmd_reg.c's svc_command) */
+    long created = strcmp(cl->acct_created_for, cl->account) == 0 ? cl->acct_created : 0;
+    return created > 0 && time(NULL) - created >= sp->new_user_period;
 }
 
 static void snippet(const char *text, char *out, size_t outsz) {
@@ -433,8 +438,9 @@ static int apply_action(server_t *srv, client_t *cl, spam_action_t act, long dur
         case SPAM_SHUN:
             if (cl->ip[0]) { /* network-wide S-line on *@ip: every later message vanishes too */
                 long dur = duration > 0 ? duration : srv->cfg.spam.zline_duration;
-                char mask[80], sr[200];
-                snprintf(mask, sizeof mask, "*@%s", cl->ip);
+                char key[64], mask[80], sr[200];
+                server_ip_key(srv, cl->ip, key, sizeof key); /* IPv6: the whole ipv6_limit_prefix, or the next address in it carries on */
+                snprintf(mask, sizeof mask, "*@%s", key);
                 snprintf(sr, sizeof sr, "Spam: %s", reason);
                 server_kline_add(srv, mask, sr, "spam", "S", dur);
                 netsync_shun(srv, mask, "spam", dur > 0 ? (long)time(NULL) + dur : 0, sr);
@@ -448,12 +454,13 @@ static int apply_action(server_t *srv, client_t *cl, spam_action_t act, long dur
             client_mark_quit(cl);
             if (act == SPAM_ZLINE && cl->ip[0]) {
                 long dur = duration > 0 ? duration : srv->cfg.spam.zline_duration;
-                char zr[200];
+                char zr[200], key[64];
+                server_ip_key(srv, cl->ip, key, sizeof key);
                 snprintf(zr, sizeof zr, "Spam: %s", reason);
-                server_kline_add(srv, cl->ip, zr, "spam", "Z", dur);
+                server_kline_add(srv, key, zr, "spam", "Z", dur);
                 for (client_t *c = srv->all_clients; c; c = c->all_next) {
                     if (c == cl || c->fd < 0 || c->quitting || OPER_CAN(c, OPER_PRIV_IMMUNE)) continue;
-                    if (strcmp(c->ip, cl->ip) != 0) continue;
+                    if (!irc_ip_mask_match(key, c->ip)) continue;
                     snprintf(c->quit_reason, sizeof c->quit_reason, "%s", cl->quit_reason);
                     client_mark_quit(c);
                 }
@@ -462,22 +469,6 @@ static int apply_action(server_t *srv, client_t *cl, spam_action_t act, long dur
         }
     }
     return 1;
-}
-
-/* Strip mIRC colour + formatting bytes so "\x03""4buy\x02 now" still matches. */
-static void strip_codes(char *dst, size_t dstsz, const char *src) {
-    size_t di = 0;
-    for (const char *p = src; *p && di + 1 < dstsz; p++) {
-        unsigned char c = (unsigned char)*p;
-        if (c == 0x02 || c == 0x0F || c == 0x11 || c == 0x16 || c == 0x1D || c == 0x1E || c == 0x1F) continue;
-        if (c == 0x03) {
-            for (int n = 0; n < 2 && isdigit((unsigned char)p[1]); n++) p++;
-            if (p[1] == ',') { p++; for (int n = 0; n < 2 && isdigit((unsigned char)p[1]); n++) p++; }
-            continue;
-        }
-        dst[di++] = (char)c;
-    }
-    dst[di] = '\0';
 }
 
 /* Runs the regex rules for `kind`; first match wins. Returns apply_action's verdict. */
@@ -496,7 +487,7 @@ static int run_filters(server_t *srv, client_t *cl, unsigned kind, const char *w
     int own = srv->cfg.spam.enabled && srv->cfg.spam.filters_enabled;
     if (!(own && srv->spam_filters) && !srv->spam_net) return 0;
     char clean[512];
-    strip_codes(clean, sizeof clean, text);
+    irc_strip_formatting(clean, sizeof clean, text);
     spam_filter_t *lists[2] = {srv->spam_net, own ? srv->spam_filters : NULL};
     for (int i = 0; i < 2; i++)
         for (spam_filter_t *f = lists[i]; f; f = f->next) {
@@ -518,7 +509,7 @@ int spam_check_text(server_t *srv, client_t *cl, unsigned kind, const char *text
 int spam_check_message(server_t *srv, client_t *cl, const char *target, const char *text, int is_notice) {
     const cfg_spam_t *sp = &srv->cfg.spam;
     if (!sp->enabled && !srv->spam_net) return 0; /* off: only global rules from other servers still run */
-    if (cl->fd < 0 || cl->is_service || (sp->exempt_opers && OPER_CAN(cl, OPER_PRIV_IMMUNE))) return 0;
+    if (is_exempt(sp, cl)) return 0;
 
     const char *t = target;
     size_t sm = strspn(t, "~&@%+"); /* STATUSMSG (the same prefixes send_msg accepts) */
@@ -530,21 +521,6 @@ int spam_check_message(server_t *srv, client_t *cl, const char *target, const ch
         if (dst && (dst->is_service || (dst->umodes & UMODE_O))) return 0;
     }
     time_t now = time(NULL);
-
-    /* exempt_identified is meant for an account this server has trusted for
-     * a while, not "anyone who just ran /REGISTER" -- that's instant,
-     * unverified self-service (NickServ REGISTER), so without an age floor it's
-     * a one-line bypass of every check below. Age-gate it against the same
-     * new_user_period a fresh *connection* already has to wait out; with
-     * new_user_period == 0 (the feature off) this is always true, same as
-     * the old unconditional exemption. */
-    int trusted_account = 0;
-    if (sp->exempt_identified && cl->account[0]) {
-        /* the account's registration time came with the login (services' SVSLOGIN, see cmd_reg.c's svc_command) */
-        long created = strcmp(cl->acct_created_for, cl->account) == 0 ? cl->acct_created : 0;
-        trusted_account = created > 0 && now - created >= sp->new_user_period;
-    }
-    if (trusted_account) return 0;
 
     /* 1. fresh connections can't PM users */
     if (sp->enabled && !chan && sp->new_user_period > 0 && now - cl->signon_time < sp->new_user_period) {
@@ -567,7 +543,7 @@ int spam_check_message(server_t *srv, client_t *cl, const char *target, const ch
     if (sp->max_targets == 0 && sp->max_repeat == 0) return 0;
     if (sp->trust_age > 0 && now - cl->signon_time >= sp->trust_age) return 0;
     char clean[512];
-    strip_codes(clean, sizeof clean, text);
+    irc_strip_formatting(clean, sizeof clean, text);
     int distinct, same;
     spam_track(cl, t, clean, now, sp->target_window, &distinct, &same);
     int too_many = sp->max_targets > 0 && distinct > sp->max_targets;

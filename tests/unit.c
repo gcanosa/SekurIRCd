@@ -838,6 +838,11 @@ static void test_spam_filters_and_check(void) {
     assert(spam_check_message(&srv, cl, "@#chan", "just chatting", 0) == 0);
     assert(spam_check_message(&srv, cl, "#chan", "free viagra", 1) == 0); /* rule is PRIVMSG-only */
 
+    assert(spam_check_message(&srv, cl, "#chan", "cheap vi\x04""FF0000,00ff00agra here", 0) == 1);
+    char plain[32];
+    irc_strip_formatting(plain, sizeof plain, "\x03""4,hi \x03""04,12x\x04""beer");
+    assert(strcmp(plain, ",hi xbeer") == 0); /* no second colour, no six hex digits: that is text */
+
     /* recipient limit (4; #chan already counts as one): #x1-#x3 ok, #x4 blocked */
     assert(spam_check_message(&srv, cl, "#x1", "hello there", 0) == 0);
     assert(spam_check_message(&srv, cl, "#x2", "hello there", 0) == 0);
@@ -1107,6 +1112,10 @@ static void test_protection_bl_match(void) {
     codes[2] = 2;
     assert(protection_bl_match(&p, codes, 3, text, sizeof text) == 2);
 
+    assert(protection_bl_code(0x7f000003) == 3);
+    assert(protection_bl_code(0x5db8d845) == -1);  /* 93.184.216.69: a resolver that answers every name */
+    assert(protection_bl_code(0x7ffffffe) == -1);  /* 127.255.255.254: Spamhaus, query refused */
+
     p.n_exempt = 1;
     snprintf(p.exempt[0], CFG_MASK, "10.*");
     assert(protection_exempt(&p, "10.1.2.3") && !protection_exempt(&p, "11.1.2.3"));
@@ -1187,7 +1196,7 @@ static void test_protection_bundle_config(void) {
     write_file(dir, "sekurircd.toml", body);
     assert(config_load(main_path, &cfg, err, sizeof err) == 0);
     assert(cfg.protection.loaded && !cfg.protection.scan_enabled && !cfg.protection.bl_legacy);
-    assert(cfg.protection.bl_enabled && cfg.protection.n_blacklists == 1);
+    assert(cfg.protection.bl_enabled && cfg.protection.n_blacklists == 2);
     assert(strcmp(cfg.protection.blacklists[0].zone, "rbl.efnetrbl.org") == 0 && cfg.protection.blacklists[0].n_replies == 5);
     assert(cfg.protection.n_protocols >= 4 && cfg.protection.n_exempt == 1);
     assert(strcmp(cfg.security.connect_flood_kline_duration, "10m") == 0 && cfg.spam.enabled == 0);

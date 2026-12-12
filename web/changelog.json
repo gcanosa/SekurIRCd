@@ -1,5 +1,19 @@
 [
   {
+    "tag": "Unreleased",
+    "date": "",
+    "changes": [
+      "Users who arrive through a trusted gateway (WEBIRC, PROXY protocol, or a WebSocket proxy's X-Forwarded-For) now get the checks everyone else gets, on their own address: DNSBL, proxy scan, connect-flood throttle and max_connections_per_ip. Before, the gateway's address was checked and all of its users shared its connection cap.",
+      "DNSBL: only answers inside 127.0.0.0/8 count as a listing, and 127.255.255.x (\"query refused\") does not. A provider's resolver that answers every name used to get every client banned.",
+      "DNSBL: the template, tools/makeconf.py and the config wizard add DroneBL next to the EFnet RBL, and both zones now ban only the codes they list (ban_unknown = false). Existing configs are not changed.",
+      "DNSBL and spam filter bans on an IPv6 user cover the whole ipv6_limit_prefix (a /64 by default), as connect-flood bans already did.",
+      "Spam protection covers INVITE and TAGMSG: the new-connection lock, the filters and the target limits apply to them. Typing indicators are left alone.",
+      "Spam protection: AWAY, QUIT, PART and TOPIC texts of an account registered moments ago are filtered too, as its messages were.",
+      "Hex colours (\\x04) are removed before spam filters run, by channel mode +S, and refused by +c.",
+      "/STATS f numbers spam filters as /SPAMFILTER LIST and DEL do."
+    ]
+  },
+  {
     "tag": "v1.3.7",
     "date": "2026-12-07",
     "changes": [

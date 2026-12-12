@@ -225,7 +225,7 @@ int client_apply_real_address(server_t *srv, client_t *cl, const char *given, co
         client_mark_quit(cl);
         return -1;
     }
-    cl->webirc = 1; /* "address supplied by a trusted intermediary": also makes net.c ignore the DNSBL result for the old address */
+    cl->webirc = 1; /* "address supplied by a trusted intermediary" */
     cl->rdns_pending = cl->ident_pending = cl->dnsbl_pending = 0;
     const char *kl = server_kline_match(srv, cl->ip, NULL, cl->realhost, 0, cl->cloak);
     if (kl) {
@@ -233,7 +233,7 @@ int client_apply_real_address(server_t *srv, client_t *cl, const char *given, co
         client_mark_quit(cl);
         return -1;
     }
-    return 0;
+    return net_recheck_address(srv, cl);
 }
 
 /* WEBIRC <password> <gateway> <hostname> <ip> [:flags] -- a trusted web

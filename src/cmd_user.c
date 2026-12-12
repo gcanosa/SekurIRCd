@@ -122,7 +122,6 @@ static void ml_to_links(server_t *srv, client_t *cl, const char *target, client_
     for (int i = 0; g_ml && i < g_ml->n; i++) netsync_mline(srv, cl, target, remote_target, msgid, g_ml->concat[i], g_ml->text[i]);
 }
 static void censor_text(const server_t *srv, char *text);
-static void strip_formatting(char *dst, size_t dstsz, const char *src);
 
 static void deliver_ml(client_t *rcpt, client_t *from, const msg_extra_t *x) {
     const ml_state_t *ml = g_ml;
@@ -149,7 +148,7 @@ static void deliver_ml(client_t *rcpt, client_t *from, const msg_extra_t *x) {
         client_send(rcpt, line);
         for (int i = 0; i < ml->n; i++) {
             snprintf(txt, sizeof txt, "%s", ml->text[i]);
-            if (strip) { strip_formatting(tmp, sizeof tmp, txt); snprintf(txt, sizeof txt, "%s", tmp); }
+            if (strip) { irc_strip_formatting(tmp, sizeof tmp, txt); snprintf(txt, sizeof txt, "%s", tmp); }
             if (censor) censor_text(srv, txt);
             irc_tag_t lt[2];
             int nlt = 0;
@@ -170,7 +169,7 @@ static void deliver_ml(client_t *rcpt, client_t *from, const msg_extra_t *x) {
         int boundary = i == ml->n || !ml->concat[i];
         if (boundary && (i > 0)) {
             snprintf(txt, sizeof txt, "%s", cur);
-            if (strip) { strip_formatting(tmp, sizeof tmp, txt); snprintf(txt, sizeof txt, "%s", tmp); }
+            if (strip) { irc_strip_formatting(tmp, sizeof tmp, txt); snprintf(txt, sizeof txt, "%s", tmp); }
             if (censor) censor_text(srv, txt);
             msg_extra_t xi = *x;
             if (!first) server_next_msgid(srv, xi.msgid, sizeof xi.msgid);
@@ -198,35 +197,18 @@ static void deliver(client_t *rcpt, client_t *from, char lines[4][LINE_SZ], cons
     client_send(rcpt, lines[i]);
 }
 
-/* +S: drop mIRC colour (\x03[fg[,bg]]) and the other single-byte formatting
- * controls (bold/underline/reverse/italic/strikethrough/monospace/reset). */
-static void strip_formatting(char *dst, size_t dstsz, const char *src) {
-    size_t di = 0;
-    for (const char *p = src; *p && di + 1 < dstsz; p++) {
-        unsigned char c = (unsigned char)*p;
-        if (c == 0x02 || c == 0x0F || c == 0x11 || c == 0x16 || c == 0x1D || c == 0x1E || c == 0x1F) continue;
-        if (c == 0x03) {
-            for (int n = 0; n < 2 && isdigit((unsigned char)p[1]); n++) p++;
-            if (p[1] == ',') { p++; for (int n = 0; n < 2 && isdigit((unsigned char)p[1]); n++) p++; }
-            continue;
-        }
-        dst[di++] = (char)c;
-    }
-    dst[di] = '\0';
-}
-
 /* CTCP other than ACTION (/me) -- what +C (channel) and +d (user) block. */
 static int is_blocked_ctcp(const char *text) {
     return text[0] == '\x01' && strncmp(text + 1, "ACTION", 6) != 0;
 }
 
-/* +c: any of the same bytes strip_formatting above removes. Unlike +S
+/* +c: any of the same bytes irc_strip_formatting removes. Unlike +S
  * (which silently strips and still delivers), +c rejects the message
  * outright -- same distinction real ircds draw between "block colour" and
  * "strip colour". */
 static int has_formatting(const char *text) {
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-        if (*p == 0x02 || *p == 0x0F || *p == 0x11 || *p == 0x16 || *p == 0x1D || *p == 0x1E || *p == 0x1F || *p == 0x03)
+        if (*p == 0x02 || *p == 0x0F || *p == 0x11 || *p == 0x16 || *p == 0x1D || *p == 0x1E || *p == 0x1F || *p == 0x03 || *p == 0x04)
             return 1;
     }
     return 0;
@@ -402,7 +384,7 @@ static const char *ml_hist_text(const server_t *srv) {
     for (int i = 0; i < ml->n; i++) {
         char txt[420], tmp[420];
         snprintf(txt, sizeof txt, "%s", ml->text[i]);
-        if (strip) { strip_formatting(tmp, sizeof tmp, txt); snprintf(txt, sizeof txt, "%s", tmp); }
+        if (strip) { irc_strip_formatting(tmp, sizeof tmp, txt); snprintf(txt, sizeof txt, "%s", tmp); }
         if (censor) censor_text(srv, txt);
         len += (size_t)snprintf(buf + len, sizeof buf - len, "%s%s", i ? (ml->concat[i] ? "\r" : "\n") : "", txt);
         if (len >= sizeof buf) break;
@@ -459,7 +441,19 @@ static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char
     if (is_tagmsg) textbuf[0] = '\0';
     else snprintf(textbuf, sizeof textbuf, "%.*s", srv->cfg.messages.max_message_length, msg->params[msg->nparams - 1]);
 
-    int spam = is_tagmsg ? 0 : spam_check_message(srv, cl, target, textbuf, is_notice);
+    int spam;
+    if (is_tagmsg) { /* what its tags say, minus a plain typing indicator */
+        char said[420] = "";
+        int only_typing = 1;
+        for (int i = 0; i < x.nct; i++) {
+            const char *k = x.ct[i].key, *v = x.ct[i].val ? x.ct[i].val : "";
+            if (strcmp(k, "+typing") == 0 && (!strcmp(v, "active") || !strcmp(v, "paused") || !strcmp(v, "done"))) continue;
+            only_typing = 0;
+            size_t l = strlen(said);
+            snprintf(said + l, sizeof said - l, "%s%s", l ? " " : "", v);
+        }
+        spam = only_typing ? 0 : spam_check_message(srv, cl, target, said, 1);
+    } else spam = spam_check_message(srv, cl, target, textbuf, is_notice);
 
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
@@ -568,7 +562,7 @@ static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char
         }
         char stripbuf[420];
         const char *outtext = textbuf;
-        if (chan->modes & CMODE_STRIPCOLOR) { strip_formatting(stripbuf, sizeof stripbuf, textbuf); outtext = stripbuf; }
+        if (chan->modes & CMODE_STRIPCOLOR) { irc_strip_formatting(stripbuf, sizeof stripbuf, textbuf); outtext = stripbuf; }
 
         char censored[420];
         if ((chan->modes & CMODE_CENSOR) && !is_tagmsg) {

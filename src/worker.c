@@ -1,4 +1,5 @@
 #include "worker.h"
+#include "protection.h"
 #include "crypto.h"
 #include "proto.h"
 
@@ -201,8 +202,11 @@ static int do_dnsbl(const job_t *j, char *out, size_t outsz, int *codes) {
         memset(&hints, 0, sizeof hints);
         hints.ai_family = AF_INET;
         if (getaddrinfo(query, NULL, &hints, &res) == 0) {
-            codes[i] = (int)(ntohl(((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr) & 0xff);
+            /* ponytail: an address listed under several codes counts by the first one answered; keep them all if a zone needs it */
+            for (struct addrinfo *a = res; a && codes[i] < 0; a = a->ai_next)
+                codes[i] = protection_bl_code(ntohl(((struct sockaddr_in *)a->ai_addr)->sin_addr.s_addr));
             freeaddrinfo(res);
+            if (codes[i] < 0) continue;
             if (!listed) snprintf(out, outsz, "%s", j->zones[i]);
             listed = 1;
         }
@@ -414,6 +418,7 @@ static void *worker_main(void *arg) {
         r.conn_id = node->job.conn_id;
         r.purpose = node->job.purpose;
         r.gen = node->job.gen;
+        snprintf(r.ip, sizeof r.ip, "%s", node->job.ip);
         switch (node->job.type) {
             case JOB_RDNS:
             case JOB_DNSBL:

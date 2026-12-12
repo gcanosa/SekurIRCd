@@ -705,6 +705,82 @@ static void refuse_now(client_t *cl) {
     snprintf(cl->quit_reason, sizeof cl->quit_reason, "%s", why);
 }
 
+/* One more connect from `key`: 1 when that is too many. */
+static int connect_flooding(server_t *srv, const char *key) {
+    int max = srv->cfg.security.connect_flood_max;
+    double win = srv->cfg.security.connect_flood_window;
+    if (server_defcon(srv) <= 4) { /* DEFCON 4: half the allowed connect rate, and a rate where there was none */
+        if (win <= 0 || max <= 0) win = 10.0;
+        max = max > 0 ? (max > 1 ? max / 2 : 1) : 3;
+    }
+    return connect_flood_hit_n(max, win, key);
+}
+
+static void connect_flood_ban(server_t *srv, const char *key) {
+    const char *d = srv->cfg.security.connect_flood_kline_duration;
+    long dur = d[0] ? irc_parse_duration(d) : 0;
+    if (dur < 0) dur = 0;
+    server_kline_add(srv, key, "Connecting too fast (connect flood protection)",
+                      "connect-flood", "Z", dur); /* pure-IP pre-registration ban; itself calls server_notify_opers */
+}
+
+/* Simultaneous connections cl's address may hold; 0 = unlimited. */
+static int ip_cap(server_t *srv, const client_t *cl) {
+    int cap = srv->cfg.security.max_connections_per_ip;
+    if (cl->class_idx >= 0 && srv->class_tab[cl->class_idx]->max_per_ip > 0) cap = srv->class_tab[cl->class_idx]->max_per_ip;
+    if (server_defcon(srv) <= 4 && (cap <= 0 || cap > 2)) cap = 2; /* DEFCON 4: two connections per address */
+    return cap;
+}
+
+/* Looks cl->ip up in the blacklists. Nothing more is read from cl, and it can't register, until the verdict. */
+static void dnsbl_start(server_t *srv, client_t *cl) {
+    const cfg_protection_t *prot = &srv->cfg.protection;
+    if (!prot->bl_enabled || prot->n_blacklists <= 0) return;
+    job_t j; memset(&j, 0, sizeof j);
+    j.type = JOB_DNSBL;
+    j.conn_id = cl->conn_id;
+    snprintf(j.ip, sizeof j.ip, "%s", cl->ip);
+    j.timeout = prot->bl_timeout;
+    j.n_zones = prot->n_blacklists < WORKER_MAX_ZONES ? prot->n_blacklists : WORKER_MAX_ZONES;
+    j.zones = malloc((size_t)j.n_zones * sizeof *j.zones);
+    if (!j.zones) return;
+    for (int i = 0; i < j.n_zones; i++) snprintf(j.zones[i], sizeof j.zones[0], "%s", prot->blacklists[i].zone);
+    /* Queue full: proceed without the verdict rather than leaving POLLIN
+     * withheld until the 30-second rescue tick. */
+    cl->dnsbl_pending = worker_submit(&j) == 0;
+}
+
+/* What accept_common checks by address, for the one a trusted gateway just gave us (cl->ip). The connect and the slot
+ * charged to the gateway at accept move to the user. Returns -1 when the connection is refused (and marked to quit). */
+int net_recheck_address(server_t *srv, client_t *cl) {
+    for (int i = 0; i < CONNECT_FLOOD_SLOTS; i++)
+        if (strcmp(g_connect_tracks[i].ip, cl->count_key) == 0 && g_connect_tracks[i].count > 0) g_connect_tracks[i].count--;
+    server_ip_recount(srv, cl);
+    if (server_eline_ip(srv, cl->ip)) return 0;
+    const char *why = NULL;
+    int cap = ip_cap(srv, cl);
+    if (connect_flooding(srv, cl->count_key)) {
+        connect_flood_ban(srv, cl->count_key);
+        why = "reconnecting too fast";
+    } else if (cap > 0 && server_ip_count(srv, cl->ip) > cap) { /* the count includes cl itself by now */
+        char snote[200];
+        snprintf(snote, sizeof snote, "Rejected connection from %s: Too many connections from your host", cl->ip);
+        server_notify_opers(srv, snote);
+        why = "Too many connections from your host";
+    }
+    if (why) {
+        srv->refused_connections++;
+        snprintf(cl->quit_reason, sizeof cl->quit_reason, "%s", why);
+        client_mark_quit(cl);
+        return -1;
+    }
+    if (protection_exempt(&srv->cfg.protection, cl->ip)) return 0;
+    cl->signon_time = time(NULL); /* tick()'s 30 s lookup rescue counts from here: a late WEBIRC can't skip the verdict */
+    dnsbl_start(srv, cl);
+    protection_scan_start(srv, cl->ip);
+    return 0;
+}
+
 /* mode: as accept_clients. Refusals a real user meets (server or class full, too many from the host, a K-line,
  * DEFCON 1) are told after the TLS handshake / WebSocket upgrade (cl->refuse); a connect flood is shut at once,
  * a handshake per attempt being the cost the throttle saves. */
@@ -756,18 +832,8 @@ static client_t *accept_common(server_t *srv, int listen_fd, int mode) {
 
     char limit_key[64]; /* an IPv6 client counts as its whole /64 (ipv6_limit_prefix): rotating addresses in it doesn't help */
     server_ip_key(srv, ipbuf, limit_key, sizeof limit_key);
-    int flood_max = srv->cfg.security.connect_flood_max;
-    double flood_win = srv->cfg.security.connect_flood_window;
-    if (defcon <= 4) { /* DEFCON 4: half the allowed connect rate, and a rate where there was none */
-        flood_max = flood_max > 0 ? (flood_max > 1 ? flood_max / 2 : 1) : 3;
-        if (flood_win <= 0 || srv->cfg.security.connect_flood_max <= 0) flood_win = 10.0;
-    }
-    if (!refuse[0] && !scan_related && !elined && connect_flood_hit_n(flood_max, flood_win, limit_key)) {
-        long dur = srv->cfg.security.connect_flood_kline_duration[0]
-            ? irc_parse_duration(srv->cfg.security.connect_flood_kline_duration) : 0;
-        if (dur < 0) dur = 0;
-        server_kline_add(srv, limit_key, "Connecting too fast (connect flood protection)",
-                          "connect-flood", "Z", dur); /* pure-IP pre-registration ban; itself calls server_notify_opers */
+    if (!refuse[0] && !scan_related && !elined && connect_flooding(srv, limit_key)) {
+        connect_flood_ban(srv, limit_key);
         refuse_raw(fd, mode, "ERROR :Closing Link: reconnecting too fast");
         close(fd);
         srv->refused_connections++;
@@ -775,7 +841,7 @@ static client_t *accept_common(server_t *srv, int listen_fd, int mode) {
     }
     /* Full, K-lined or DEFCON 1 (the check above skipped them): the same rate, so an address that keeps coming back
      * gets no socket held open for its handshake -- just the cheap close it always had. */
-    if (refuse[0] && !scan_related && !elined && connect_flood_hit_n(flood_max, flood_win, limit_key)) {
+    if (refuse[0] && !scan_related && !elined && connect_flooding(srv, limit_key)) {
         refuse_raw(fd, mode, refuse);
         close(fd);
         return NULL; /* counted in refused_connections when refuse was set */
@@ -795,9 +861,7 @@ static client_t *accept_common(server_t *srv, int listen_fd, int mode) {
         snprintf(snote, sizeof snote, "Rejected connection from %s: its connection class is full", ipbuf);
         server_notify_opers(srv, snote);
     }
-    int per_ip_cap = srv->cfg.security.max_connections_per_ip;
-    if (cl->class_idx >= 0 && srv->class_tab[cl->class_idx]->max_per_ip > 0) per_ip_cap = srv->class_tab[cl->class_idx]->max_per_ip;
-    if (defcon <= 4 && (per_ip_cap <= 0 || per_ip_cap > 2)) per_ip_cap = 2; /* DEFCON 4: two connections per address */
+    int per_ip_cap = ip_cap(srv, cl);
     if (!refuse[0] && !scan_related && !elined && per_ip_cap > 0) {
         /* O(1): server_add_connection/unlink_connection keep this exact.
          * Walking all_clients here cost O(connections) on every accept(),
@@ -834,22 +898,7 @@ static client_t *accept_common(server_t *srv, int listen_fd, int mode) {
 
     const cfg_protection_t *prot = &srv->cfg.protection;
     int exempt = elined || protection_exempt(prot, ipbuf);
-    if (prot->bl_enabled && prot->n_blacklists > 0 && !exempt && !scan_related) {
-        job_t j; memset(&j, 0, sizeof j);
-        j.type = JOB_DNSBL;
-        j.conn_id = cl->conn_id;
-        snprintf(j.ip, sizeof j.ip, "%s", ipbuf);
-        j.timeout = prot->bl_timeout;
-        j.n_zones = prot->n_blacklists < WORKER_MAX_ZONES ? prot->n_blacklists : WORKER_MAX_ZONES;
-        j.zones = malloc((size_t)j.n_zones * sizeof *j.zones);
-        if (j.zones) {
-            for (int i = 0; i < j.n_zones; i++) snprintf(j.zones[i], sizeof j.zones[0], "%s", prot->blacklists[i].zone);
-            cl->dnsbl_pending = 1;
-            /* Queue full: proceed without the verdict rather than leaving POLLIN
-             * withheld until the 30-second rescue tick. */
-            if (worker_submit(&j) != 0) cl->dnsbl_pending = 0;
-        }
-    }
+    if (!exempt && !scan_related) dnsbl_start(srv, cl);
     if (srv->cfg.security.rdns_enabled) {
         /* Runs under masking too now: cl->realhost must be the real resolved
          * name -- it's what K/G-lines, ChanServ and channel bans match
@@ -1485,7 +1534,8 @@ static int read_client_once(server_t *srv, client_t *cl) {
         size_t used = 0;
         int r = irc_proxy_v2_parse((const unsigned char *)cl->rbuf, cl->rbuf_len, pip, sizeof pip, &pport, &used);
         if (r == 0) return 1; /* header not complete yet */
-        if (r < 0 || (pip[0] && client_apply_real_address(srv, cl, pip, NULL) != 0)) {
+        if (r > 0 && pip[0] && client_apply_real_address(srv, cl, pip, NULL) != 0) return 0; /* banned or over a limit: the reason is set */
+        if (r < 0) {
             log_warn("net", "%s is a proxy_protocol_hosts peer but sent no valid PROXY header -- dropping", cl->ip);
             client_mark_quit(cl);
             snprintf(cl->quit_reason, sizeof cl->quit_reason, "PROXY protocol required");
@@ -1658,7 +1708,7 @@ static void drain_worker_results(server_t *srv) {
              * after 001 -- no CHGHOST, no K-line re-check, clobbering opers' cloaks. */
             if (r->type == JOB_RDNS && (cl->registered || !cl->rdns_pending)) continue;
             if (r->type == JOB_IDENT && (cl->registered || !cl->ident_pending)) continue;
-            if (r->type == JOB_DNSBL && cl->webirc) continue; /* looked up the gateway's address, not the client's */
+            if (r->type == JOB_DNSBL && strcmp(r->ip, cl->ip) != 0) continue; /* looked up the gateway's address, not the client's */
 
             if (r->type == JOB_RDNS) {
                 cl->rdns_pending = 0;
@@ -1692,14 +1742,15 @@ static void drain_worker_results(server_t *srv) {
                     const cfg_protection_t *pp = &srv->cfg.protection;
                     const cfg_blacklist_t *z = &pp->blacklists[bi];
                     srv->dnsbl_hits++;
-                    char reason[350];
+                    char reason[350], key[64];
+                    server_ip_key(srv, cl->ip, key, sizeof key); /* IPv6: the whole ipv6_limit_prefix, as a connect flood */
                     protection_expand(z->reason, cl->ip, z->zone, replytext, reason, sizeof reason);
                     int reject = strcmp(pp->bl_action, "reject") == 0;
                     if (!reject) {
                         long dur = pp->bl_ban_duration[0] ? irc_parse_duration(pp->bl_ban_duration) : 0;
                         if (dur < 0) dur = 0;
                         int as_k = strcmp(pp->bl_action, "kline") == 0;
-                        server_kline_add(srv, cl->ip, reason, "dnsbl", as_k ? "K" : "Z", dur); /* IP-only ban; itself calls server_notify_opers */
+                        server_kline_add(srv, key, reason, "dnsbl", as_k ? "K" : "Z", dur); /* IP-only ban; itself calls server_notify_opers */
                     } else {
                         char snote[400];
                         snprintf(snote, sizeof snote, "Rejected connection from %s: %s", cl->ip, reason);
@@ -1708,13 +1759,17 @@ static void drain_worker_results(server_t *srv) {
                     /* Everyone else already connected from this address goes too. */
                     char quit[400];
                     snprintf(quit, sizeof quit, reject ? "%s" : "Z-Lined: %s", reason);
-                    server_kline_enforce(srv, cl->ip, "Z", quit, cl);
+                    server_kline_enforce(srv, reject ? cl->ip : key, "Z", quit, cl);
                     snprintf(cl->quit_reason, sizeof cl->quit_reason, "%s", reason);
                     client_mark_quit(cl);
                     log_warn("dnsbl", "%s listed in %s (%s) -- %s", cl->ip, z->zone, replytext,
                              reject ? "rejected" : strcmp(pp->bl_action, "kline") == 0 ? "K-lined" : "Z-lined");
                 }
-                /* not listed: POLLIN resumes next poll() build, nothing else to do */
+                else if (cl->webirc) { /* asked about mid-connection: its NICK/USER may be in already, or wait in the TLS/WebSocket buffer */
+                    cmd_send_welcome_if_ready(srv, cl);
+                    read_client(srv, cl);
+                }
+                /* otherwise POLLIN resumes next poll() build, nothing else to do */
             } else if (r->type == JOB_SASL || r->type == JOB_HASH) {
                 /* A second OPER/DIE/RESTART attempt on the same
                  * connection before this job's scrypt finished bumped

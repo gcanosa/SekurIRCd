@@ -215,6 +215,8 @@ channel_t *server_get_or_create_channel(server_t *srv, const char *name); /* NUL
 void server_add_connection(server_t *srv, client_t *cl);
 /* Concurrent connections currently held by `ip` (max_connections_per_ip). */
 int server_ip_count(server_t *srv, const char *ip);
+/* cl->ip changed (a gateway gave the real address): count the connection under it instead. */
+void server_ip_recount(server_t *srv, client_t *cl);
 /* The key per-IP limits use for `ip`: itself, or for IPv6 its /ipv6_limit_prefix ("2001:db8:1:2::/64"), which is
  * also a valid ban mask. */
 void server_ip_key(const server_t *srv, const char *ip, char *out, size_t outsz);

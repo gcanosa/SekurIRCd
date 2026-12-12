@@ -198,7 +198,7 @@ void notice_self(server_t *srv, client_t *cl, const char *text) {
 
 void cmd_send_welcome_if_ready(server_t *srv, client_t *cl) {
     if (cl->registered || !cl->got_nick || !cl->got_user || cl->cap_negotiating) return;
-    if (cl->rdns_pending || cl->ident_pending || cl->auth_pending) return; /* net.c's worker-result tick retries this once they clear */
+    if (cl->rdns_pending || cl->ident_pending || cl->dnsbl_pending || cl->auth_pending) return; /* net.c's worker-result tick retries this once they clear */
     if (cmd_pass_login(srv, cl)) return; /* PASS login now in flight: same hold as a SASL one */
 
     /* Only now are user/host final (USER, identd and rDNS have all landed),

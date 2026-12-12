@@ -52,6 +52,7 @@ typedef struct {
 typedef struct {
     job_type_t type;
     uint64_t conn_id;
+    char ip[64];     /* the address looked up, copied from job_t */
     int success;     /* 1 = got a usable result (hostname / ident / listed-zone) */
     char text[256];  /* hostname / ident / first listed zone / (JOB_HASH) new scrypt string */
     int zone_code[WORKER_MAX_ZONES]; /* JOB_DNSBL: per submitted zone, the answer's last octet, or -1 = not listed */

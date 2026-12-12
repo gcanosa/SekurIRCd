@@ -835,11 +835,17 @@ void cmd_invite(server_t *srv, client_t *cl, irc_message_t *msg) {
             err_not_channel_op(cl, chan->name);
             return;
         }
-        if (chan->modes & CMODE_I) channel_invite_add(chan, invite_key_of(target)); /* only meaningful under +i -- don't let -i channels burn the 64 slots */
         chan_name = chan->name;
+    }
+    /* An INVITE reaches a stranger as a PM does: same new-connection lock, filters (as a PRIVMSG to a user) and limits. */
+    int spam = spam_check_message(srv, cl, target->nick, chan_name, 0);
+    if (spam == 1) return;
+    if (chan && spam == 0) {
+        if (chan->modes & CMODE_I) channel_invite_add(chan, invite_key_of(target)); /* only meaningful under +i -- don't let -i channels burn the 64 slots */
     }
     const char *p[] = {target->nick, chan_name};
     client_reply(cl, N_INVITING, p, 2, NULL);
+    if (spam) return; /* hide/shun: looks sent */
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
     char line[300];

@@ -125,12 +125,13 @@ ban_duration = "1d"
 #   replies      [optional] ["<code>:<text>", ...]; [] = any listing bans
 #   ban_unknown  [optional] also ban codes not in replies (default true)
 #   reason       [optional] shown to the user: %i = IP, %t = zone, %r = reply text
-# Check a zone is alive and read its terms: a dead zone just times out.
+# Check a zone is alive and read its terms: a dead zone just times out. Only
+# answers inside 127.0.0.0/8 count (and not 127.255.255.x, "query refused").
 # EFnet RBL: IRC-focused (proxies, drones, spam hosts), free, no query limits.
 [[blacklist.zone]]
 name = "rbl.efnetrbl.org"
 type = "reply"
-ban_unknown = true
+ban_unknown = false
 reason = "Blacklisted (%r) -- for more information, visit https://rbl.efnetrbl.org/?i=%i"
 replies = [
     "1:open proxy",
@@ -138,6 +139,28 @@ replies = [
     "3:spamtrap50",
     "4:TOR",
     "5:drones / flooding",
+]
+
+# DroneBL: drones, proxies and compromised hosts seen on IRC networks, free.
+# Left out on purpose: 19 (VPN services) and 12 (open DNS resolvers).
+[[blacklist.zone]]
+name = "dnsbl.dronebl.org"
+type = "reply"
+ban_unknown = false
+reason = "Blacklisted by DroneBL (%r) -- for more information, visit https://dronebl.org/lookup?ip=%i"
+replies = [
+    "3:IRC spam drone",
+    "5:bottler",
+    "6:worm or spambot",
+    "7:DDoS drone",
+    "8:SOCKS proxy",
+    "9:HTTP proxy",
+    "10:proxy chain",
+    "13:dictionary attacks",
+    "14:WinGate proxy",
+    "15:compromised router",
+    "16:autorooting worm",
+    "17:botnet",
 ]
 
 # Another zone (email-focused; free for low-volume, non-commercial use):

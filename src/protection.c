@@ -94,6 +94,13 @@ size_t protection_probe_bytes(int type, const char *target_ip, int port, int sta
     }
 }
 
+/* Lists answer inside 127/8. Anything else is a resolver that answers every name (a provider's search page), and
+ * 127.255.255.x is Spamhaus' "query refused": neither says a thing about the client. */
+int protection_bl_code(uint32_t addr) {
+    if (addr >> 24 != 127 || addr >> 8 == 0x7fffff) return -1;
+    return (int)(addr & 0xff);
+}
+
 int protection_bl_match(const cfg_protection_t *p, const int *codes, int n, char *reply, size_t replysz) {
     for (int i = 0; i < p->n_blacklists && i < n; i++) {
         int code = codes[i];

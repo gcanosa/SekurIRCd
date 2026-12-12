@@ -35,6 +35,8 @@ int net_assign_class(struct server *srv, struct client *cl);
 void net_release_class(struct server *srv, struct client *cl);
 void net_reclass_all(struct server *srv); /* after a rehash changed the class list */
 void net_reset_host(struct server *srv, struct client *cl);
+/* Connect-flood throttle, per-IP cap, DNSBL and proxy scan for a cl->ip that a trusted gateway just supplied. -1 = refused. */
+int net_recheck_address(struct server *srv, struct client *cl);
 /* cl->cloak for a user from a linked server: what its +x cloak is (the same secret makes it the same everywhere),
  * so a ban on it still matches once a vhost shows instead. Nothing with host_masking off. */
 void net_set_cloak(struct server *srv, struct client *cl);

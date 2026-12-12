@@ -435,6 +435,29 @@ int irc_ip_mask_match(const char *mask, const char *ip) {
     return prefix_hit(nb, ib, (int)bits);
 }
 
+/* Length of a colour argument at `p`: 1-2 digits after \x03, exactly 6 hex digits after \x04; 0 = none. */
+static int colour_arg(const char *p, int hex) {
+    int n = 0;
+    while (n < (hex ? 6 : 2) && (hex ? isxdigit((unsigned char)p[n]) : isdigit((unsigned char)p[n]))) n++;
+    return hex && n < 6 ? 0 : n;
+}
+
+void irc_strip_formatting(char *dst, size_t dstsz, const char *src) {
+    size_t di = 0;
+    for (const char *p = src; *p && di + 1 < dstsz; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == 0x02 || c == 0x0F || c == 0x11 || c == 0x16 || c == 0x1D || c == 0x1E || c == 0x1F) continue;
+        if (c == 0x03 || c == 0x04) {
+            int hex = c == 0x04, n = colour_arg(p + 1, hex);
+            p += n;
+            if (n && p[1] == ',' && (n = colour_arg(p + 2, hex)) > 0) p += 1 + n; /* a comma with no colour after it is text */
+            continue;
+        }
+        dst[di++] = (char)c;
+    }
+    dst[di] = '\0';
+}
+
 void irc_ip_limit_key(const char *ip, int prefix6, char *out, size_t outsz) {
     unsigned char b[16];
     if (parse_ip(ip, b) != 6 || prefix6 <= 0 || prefix6 >= 128) { snprintf(out, outsz, "%s", ip); return; }

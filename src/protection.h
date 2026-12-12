@@ -75,6 +75,8 @@ int protection_negcache_count(struct server *srv);
 /* Pure helpers (unit-tested). */
 /* First blacklist (config order) whose listing bans: returns its index and the
  * matched reply text, or -1. codes[i] is zone i's reply octet, -1 = not listed. */
+/* A DNSBL answer (host byte order) -> its reply code, the last octet; -1 when it isn't a listing. */
+int protection_bl_code(uint32_t addr);
 int protection_bl_match(const cfg_protection_t *p, const int *codes, int n, char *reply, size_t replysz);
 /* %i -> ip, %t -> t, %r / %p -> r ("%%" -> "%"). */
 void protection_expand(const char *tmpl, const char *ip, const char *t, const char *r, char *out, size_t outsz);

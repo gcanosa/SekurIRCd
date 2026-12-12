@@ -442,6 +442,12 @@ static void ip_count_dec(server_t *srv, const char *ip) {
     if (--e->n <= 0) { HASH_DEL(srv->ip_counts, e); free(e); }
 }
 
+void server_ip_recount(server_t *srv, client_t *cl) {
+    ip_count_dec(srv, cl->count_key);
+    server_ip_key(srv, cl->ip, cl->count_key, sizeof cl->count_key);
+    ip_count_inc(srv, cl->count_key);
+}
+
 void server_add_connection(server_t *srv, client_t *cl) {
     cl->all_next = srv->all_clients;
     cl->all_prev = NULL;
@@ -473,7 +479,7 @@ void server_unlink_connection(server_t *srv, client_t *cl) {
     else srv->all_clients = cl->all_next;
     if (cl->all_next) cl->all_next->all_prev = cl->all_prev;
     srv->n_clients--;
-    ip_count_dec(srv, cl->count_key); /* not cl->ip: a gateway's client has the real address there by now */
+    ip_count_dec(srv, cl->count_key); /* exactly what was counted, whatever cl->ip or the prefix setting became */
     HASH_DELETE(hh_conn, srv->by_conn_id, cl);
 }
 
