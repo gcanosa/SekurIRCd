@@ -3,6 +3,7 @@
     "tag": "Unreleased",
     "date": "",
     "changes": [
+      "An IRC operator whose login lacks a command's privilege is told which one (481 \"Your IRC operator login lacks the 'rehash' privilege\"); it used to say \"You're not an IRC operator\". /OPER while already an operator names the current login, such as services:<account> for one given by [[opers]], and says to drop it first with /MODE <nick> -o.",
       "New [connection] new_users_per_minute in protection.toml (0 = off, the default): the most users without a login a server lets in per minute, all addresses together, against a botnet that connects once from each. Past it newcomers are told to retry in a minute or use SASL; nobody is banned, and logged-in users and ELINEd addresses always get in. It stays off for new_users_startup_grace (5m) after startup. Opers get a notice when it starts and when it ends, and /PROTECT shows it.",
       "Users who arrive through a trusted gateway (WEBIRC, PROXY protocol, or a WebSocket proxy's X-Forwarded-For) now get the checks everyone else gets, on their own address: DNSBL, proxy scan, connect-flood throttle and max_connections_per_ip. Before, the gateway's address was checked and all of its users shared its connection cap.",
       "DNSBL: only answers inside 127.0.0.0/8 count as a listing, and 127.255.255.x (\"query refused\") does not. A provider's resolver that answers every name used to get every client banned.",

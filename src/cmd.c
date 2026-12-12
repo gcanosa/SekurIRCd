@@ -185,6 +185,13 @@ void err_no_privileges(client_t *cl) {
     client_reply(cl, N_NOPRIVILEGES, NULL, 0, "Permission Denied- You're not an IRC operator");
 }
 
+void err_lacks_privilege(client_t *cl, unsigned need) {
+    char names[96], m[200];
+    oper_priv_to_csv(need, names, sizeof names);
+    snprintf(m, sizeof m, "Permission Denied- Your IRC operator login lacks the '%s' privilege", names);
+    client_reply(cl, N_NOPRIVILEGES, NULL, 0, m);
+}
+
 void err_not_channel_op(client_t *cl, const char *chan) {
     const char *p[] = {chan};
     client_reply(cl, N_NOTCHANNELOP, p, 1, "You're not channel operator");
@@ -377,7 +384,7 @@ static void dispatch_inner(server_t *srv, client_t *cl, irc_message_t *msg) {
         }
         unsigned need = DISPATCH[i].oper_only ? command_priv(msg->command) : 0;
         if (need && !(cl->oper_privs & need)) { /* an oper whose login lacks this command's privilege class */
-            err_no_privileges(cl);
+            err_lacks_privilege(cl, need);
             return;
         }
         /* STATS m counters: slot per dispatch entry (revalidated, since a slot index from another server instance can be stale). */

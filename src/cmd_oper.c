@@ -181,7 +181,9 @@ void cmd_oper(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *password = msg->nparams > 1 ? msg->params[1] : NULL; /* NULL: only a certfp-only login goes without */
 
     if (cl->umodes & UMODE_O) {
-        notice_self(srv, cl, "You are already an IRC operator");
+        char m[200];
+        snprintf(m, sizeof m, "You are already an IRC operator (%s). To log in as another one, first drop it with /MODE %s -o", cl->oper_name, cl->nick);
+        notice_self(srv, cl, m);
         return;
     }
     if (cl->auth_pending) {
@@ -718,7 +720,7 @@ static int vhost_edit(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *sub = msg->params[0];
     int list = strcasecmp(sub, "LIST") == 0;
     if ((!list && strcasecmp(sub, "ADD") && strcasecmp(sub, "DEL")) || !(cl->umodes & UMODE_O)) return 0;
-    if (!OPER_CAN(cl, OPER_PRIV_HOST)) { err_no_privileges(cl); return 1; }
+    if (!OPER_CAN(cl, OPER_PRIV_HOST)) { err_lacks_privilege(cl, OPER_PRIV_HOST); return 1; }
     if (msg->nparams < (list ? 2 : 3)) { notice_self(srv, cl, "Syntax: VHOST ADD|DEL <account> <host>, VHOST LIST <account>"); return 1; }
     if (netsync_scope_refuse(srv, cl, "VHOST")) return 1; /* the list is the whole network's, even to read */
     if (!services_agent(srv)) { notice_self(srv, cl, "Account services are unavailable right now"); return 1; }

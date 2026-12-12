@@ -37,6 +37,7 @@ void err_no_such_nick(client_t *cl, const char *nick);
 void err_no_such_channel(client_t *cl, const char *chan);
 void err_not_registered(client_t *cl);
 void err_no_privileges(client_t *cl);
+void err_lacks_privilege(client_t *cl, unsigned need); /* an oper, but without these OPER_PRIV_* bits */
 void err_not_channel_op(client_t *cl, const char *chan);
 /* A system NOTICE to `cl` itself, from the server (not from another user) --
  * matches commands._notice_self. */

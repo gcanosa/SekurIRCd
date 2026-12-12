@@ -179,3 +179,14 @@ def test_chghost_fallback_for_clients_without_the_cap():
         assert not any(" CHGHOST " in l for l in got)
         got = capped.drain(0.5)
         assert any(" CHGHOST " in l and "moved.example" in l for l in got) and not any(" QUIT " in l or " JOIN " in l for l in got), got
+
+
+def test_messages_say_which_privilege_is_missing_and_how_to_oper_again():
+    with Server(cfg=CFG) as s:
+        u = s.client("jr")
+        assert any(" 481 " in l and "not an IRC operator" in l for l in u.say("REHASH", 0.4))
+        u.say("OPER junior juniorpw", 1.0)
+        assert any(" 481 " in l and "lacks the 'rehash' privilege" in l for l in u.say("REHASH", 0.4))
+        assert any("already an IRC operator (junior)" in l and "/MODE jr -o" in l for l in u.say("OPER junior juniorpw", 0.4))
+        u.say("MODE jr -o", 0.4)
+        assert any(" 381 " in l for l in u.say("OPER junior juniorpw", 1.0))
