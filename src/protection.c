@@ -312,6 +312,41 @@ int protection_scan_start(struct server *srv, const char *ip) {
     return started;
 }
 
+/* --- newcomers per minute --------------------------------------------------- */
+
+/* Starts a new minute when the last one is over; a whole minute without a refusal ends the alert. */
+static void new_users_roll(struct server *srv, time_t now) {
+    if (now >= srv->nu_start && now - srv->nu_start < 60) return;
+    if (srv->nu_total && !srv->nu_refused) {
+        char m[200];
+        snprintf(m, sizeof m, "New-user limit: back to normal, %ld connection(s) were turned away", srv->nu_total);
+        server_notify_opers(srv, m);
+        log_info("protection", "%s", m);
+        srv->nu_total = 0;
+    }
+    srv->nu_start = now;
+    srv->nu_in = srv->nu_refused = 0;
+}
+
+int protection_new_user_refused(struct server *srv, const struct client *cl) {
+    const cfg_security_t *sec = &srv->cfg.security;
+    time_t now = time(NULL);
+    if (sec->new_users_per_minute <= 0 || now - srv->start_time < sec->new_users_startup_grace) return 0;
+    if (cl->account[0] || server_eline_ip(srv, cl->ip)) return 0;
+    new_users_roll(srv, now);
+    if (srv->nu_in < sec->new_users_per_minute) { srv->nu_in++; return 0; }
+    srv->nu_refused++;
+    srv->refused_connections++;
+    if (srv->nu_total++ == 0) {
+        char m[300];
+        snprintf(m, sizeof m, "New-user limit: more than %d new users in a minute -- turning away those without a login (SASL) until it slows down",
+                 sec->new_users_per_minute);
+        server_notify_opers(srv, m);
+        log_warn("protection", "%s", m);
+    }
+    return 1;
+}
+
 /* --- poll integration ------------------------------------------------------- */
 
 void protection_ev_sync(struct server *srv) {
@@ -378,6 +413,7 @@ void protection_handle(struct server *srv, protection_scan_t *s, short revents) 
 
 void protection_tick(struct server *srv) {
     time_t now = time(NULL);
+    if (srv->nu_total) new_users_roll(srv, now);
     protection_scan_t *s = srv->prot.scans;
     while (s) {
         protection_scan_t *next = s->next;
@@ -467,6 +503,13 @@ void cmd_protect(struct server *srv, struct client *cl, irc_message_t *msg) {
     snprintf(m, sizeof m, "Connection limits: %d total, %d per IP (0 = unlimited); connect flood %d in %.0fs -> ban %s",
              sec->max_connections, sec->max_connections_per_ip, sec->connect_flood_max, sec->connect_flood_window,
              sec->connect_flood_kline_duration[0] ? sec->connect_flood_kline_duration : "permanent");
+    notice_self(srv, cl, m);
+    if (sec->new_users_per_minute > 0)
+        snprintf(m, sizeof m, "New-user limit: %d per minute without a login%s; %ld turned away%s", sec->new_users_per_minute,
+                 time(NULL) - srv->start_time < sec->new_users_startup_grace ? " (not yet: just started)" : "",
+                 srv->nu_total, srv->nu_total ? " so far, still on" : " now");
+    else
+        snprintf(m, sizeof m, "New-user limit: off");
     notice_self(srv, cl, m);
     snprintf(m, sizeof m, "Flood guard: %d msgs per %.1fs; spam protection: %s (%ld acted on)",
              sec->flood_max_msgs, sec->flood_window, srv->cfg.spam.enabled ? "on" : "off", srv->spam_hits);

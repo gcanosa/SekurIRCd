@@ -96,6 +96,8 @@ typedef struct {
     int connect_flood_max;
     double connect_flood_window;
     char connect_flood_kline_duration[16];
+    int new_users_per_minute;     /* [connection]: most newcomers without a login let in per minute; 0 = off */
+    long new_users_startup_grace; /* seconds after startup before that limit applies */
     char reserved_nicks[CFG_MAX_RESERVED_NICKS][CFG_STR];
     int n_reserved_nicks;
     int ident_enabled;

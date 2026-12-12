@@ -51,6 +51,9 @@ void protection_reload(struct server *srv);
 void protection_free(struct server *srv);
 
 /* IP matches an [exempt] glob: never DNSBL-checked or scanned. */
+/* [connection] new_users_per_minute: called as a client is about to register. 1 = too many newcomers this minute, turn it
+ * away. Logged-in users and ELINEd addresses never count. */
+int protection_new_user_refused(struct server *srv, const struct client *cl);
 int protection_exempt(const cfg_protection_t *p, const char *ip);
 /* True while `ip` is being scanned (or just was): the relayed probe
  * connections that come back to our listener must not trip the connect-flood

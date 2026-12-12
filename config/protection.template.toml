@@ -47,6 +47,14 @@ max_connections_per_ip = 0
 connect_flood_max = 5
 connect_flood_window = 10.0
 connect_flood_ban_duration = "10m"
+# [optional] Most new users per minute on this server, from all addresses
+# together: against a botnet that connects once from each. Past it, users
+# without a login are told to retry in a minute or use SASL (no ban); logged-in
+# users and /ELINE addresses always get in, and opers get one notice. 0 = off.
+# Set it well above your busiest minute, e.g. 30.
+new_users_per_minute = 0
+# [optional] No limit for this long after startup, while everyone reconnects.
+new_users_startup_grace = "5m"
 
 # =============================================================================
 #  [flood] -- per-client message flood guard

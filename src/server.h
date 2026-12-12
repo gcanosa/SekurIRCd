@@ -143,6 +143,9 @@ typedef struct server {
     int klines_dirty;       /* a write is pending -- net.c's tick flushes it (see server_kline_flush) */
     struct xline *xlines;   /* Q-lines, RESVs, X-lines (xline.h) */
     int defcon_level;       /* DEFCON: 0 = normal (5); 4..1 as set by an oper, see server_defcon */
+    time_t nu_start;        /* new_users_per_minute: start of the current minute, newcomers let in and turned away in it */
+    int nu_in, nu_refused;
+    long nu_total;          /* turned away since the limit was hit; nonzero = opers were told */
     time_t defcon_until;    /* 0 = until lifted; else the level drops back to normal then */
     int xlines_dirty;       /* same, for xlines.json */
 

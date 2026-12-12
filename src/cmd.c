@@ -1,4 +1,5 @@
 #include "cmd.h"
+#include "protection.h"
 #include "log.h"
 #include "net.h"
 #include "protection.h"
@@ -236,6 +237,14 @@ void cmd_send_welcome_if_ready(server_t *srv, client_t *cl) {
         char snote[400];
         snprintf(snote, sizeof snote, "Rejected connection from %s (%s@%s): X-Lined: %s", cl->ip, cl->user, cl->realhost, xl);
         server_notify_opers(srv, snote);
+        return;
+    }
+    if (protection_new_user_refused(srv, cl)) {
+        snprintf(cl->quit_reason, sizeof cl->quit_reason, "Too many new users right now, try again in a minute or log in with SASL");
+        char err[300];
+        snprintf(err, sizeof err, "ERROR :Closing Link: %s (%s)", cl->ip, cl->quit_reason);
+        client_send(cl, err);
+        client_mark_quit(cl);
         return;
     }
     if (net_takeover(srv, cl)) return; /* always-on: resumed the account's kept session instead of joining as new */

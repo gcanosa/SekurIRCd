@@ -504,6 +504,7 @@ void config_defaults(config_t *out) {
     out->security.rdns_timeout = 3.0;
     out->security.connect_flood_max = 5;
     out->security.connect_flood_window = 10.0;
+    out->security.new_users_startup_grace = 300;
     snprintf(out->security.connect_flood_kline_duration, sizeof out->security.connect_flood_kline_duration, "10m");
 
     snprintf(out->security.protection_file, CFG_PATH, "protection.toml");
@@ -1657,6 +1658,9 @@ static int apply_protection(toml_node_t *raw, config_t *out, char *errbuf, size_
     if (cfg_get_int(cn, "connect_flood_max", sec->connect_flood_max, &sec->connect_flood_max, errbuf, errbufsz, "connection.connect_flood_max")) return -1;
     if (cfg_get_double(cn, "connect_flood_window", sec->connect_flood_window, &sec->connect_flood_window, errbuf, errbufsz, "connection.connect_flood_window")) return -1;
     if (cfg_get_str(cn, "connect_flood_ban_duration", dur, sec->connect_flood_kline_duration, sizeof sec->connect_flood_kline_duration, errbuf, errbufsz, "connection.connect_flood_ban_duration")) return -1;
+    if (cfg_get_int(cn, "new_users_per_minute", sec->new_users_per_minute, &sec->new_users_per_minute, errbuf, errbufsz, "connection.new_users_per_minute")) return -1;
+    if (cfg_get_duration(cn, "new_users_startup_grace", sec->new_users_startup_grace, &sec->new_users_startup_grace, errbuf, errbufsz, "connection.new_users_startup_grace")) return -1;
+    if (sec->new_users_per_minute < 0) { snprintf(errbuf, errbufsz, "connection.new_users_per_minute must be >= 0 (0 = off)"); return -1; }
     if (sec->max_connections < 0) { snprintf(errbuf, errbufsz, "connection.max_connections must be >= 0 (0 = unlimited)"); return -1; }
     if (sec->max_connections_per_ip < 0) { snprintf(errbuf, errbufsz, "connection.max_connections_per_ip must be >= 0 (0 = unlimited)"); return -1; }
     if (check_duration("connection.connect_flood_ban_duration", sec->connect_flood_kline_duration, errbuf, errbufsz)) return -1;

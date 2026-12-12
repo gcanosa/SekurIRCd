@@ -161,6 +161,19 @@ connect_flood_window = 10.0           # ...within this many seconds -> ban
 connect_flood_ban_duration = "10m"    # "" = permanent; connect_flood_max = 0 disables the check</pre>
 <p>Raise <code>connect_flood_max</code> if many legitimate users share one NAT'd IP, such as a school, an office, or a web gateway like Kiwi in front of your server.</p>
 
+<h3>new users per minute</h3>
+<p>A botnet that connects once from each of a thousand addresses trips no per-IP limit. <code>new_users_per_minute</code> limits how many users without a login this
+  server lets in per minute, all addresses together.</p>
+<pre>[connection]
+new_users_per_minute = 30         # 0 = off (the default)
+new_users_startup_grace = "5m"    # no limit this long after startup, while everyone reconnects</pre>
+<ul>
+  <li>Past the limit, a newcomer is told to try again in a minute or log in with SASL. Nobody is banned.</li>
+  <li>Users who log in while connecting (SASL or a server password login) and <code>/ELINE</code>d addresses always get in and don't count.</li>
+  <li>Opers get one notice when it starts and one when it ends, with the number turned away. <code>/PROTECT</code> shows the state.</li>
+  <li>Each server counts its own users. Set it well above your busiest minute: users of a server that went down arrive all at once on the others.</li>
+</ul>
+
 <h3>connection caps</h3>
 <pre>[connection]
 max_connections = 0            # total simultaneous connections; 0 = unlimited
