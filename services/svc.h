@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-#define SERVICES_VERSION "1.5.0"
+#define SERVICES_VERSION "1.6.0"
 
 /* chanserv.c: queue one line for the hub. */
 void svc_queue_line(const char *line);
@@ -49,6 +49,16 @@ account_store_t *ns_accounts(void); /* the account database (MemoServ keeps memo
 void ns_each_login(const char *account, void (*cb)(const char *nick, void *ctx), void *ctx);
 const char *ns_nick_of_uid(const char *uid); /* a user's current nick, or NULL */
 int ns_is_admin_account(const char *account); /* [nickserv] admins */
+/* The account vhosts, for HostServ (NickServ VHOST uses the same). */
+void ns_vhost_expand(const char *fmt, const char *account, char *out, size_t outsz); /* $account/{account}, {network} */
+void ns_vhost_list(const char *account, char *out, size_t outsz); /* "a.example, b.example [in use]" */
+int ns_vhost_has(const char *account, const char *host);
+/* Wear `host`, one of the account's own (NULL = none), on every login. Its stored spelling, or NULL if it isn't theirs
+ * (NULL for host == NULL too). */
+const char *ns_vhost_wear(const char *account, const char *host);
+int ns_vhost_remove(const char *account, const char *host); /* -1 if not theirs */
+int ns_is_vhost_staff(const char *account); /* [nickserv] admins, or [[opers]] with the host privilege */
+void ns_each_vhost_staff(void (*cb)(const char *nick, void *ctx), void *ctx); /* every staff member logged in now */
 
 /* memoserv.c -------------------------------------------------------------------------------------------------- */
 int ms_config(toml_node_t *raw, char *err, size_t errsz); /* [memoserv] */
@@ -60,6 +70,8 @@ int ms_privmsg(const char *target, const char *from_nick, const char *text); /* 
 void ms_login(const char *nick, const char *account); /* a real login (not a services-restart resend): "you have N new memos" */
 /* SVCOFFLINE <uid> <nick>: a PRIVMSG from <uid> to <nick> found nobody. A registered <nick>: "leave a memo" to the sender. */
 void ms_offline(irc_message_t *msg);
+/* A memo from a service (HostServ's answer to someone who is away). 0 if MemoServ is off or the box is full. */
+int ms_system_memo(const char *from, const char *account, const char *text);
 
 /* chanserv.c: HELP for a service. One entry per command: '|'-separated names ("SET MLOCK|MLOCK"), a one-line summary
  * for the command list, and the detailed text ('\n' between lines). HELP alone lists the commands; HELP <cmd> [sub]
@@ -106,6 +118,20 @@ const char *gs_display_name(const char *group); /* as registered, or NULL */
 int gs_members(const char *group, char (*out)[64], int max);
 /* An account was dropped: out of every group; a group it founded passes to its oldest manager, else member, else is dropped. */
 void gs_account_dropped(const char *account);
+
+/* hostserv.c -------------------------------------------------------------------------------------------------- */
+int hs_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz); /* [hostserv] */
+void *hs_save(void);
+void hs_restore(void *old);
+void hs_rehashed(void *old, char *kept, size_t keptsz);
+int hs_start(char *err, size_t errsz); /* load hostserv.json (the offers); -1 + err if it exists but can't be read */
+int hs_enabled(void);                  /* vhosts can be requested and taken */
+void hs_session_start(void);           /* introduce HostServ */
+int hs_privmsg(const char *target, const char *from_nick, const char *text);
+void hs_login(const char *nick, const char *account); /* staff: "N vhost requests are waiting" */
+void hs_group_dropped(const char *group);             /* its !group offers go with it */
+void hs_tick(void);                                   /* expire offers, flush */
+void hs_shutdown(void);
 
 /* tlslink.c -- TLS on the link to the hub ([link] tls = true), so services can run on another machine than the hub. */
 struct ssl_st;

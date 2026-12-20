@@ -21,7 +21,7 @@
 <div class="wrap docs-layout">
 <aside id="docs-nav" class="docs-nav"></aside>
 <main class="docs">
-<h1>Services: NickServ, ChanServ, MemoServ, GroupServ</h1>
+<h1>Services: NickServ, ChanServ, MemoServ, GroupServ and HostServ</h1>
 <p><code>bin/services</code> is a separate process. It links to the ircd as an ordinary server peer and introduces four bots:</p>
 <ul>
   <li><strong>NickServ</strong>, the network's account service. It owns the account database; every server relays SASL (PLAIN, SCRAM-SHA-256,
@@ -31,6 +31,7 @@
     whoever joins first.</li>
   <li><strong>MemoServ</strong>, memos: messages left for a registered user who is offline, waiting on their account until read
     (<a href="#memoserv">below</a>).</li>
+  <li><strong>HostServ</strong>, vhosts users request or take from what you offer (<a href="#hostserv">below</a>).</li>
   <li><strong>GroupServ</strong>, groups of accounts such as <code>!staff</code> that can stand on ChanServ access lists
     (<a href="#groupserv">below</a>).</li>
 </ul>
@@ -154,6 +155,31 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 #max_members = 100             # accounts in one group (2-200)</pre>
 <p>Add <code>"groupserv"</code> to <code>[security] reserved_nicks</code> in each server's <code>sekurircd.toml</code> if you set that list yourself,
   so nobody can sit on the GroupServ nick before services link.</p>
+
+<h2 id="hostserv">HostServ</h2>
+<p>A vhost is shown instead of a user's host, everywhere. Users ask for one (<code>REQUEST</code>, which staff
+  <code>ACTIVATE</code> or <code>REJECT</code>) or wear one you <code>OFFER</code> without asking. Vhosts belong to the account: an
+  account can hold several, switches between them freely, and wears the chosen one at every login. Staff are the
+  <code>[nickserv] admins</code> and the <code>[[opers]]</code> accounts with the <code>host</code> privilege; they are told of new
+  requests, and of waiting ones when they log in. A decision reaches someone who is away as a memo. <code>/HS</code> is a shorthand.</p>
+<pre>/msg HostServ REQUEST coffee.addict.example  |  CANCEL  |  LIST  |  DROP &lt;vhost&gt;
+/msg HostServ OFFERLIST  |  TAKE &lt;number|vhost&gt;  |  ON [vhost]  |  OFF
+# staff
+/msg HostServ WAITING  |  ACTIVATE &lt;account|*&gt;  |  REJECT &lt;account|*&gt; [reason|SILENT]
+/msg HostServ OFFER [+30d] [!group] $account.users.example.org [description]  |  UNOFFER &lt;number|vhost&gt;
+/msg HostServ SET &lt;account&gt; &lt;vhost&gt;  |  DEL &lt;account&gt; [vhost]  |  LIST &lt;pattern&gt;</pre>
+<p><code>$account</code> in an offer becomes the taker's account. A <code>!group</code> offer is for that GroupServ group's members, and
+  goes when the group is dropped. In <code>services.toml</code>:</p>
+<pre>[hostserv]
+#enabled = true                # needs [nickserv]; restart to change
+#requests = true               # false: only offers and staff grants
+#cooldown = "1d"               # after a TAKE or a decision, before the next; "0" = none
+#store_file = "hostserv.json"  # the offers, beside services.toml</pre>
+<p><strong>Nothing to add in <code>sekurircd.toml</code>:</strong> <code>"hostserv"</code> (like <code>"memoserv"</code>) has been in the default
+  <code>[security] reserved_nicks</code> since the first release. Only if you set that list yourself and left it out, add it on each server.</p>
+<p><strong>Upgrading:</strong> upgrade the hub together with services. An older hub accepts only four service bots, so it ignores HostServ (the
+  other four work as before). Older leaves can use <code>/msg HostServ</code> through an upgraded hub; only the <code>/HS</code> shorthand is
+  missing on them. Servers older than 1.3.6 can't show vhosts at all, so upgrade those too. Going back to older services keeps every vhost, and waiting requests are there again after the next upgrade.</p>
 
 <h2 id="chanserv">ChanServ</h2>
 

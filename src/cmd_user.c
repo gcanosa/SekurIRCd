@@ -756,7 +756,7 @@ void cmd_batch(server_t *srv, client_t *cl, irc_message_t *msg) {
 }
 void cmd_tagmsg(server_t *srv, client_t *cl, irc_message_t *msg) { send_msg(srv, cl, msg, "TAGMSG", 1); }
 
-/* NS/NICKSERV/CS/CHANSERV <text>: shorthand for PRIVMSG to that service, which most networks accept. */
+/* NS/NICKSERV/CS/CHANSERV/HS/HOSTSERV... <text>: shorthand for PRIVMSG to that service, which most networks accept. */
 void cmd_service_alias(server_t *srv, client_t *cl, irc_message_t *msg) {
     char text[512] = "";
     for (int i = 0; i < msg->nparams; i++) {
@@ -765,7 +765,7 @@ void cmd_service_alias(server_t *srv, client_t *cl, irc_message_t *msg) {
     }
     irc_message_t m = *msg;
     const char c0 = msg->command[0];
-    m.params[0] = (char *)(c0 == 'N' ? "NickServ" : c0 == 'M' ? "MemoServ" : c0 == 'G' ? "GroupServ" : "ChanServ");
+    m.params[0] = (char *)(c0 == 'N' ? "NickServ" : c0 == 'M' ? "MemoServ" : c0 == 'G' ? "GroupServ" : c0 == 'H' ? "HostServ" : "ChanServ");
     m.params[1] = text;
     m.nparams = 2;
     send_msg(srv, cl, &m, "PRIVMSG", 0);

@@ -22,7 +22,7 @@
 #    protection.toml     the Protection bundle: caps, floods, spam, DNSBL,
 #                        proxy scanner (config/protection.template.toml)
 #    spamfilters.conf    regex spam rules (config/spamfilters.template.conf)
-#    ../services/services.toml   NickServ, ChanServ, MemoServ, GroupServ,
+#    ../services/services.toml   NickServ, ChanServ, MemoServ, GroupServ, HostServ,
 #                                network-wide [[opers]]
 #
 #  Contents:

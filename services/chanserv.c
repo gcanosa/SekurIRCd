@@ -187,7 +187,8 @@ static int load_app_config(const char *path, app_cfg_t *cfg, char *errbuf, size_
     if (cfg->backup_count > 50) cfg->backup_count = 50; /* each rotation is that many rename()s */
     resolve_against_dir(path, cfg->storage_path, cfg->storage_path, sizeof cfg->storage_path);
 
-    if (ns_config(raw, path, errbuf, errbufsz) != 0 || ms_config(raw, errbuf, errbufsz) != 0 || gs_config(raw, path, errbuf, errbufsz) != 0) {
+    if (ns_config(raw, path, errbuf, errbufsz) != 0 || ms_config(raw, errbuf, errbufsz) != 0 || gs_config(raw, path, errbuf, errbufsz) != 0 ||
+        hs_config(raw, path, errbuf, errbufsz) != 0) {
         toml_free(res);
         return -1;
     }
@@ -2687,6 +2688,7 @@ static void process_line(char *line) {
         if (ns_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
         if (ms_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
         if (gs_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
+        if (hs_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
         if (strcasecmp(msg.params[0], g_cfg.nick) != 0) return; /* not addressed to us (e.g. channel chatter while GUARD-joined) */
         g_from_account[0] = '\0';
         for (int i = 0; i < msg.ntags; i++)
@@ -2763,6 +2765,7 @@ static int run_session(void) {
     ns_session_start();
     ms_session_start();
     gs_session_start();
+    hs_session_start(); /* last: a hub that takes only four bots ignores this one */
     st_session_start();
     guard_join_all();
 
@@ -2806,6 +2809,7 @@ static int run_session(void) {
         store_flush();
         ns_tick();
         gs_tick();
+        hs_tick();
         st_tick();
         if (g_pending_register.active && difftime(time(NULL), g_pending_register.sent_at) > 5) {
             g_pending_register.active = 0;
@@ -2865,13 +2869,14 @@ static void daemonize(void) {
  * bots are introduced when it starts, and the databases are loaded at start (a new path would leave the loaded data
  * behind or overwrite another file). */
 static void services_rehash(void) {
-    void *ns_old = ns_save(), *ms_old = ms_save(), *gs_old = gs_save();
+    void *ns_old = ns_save(), *ms_old = ms_save(), *gs_old = gs_save(), *hs_old = hs_save();
     app_cfg_t n;
     char err[256], kept[400] = "";
     if (load_app_config(g_config_path, &n, err, sizeof err) != 0) {
         ns_restore(ns_old);
         ms_restore(ms_old);
         gs_restore(gs_old);
+        hs_restore(hs_old);
         log_error("services", "rehash failed: %s -- still running the previous config", err);
         return;
     }
@@ -2889,6 +2894,7 @@ static void services_rehash(void) {
     ns_rehashed(ns_old, kept, sizeof kept);
     ms_rehashed(ms_old, kept, sizeof kept);
     gs_rehashed(gs_old, kept, sizeof kept);
+    hs_rehashed(hs_old, kept, sizeof kept);
     g_cfg = n;
     if (kept[0]) log_warn("services", "rehashed %s; these stay as they were until a restart: %s", g_config_path, kept);
     else log_info("services", "rehashed %s", g_config_path);
@@ -3040,6 +3046,12 @@ int main(int argc, char **argv) {
         if (pidfile[0]) unlink(pidfile);
         return 1;
     }
+    if (hs_start(errbuf, sizeof errbuf) != 0) {
+        log_error("hostserv", "%s", errbuf);
+        fprintf(stderr, "services:  %s\n", errbuf);
+        if (pidfile[0]) unlink(pidfile);
+        return 1;
+    }
     log_info("services", "starting (v%s), ChanServ storage=%s", SERVICES_VERSION, g_cfg.storage_path);
     st_config(config_path);
     st_started();
@@ -3077,6 +3089,7 @@ int main(int argc, char **argv) {
     log_info("services", "shutting down");
     st_stopping();
     store_flush();
+    hs_shutdown();
     gs_shutdown();
     ns_shutdown();
     if (pidfile[0]) unlink(pidfile);

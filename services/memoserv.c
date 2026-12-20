@@ -196,6 +196,10 @@ static int deliver(const char *from, const char *to_account, const char *chan, c
     return DELIVERED;
 }
 
+int ms_system_memo(const char *from, const char *account, const char *text) {
+    return g_introduced && deliver(from, account, NULL, text) == DELIVERED;
+}
+
 /* One account's delivered memos are spaced MS_SEND_DELAY apart; a refused SEND (typo, unregistered nick) doesn't count. */
 static struct { char account[64]; time_t at; } g_sent[128];
 

@@ -286,7 +286,7 @@ cmd_status() {
     fi
     if services_configured; then
         if pid_running "$SERVICES_PIDFILE"; then
-            echo "services:  running (pid $(cat "$SERVICES_PIDFILE")) -- NickServ, ChanServ, MemoServ, GroupServ"
+            echo "services:  running (pid $(cat "$SERVICES_PIDFILE")) -- NickServ, ChanServ, MemoServ, GroupServ, HostServ"
         elif proc_running "bin/services .*--daemon"; then
             echo "services:  running, but pidfile $SERVICES_PIDFILE is missing/stale -- found a matching process by scanning instead. stop/restart via this script won't work until it's started through here (or the pidfile is pointed at the right pid)."
         else

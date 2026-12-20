@@ -230,7 +230,7 @@ static const help_entry_t HELP_TABLE[] = {
     {"LUSERS", {"LUSERS", "Re-send the user/server counts sent at registration."}},
     {"UPTIME", {"UPTIME", "Non-standard: show server uptime."}},
     {"ADMIN", {"ADMIN [<server>]", "Show administrative contact info from [admin] (of another linked server, if named)."}},
-    {"VHOST", {"VHOST [<host> [<password>]|off]", "Non-standard: list the virtual hosts you may use, wear one (some need their password), or clear it (\"off\"). Yours are this server's [[vhosts]] and the ones your account was given (NickServ VHOST).",
+    {"VHOST", {"VHOST [<host> [<password>]|off]", "Non-standard: list the virtual hosts you may use, wear one (some need their password), or clear it (\"off\"). Yours are this server's [[vhosts]] and the ones your account was given (NickServ VHOST; to request or take one, see HS).",
                "Opers with the host privilege: VHOST ADD|DEL <account> <host> and VHOST LIST <account> give an account vhosts to choose from, on every server."}},
     {"CHGHOST", {"CHGHOST <nick> <new-host>",
                  "Non-standard, server-oper only: force-set another local user's displayed host."}},
@@ -256,10 +256,14 @@ static const help_entry_t HELP_TABLE[] = {
     {"VERIFY", {"VERIFY <account> <code>",
                 "Finish a registration that needs its email confirmed: the code was mailed to the address given to "
                 "REGISTER. The account works, and you are logged in, once it matches. Also: /msg NickServ VERIFY <code>."}},
+    {"HS", {"HS <command> [args...]",
+            "Shorthand for /msg HostServ <command> (also HOSTSERV): vhosts. Users: REQUEST, CANCEL, OFFERLIST, TAKE, ON, OFF, LIST, DROP. "
+            "Network staff: WAITING, ACTIVATE, REJECT, OFFER, UNOFFER, SET, DEL, LIST <pattern>. /HS HELP <command> explains each."}},
     {"NS", {"NS <command> [args...]",
             "Shorthand for /msg NickServ <command> (also NICKSERV); CS and CHANSERV do the same for ChanServ, MS and MEMOSERV for MemoServ "
             "(memos: messages left for a registered user who is offline -- /MS HELP), GS and GROUPSERV for GroupServ "
-            "(groups of accounts, e.g. !staff, usable in ChanServ access lists -- /GS HELP). "
+            "(groups of accounts, e.g. !staff, usable in ChanServ access lists -- /GS HELP), HS and HOSTSERV for HostServ "
+            "(vhosts: request one or take an offered one -- /HS HELP). "
             "/NS HELP lists the NickServ commands: REGISTER, IDENTIFY, GHOST, REGAIN, RESETPASS, GROUP, SET, DROP and more."}},
     {"AUTHENTICATE", {"AUTHENTICATE PLAIN|SCRAM-SHA-256|EXTERNAL",
                        "SASL login to an existing account -- normally sent by your client automatically "
@@ -286,7 +290,7 @@ static const char *GENERAL_HELP[] = {
     "WHO WHOIS WHOWAS AWAY SETNAME MODE OPER INVITE KNOCK LIST LINKS MAP KICK",
     "KILL MONITOR WATCH SILENCE USERHOST ISON WALLOPS ADMIN LUSERS STATS VERSION",
     "TIME INFO MOTD RULES OPERMOTD REHASH VHOST CHGHOST SETHOST CHGIDENT SETIDENT CHGNAME",
-    "SAJOIN SAPART SAMODE CONNECT SQUIT TRACE SERVLIST SQUERY REGISTER AUTHENTICATE CERT.",
+    "SAJOIN SAPART SAMODE CONNECT SQUIT TRACE SERVLIST SQUERY REGISTER AUTHENTICATE CERT NS HS.",
     "Type /HELP <command> for that command's usage and parameters.",
 };
 

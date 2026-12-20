@@ -79,6 +79,7 @@ static ns_cfg_t C;
 static account_store_t g_acc;
 static void opers_resync(void); /* [[opers]] below */
 static void vhost_resync_all(void); /* every user's SVSHOST again, where it changed */
+static void vhost_resync_account(const char *account, int force);
 static void vhost_admin(const char *to, const char *sub, const char *name, const char *host); /* VHOST below */
 
 /* --- config ---------------------------------------------------------------------------------------------------- */
@@ -392,13 +393,14 @@ static void oper_sync(nsuser_t *u) {
 /* The vhost the user's account chose, as SVSHOST (the user's server shows it network-wide like a CHGHOST), when it differs from
  * what we last said; "-" puts the real/cloaked host back (logged out, or the choice is gone). `force` says it again anyway: the
  * user asked just now, and may have changed their host on the server since (/VHOST off, /SETHOST). */
-/* [nickserv] account_cloak_format for `account`: {account} and {network}, every character a host can't hold made '-'. */
-static void account_cloak_for(const char *account, char *out, size_t outsz) {
+/* `fmt` for `account` (account_cloak_format, a HostServ offer): {account} and {network}, every character a host can't hold made '-'. */
+void ns_vhost_expand(const char *fmt, const char *account, char *out, size_t outsz) {
     size_t n = 0;
-    for (const char *f = C.account_cloak_format; *f && n + 1 < outsz; ) {
+    for (const char *f = fmt; *f && n + 1 < outsz; ) {
         const char *val = NULL;
         int lower = 0; /* the network is lowercased; the account keeps its case */
         if (!strncmp(f, "{account}", 9)) { val = account; f += 9; }
+        else if (!strncmp(f, "$account", 8)) { val = account; f += 8; } /* Atheme's spelling */
         else if (!strncmp(f, "{network}", 9)) { val = C.network[0] ? C.network : "network"; lower = 1; f += 9; }
         if (!val) { out[n++] = *f++; continue; }
         for (; *val && n + 1 < outsz; val++) {
@@ -412,7 +414,7 @@ static void account_cloak_for(const char *account, char *out, size_t outsz) {
 static void vhost_sync(nsuser_t *u, int force) {
     const char *want = u->account[0] ? accounts_vhost(&g_acc, u->account) : NULL;
     char cloak[256];
-    if (!want && u->account[0] && C.account_cloak) { account_cloak_for(u->account, cloak, sizeof cloak); want = cloak; }
+    if (!want && u->account[0] && C.account_cloak) { ns_vhost_expand(C.account_cloak_format, u->account, cloak, sizeof cloak); want = cloak; }
     if (!want) want = "";
     if (!force && strcmp(want, u->vhost_sent) == 0) return;
     wire("SVSHOST", (const char *[]){u->uid, want[0] ? want : "-"}, 2, NULL);
@@ -425,7 +427,7 @@ static void vhost_resync_all(void) {
 }
 
 /* "a.example, b.example [in use]" -- the hosts granted to `account`. */
-static void vhost_list_str(const char *account, char *out, size_t outsz) {
+void ns_vhost_list(const char *account, char *out, size_t outsz) {
     const char *chosen = accounts_vhost(&g_acc, account), *h;
     out[0] = '\0';
     for (int i = 0; (h = accounts_vhost_at(&g_acc, account, i)); i++) {
@@ -926,7 +928,7 @@ static void ev_user(irc_message_t *m) {
     snprintf(u->certfp, sizeof u->certfp, "%s", strcmp(m->params[6], "*") ? m->params[6] : "");
     snprintf(u->server, sizeof u->server, "%s", m->params[7]);
     if (renamed) enforce_check(u);
-    if (fresh && sasl_seen_check(u)) { ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); } /* SASL: no SVCACCOUNT follows */
+    if (fresh && sasl_seen_check(u)) { ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); hs_login(u->nick, u->account); } /* SASL: no SVCACCOUNT follows */
     oper_sync(u); /* a SASL login made before registration, or a user the hub resent after a services restart */
     vhost_sync(u, 0);
 }
@@ -959,7 +961,7 @@ int ns_event(irc_message_t *m) {
             if (strcasecmp(u->account, strcmp(m->params[1], "*") ? m->params[1] : "") != 0) u->oper_sent[0] = '\0';
             snprintf(u->account, sizeof u->account, "%s", strcmp(m->params[1], "*") ? m->params[1] : "");
             if (u->account[0] && strcasecmp(u->account, u->enforce_owner) == 0) u->enforce_at = 0;
-            if (u->account[0]) { cs_user_login(u->nick); sasl_seen_check(u); ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); }
+            if (u->account[0]) { cs_user_login(u->nick); sasl_seen_check(u); ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); hs_login(u->nick, u->account); }
             oper_sync(u);
             vhost_sync(u, 0);
         }
@@ -1195,7 +1197,7 @@ static void cmd_info(nsuser_t *u, const char *a) {
     const char *ajoin = accounts_ajoin(&g_acc, who);
     if (ajoin && ajoin[0]) sayf(u->nick, "Auto-join: %s", ajoin);
     char vh[600];
-    vhost_list_str(who, vh, sizeof vh);
+    ns_vhost_list(who, vh, sizeof vh);
     if (vh[0]) sayf(u->nick, "Vhosts: %s", vh);
     const char *em = accounts_email(&g_acc, who);
     sayf(u->nick, "Email: %s%s", em ? em : "(none)", em ? (accounts_email_verified(&g_acc, who) ? " (verified)" : " (unverified)") : "");
@@ -1333,37 +1335,74 @@ static void vhost_resync_account(const char *account, int force) {
     HASH_ITER(hh, g_by_uid, x, tmp) if (x->account[0] && strcasecmp(x->account, account) == 0) vhost_sync(x, force);
 }
 
+static const char *vhost_of(const char *account, const char *host) {
+    const char *h;
+    for (int i = 0; host && (h = accounts_vhost_at(&g_acc, account, i)); i++)
+        if (strcasecmp(h, host) == 0) return h;
+    return NULL;
+}
+int ns_vhost_has(const char *account, const char *host) { return vhost_of(account, host) != NULL; }
+
+const char *ns_vhost_wear(const char *account, const char *host) {
+    const char *h = vhost_of(account, host);
+    if (host && !h) return NULL;
+    cJSON *rec = accounts_record(&g_acc, account);
+    const char *was = accounts_vhost(&g_acc, account);
+    if (!h && was && rec) { /* remembered so HostServ ON can put it back */
+        cJSON *last = cJSON_CreateString(was);
+        cJSON_DeleteItemFromObjectCaseSensitive(rec, "vhost_last");
+        cJSON_AddItemToObject(rec, "vhost_last", last);
+    }
+    accounts_set_vhost(&g_acc, account, h);
+    vhost_resync_account(account, 1);
+    return h;
+}
+
+int ns_vhost_remove(const char *account, const char *host) {
+    if (accounts_vhost_del(&g_acc, account, host) != 0) return -1;
+    vhost_resync_account(account, 0); /* the one it was wearing goes with it */
+    return 0;
+}
+
+int ns_is_vhost_staff(const char *account) {
+    if (!account || !account[0]) return 0;
+    for (int i = 0; i < C.n_opers; i++)
+        if (strcasecmp(C.opers[i].account, account) == 0 && (strstr(C.opers[i].privs, "host") || strstr(C.opers[i].privs, "all"))) return 1;
+    return ns_is_admin_account(account);
+}
+
+void ns_each_vhost_staff(void (*cb)(const char *nick, void *ctx), void *ctx) {
+    nsuser_t *u, *tmp;
+    HASH_ITER(hh, g_by_uid, u, tmp) if (ns_is_vhost_staff(u->account)) cb(u->nick, ctx);
+}
+
 /* VHOST [<host>|OFF] -- list the hosts an oper granted this account, wear one (kept for every login, on every server), or stop. */
 static void cmd_vhost(nsuser_t *u, const char *a) {
     if (!u->account[0]) { say(u->nick, "You must IDENTIFY first"); return; }
     char account[64], list[600];
     snprintf(account, sizeof account, "%s", u->account);
-    vhost_list_str(account, list, sizeof list);
+    ns_vhost_list(account, list, sizeof list);
     char cloak[256] = "";
-    if (C.account_cloak) account_cloak_for(account, cloak, sizeof cloak);
+    if (C.account_cloak) ns_vhost_expand(C.account_cloak_format, account, cloak, sizeof cloak);
     if (!a) {
         if (cloak[0]) { /* the account cloak is one of the choices: the one worn when no vhost is chosen */
             size_t l = strlen(list);
             snprintf(list + l, sizeof list - l, "%s%s (default)%s", l ? ", " : "", cloak, accounts_vhost(&g_acc, account) ? "" : " [in use]");
             sayf(u->nick, "Your vhosts: %s -- VHOST <host> wears one, VHOST DEFAULT goes back to %s", list, cloak);
         } else if (list[0]) sayf(u->nick, "Your vhosts: %s -- VHOST <host> wears one, VHOST OFF takes it off", list);
-        else say(u->nick, "No vhosts are assigned to your account -- an operator can add some (VHOST ADD)");
+        else say(u->nick, hs_enabled() ? "No vhosts are assigned to your account -- /msg HostServ HELP shows how to request or take one"
+                                       : "No vhosts are assigned to your account -- an operator can add some (VHOST ADD)");
         return;
     }
     if (strcasecmp(a, "OFF") == 0 || strcasecmp(a, "DEFAULT") == 0 || (cloak[0] && strcasecmp(a, cloak) == 0)) {
         if (!accounts_vhost(&g_acc, account)) say(u->nick, "No vhost is saved for your account");
         else if (cloak[0]) sayf(u->nick, "You show your account cloak %s again", cloak);
         else say(u->nick, "Vhost off: you show your usual host, and no vhost is applied at login");
-        accounts_set_vhost(&g_acc, account, NULL);
-        vhost_resync_account(account, 1);
+        ns_vhost_wear(account, NULL);
         return;
     }
-    const char *h = NULL;
-    for (int i = 0; !h && accounts_vhost_at(&g_acc, account, i); i++)
-        if (strcasecmp(accounts_vhost_at(&g_acc, account, i), a) == 0) h = accounts_vhost_at(&g_acc, account, i);
+    const char *h = ns_vhost_wear(account, a);
     if (!h) { sayf(u->nick, "Your account has no vhost %s%s%s", a, list[0] ? " -- yours: " : "", list); return; }
-    accounts_set_vhost(&g_acc, account, h);
-    vhost_resync_account(account, 1);
     sayf(u->nick, "Your vhost is now %s (it is applied at every login; VHOST OFF stops that)", h);
     log_info("nickserv", "%s chose vhost %s for %s", u->nick, h, account);
 }
@@ -1376,7 +1415,7 @@ static void vhost_admin(const char *to, const char *sub, const char *name, const
     char account[64], list[600], m[400];
     snprintf(account, sizeof account, "%s", owner);
     if (strcasecmp(sub, "LIST") == 0) {
-        vhost_list_str(account, list, sizeof list);
+        ns_vhost_list(account, list, sizeof list);
         sayf(to, "%s: %s", account, list[0] ? list : "no vhosts");
         return;
     }
@@ -1506,13 +1545,14 @@ static const svc_help_t NS_HELP[] = {
      "  INFO  shows the fingerprint on file\n"
      "Needs you logged in.\n"
      "Example: /msg NickServ CERT ADD", 0},
-    {"VHOST|VHOST OFF|VHOST DEFAULT", "wear a virtual host an operator gave you",
+    {"VHOST|VHOST OFF|VHOST DEFAULT", "wear a virtual host of your account",
      "Syntax: VHOST\n"
      "        VHOST <host>\n"
      "        VHOST DEFAULT | OFF\n"
      "Without a host: the vhosts your account may use, and the network's account cloak (default) if it has one.\n"
      "With one: you show it (on every server, to everyone) and it is applied again at every login. DEFAULT (or\n"
      "OFF) goes back to the account cloak, or to your usual host where there is none. Needs you logged in.\n"
+     "Operators give vhosts; where HostServ runs you can also request or take one (/msg HostServ HELP).\n"
      "Examples: /msg NickServ VHOST\n"
      "          /msg NickServ VHOST vip.example.org", 0},
     {"GROUP", "add your current nick to your account",

@@ -30,7 +30,7 @@ struct client;
 struct channel;
 
 #define LINK_BUF 8192
-#define LINK_MAX_BOTS 4
+#define LINK_MAX_BOTS 8
 #define LINK_SENDQ_MAX (16u * 1024 * 1024) /* a peer this far behind is dead or desynced: drop the link, it relinks and rebursts */
 
 typedef struct link_conn {
@@ -59,7 +59,7 @@ typedef struct link_conn {
     unsigned long long bytes_in, bytes_out; /* STATS l / ?: traffic over this link */
     unsigned long msgs_in, msgs_out;
     struct client *service; /* the first pseudo-client this link introduced (ChanServ), or NULL -- the default actor */
-    struct client *bots[LINK_MAX_BOTS]; /* every one it introduced (a services daemon hosts ChanServ, NickServ and MemoServ) */
+    struct client *bots[LINK_MAX_BOTS]; /* every one it introduced (a services daemon hosts ChanServ, NickServ, MemoServ, ...) */
     int n_bots;
     int watch_users;        /* sent SVCWATCH USERS: gets the network's users and their changes (NickServ) */
     int watch_stats;        /* sent SVCSTATS: gets server link/split, ban and stats-line events (the stats collector) */

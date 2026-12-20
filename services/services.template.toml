@@ -1,5 +1,5 @@
 # =============================================================================
-#  SekurIRCd services -- NickServ, ChanServ, MemoServ, GroupServ (services.toml)
+#  SekurIRCd services -- NickServ, ChanServ, MemoServ, GroupServ, HostServ (services.toml)
 # =============================================================================
 #  One process for the whole network: accounts, SASL, nick and channel
 #  registration, memos, groups, account vhosts and network-wide opers. It links to
@@ -21,7 +21,7 @@
 #  [link], the bots' nick/user/host/realname and the database paths need a
 #  restart. A file with a mistake is refused and the running settings stay.
 #
-#  Contents: [link] [chanserv] [nickserv] [memoserv] [groupserv] [[opers]]
+#  Contents: [link] [chanserv] [nickserv] [memoserv] [groupserv] [hostserv] [[opers]]
 #            [storage]
 #  Related: ../stats/stats.toml (network stats collector, optional)
 # =============================================================================
@@ -194,6 +194,34 @@ realname = "Channel Registration Service"
 #max_groups = 5
 # [optional] Accounts in one group (2-200).
 #max_members = 100
+
+# =============================================================================
+#  [hostserv] -- vhosts people request, or take from what you offer
+# =============================================================================
+# Users: REQUEST (staff ACTIVATE or REJECT it), OFFERLIST/TAKE, ON/OFF. Staff
+# (the [nickserv] admins, and [[opers]] with the "host" privilege): WAITING,
+# OFFER, SET, DEL, LIST. Needs [nickserv] enabled. /msg HostServ HELP.
+# The hub must be as new as services (older ones accept only four bots). The
+# nick "hostserv" is in the default [security] reserved_nicks of sekurircd.toml:
+# nothing to add unless you set that list yourself and left it out.
+[hostserv]
+# [optional] false = no HostServ (restart to change). Vhosts people already
+# have stay on their accounts (NickServ VHOST).
+#enabled = true
+# [optional] false = no REQUEST: only what you OFFER or SET.
+#requests = true
+# [optional] Wait after a TAKE, or a decision on a REQUEST, before the next
+# one ("1d", "12h", "0" = none). Staff are exempt.
+#cooldown = "1d"
+# [optional] The bot's identity (restart to change); host defaults to [chanserv] host.
+#nick = "HostServ"
+#user = "HostServ"
+#host = "services.sekurircd.local"
+#realname = "Virtual Host Service"
+# [optional] Offer file, relative to this file (restart to change), and its
+# rotating backups (<file>.bak1..N).
+#store_file = "hostserv.json"
+#backup_count = 5
 
 # =============================================================================
 #  [[opers]] -- network-wide IRC operators (one block per account)
