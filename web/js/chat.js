@@ -658,6 +658,13 @@
   function ask(line) { replyTo = { name: active, at: Date.now() }; send(line); }
   function reply() { return Date.now() - replyTo.at < 15000 && bufs[key(replyTo.name)] ? replyTo.name : "*"; }
 
+  // The tab for a private line to or from peer. Only a person's PRIVMSG may open one: without an open tab, services' lines go to
+  // the status tab and a person's notice to the tab on screen (an old one, from history, to the status tab).
+  var SERVICE = /^[a-z]+serv$/i; // NickServ, ChanServ, MemoServ, GroupServ, HostServ
+  function place(peer, notice, old) {
+    return bufs[key(peer)] ? peer : SERVICE.test(peer) ? "*" : !notice ? peer : old ? "*" : active;
+  }
+
   function parse(raw) {
     var m = { tags: {}, prefix: "", cmd: "", params: [] }, s = raw;
     if (s[0] === "@") {
@@ -1029,21 +1036,23 @@
       var mine = isMe(m.nick), server = m.prefix.indexOf("!") < 0;
       if (!mine && ignored[key(m.nick)]) return; // no line, no chime, no CTCP reply
       var to0 = p[0].replace(/^[~&@%+]+(?=#)/, ""); // STATUSMSG (NOTICE @#chan): goes to the channel's tab
-      var target = isChan(to0) ? to0 : server ? "*" : mine ? p[0] : m.nick; // our own echoed DM belongs in the recipient's tab
+      var dm = !isChan(to0) && !server, peer = mine ? p[0] : m.nick; // our own echoed DM belongs in the recipient's tab
+      var target = dm ? place(peer, c === "NOTICE", !!bt) : server && !isChan(to0) ? "*" : to0;
       var txt = p[1] || "", act = /^\x01ACTION (.*?)\x01?$/.exec(txt), cq = !act && /^\x01([^\s\x01]+) ?([^\x01]*)\x01?$/.exec(txt);
       if (cq) { // CTCP: never answered from history, never to ourselves
         if (!bt && !mine && !server) (c === "PRIVMSG" ? ctcp : ctcpAnswer)(m.nick, cq[1].toUpperCase(), cq[2]);
         return;
       }
-      if (!bt && !mine && !server) setTyping(target, m.nick, "done"); // a message ends their "typing ..."
+      if (!bt && !mine && !server) setTyping(dm ? peer : target, m.nick, "done"); // a message ends their "typing ..."
       if (bt) bt.n++;
       // chime and pop up only for what others send you: a private message or action, a notice, or your nick in a channel. Never for your own lines.
-      else if (!mine && !server && (c === "NOTICE" || !isChan(target) || mentions(txt, me))) {
-        chime(); notify(isChan(target) ? m.nick + " in " + target : m.nick, act ? "* " + act[1] : txt, target);
+      else if (!mine && !server && (c === "NOTICE" || dm || mentions(txt, me))) {
+        chime(); notify(!dm && isChan(target) ? m.nick + " in " + target : m.nick, act ? "* " + act[1] : txt, target);
       }
-      var cls = mine ? "me" : (c === "NOTICE" ? "notice " : "") + (mentions(txt, me) ? "hl" : !isChan(target) && !server ? "msg" : "");
+      var cls = mine ? "me" : (c === "NOTICE" ? "notice " : "") + (mentions(txt, me) ? "hl" : dm ? "msg" : "");
       meta.from = m.nick; meta.kind = act ? "act" : c === "NOTICE" ? "notice" : "msg";
-      say(target, act ? act[1] : mine ? masked(target, txt) : txt, cls, meta);
+      var away = !dm || key(target) === key(peer) ? "" : mine ? "[to " + peer + "] " : target === "*" ? "" : "[private] "; // not in the peer's own tab: say so
+      say(target, away + (act ? act[1] : mine ? masked(peer, txt) : txt), cls, meta);
       return;
     }
     if (c === "INVITE" && !isMe(p[0])) return bufs[key(p[1])] && say(p[1], m.nick + " invited " + p[0] + " to " + p[1], "evt invite", meta); // invite-notify
@@ -1112,7 +1121,7 @@
   function privmsg(to, text, act) { // with echo-message the server echoes it back (with its time and id), so show it then
     chunks(text).forEach(function (t) {
       send("PRIVMSG " + to + " :" + (act ? "\x01ACTION " + t + "\x01" : t));
-      if (!caps["echo-message"]) say(to, act ? t : masked(to, t), "me", { from: nick, kind: act ? "act" : "msg" });
+      if (!caps["echo-message"]) say(isChan(to) ? to : place(to), (isChan(to) || place(to) === to ? "" : "[to " + to + "] ") + (act ? t : masked(to, t)), "me", { from: nick, kind: act ? "act" : "msg" });
     });
   }
   // The server drops a whole line over 512 bytes, and accents, emoji or CJK get there well before the input's 400 characters:
@@ -1222,7 +1231,8 @@
     if (cmd === "me") { if (active === "*" || !rest) return say(active, "Usage: /me action, in a channel or private chat tab", "err"); return privmsg(active, rest, true); }
     if ((cmd === "msg" || cmd === "query") && a[0]) {
       var body = a.slice(1).join(" ");
-      if (!isChan(a[0])) query(a[0]);
+      if (body && !isChan(a[0]) && place(a[0]) === "*") { active = "*"; buf("*").unread = false; draw(); } // services answer in the status tab; /query NickServ alone still opens one
+      else if (!isChan(a[0])) query(a[0]);
       if (body) privmsg(a[0], body);
       return;
     }

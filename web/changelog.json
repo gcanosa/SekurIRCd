@@ -3,6 +3,7 @@
     "tag": "Unreleased",
     "date": "",
     "changes": [
+      "Web chat: a notice no longer opens a private chat tab. Notices from services (NickServ, ChanServ, MemoServ, GroupServ, HostServ) show in the status tab, as do the commands you send them, and a notice from a person shows in the tab you are looking at, unless a tab with them is already open. Services themselves always answered with NOTICE, as the RFCs, Atheme and Anope do.",
       "ChanServ no longer forgets a /msg ChanServ IDENTIFY when the user's host or ident changes (a vhost, SETHOST, CHGIDENT) in a channel ChanServ sits in: the QUIT and JOIN that show the change to clients without chghost also reached its bot, which took them for the user leaving.",
       "MemoServ READ and DEL read the whole list of numbers: one over 199 characters was cut short, and could end in another memo's number and delete that memo.",
       "A full server (max_connections) holds at most 64 refused connections while they finish their TLS handshake or WebSocket upgrade to be told why; past that they are closed at once, so many addresses together can't use up its file descriptors.",
