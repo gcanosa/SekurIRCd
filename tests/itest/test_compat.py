@@ -137,7 +137,7 @@ def test_cap_notify_values_only_for_302():
         assert new.saw(r"CAP cn302 DEL :draft/account-registration sasl", 3)
         assert old.saw(r"CAP cn301 DEL :draft/account-registration sasl", 1)
         s._start_services()  # ...and comes back with them, values only for 302
-        assert new.saw(r"CAP cn302 NEW :draft/account-registration=custom-account-name sasl=PLAIN,SCRAM-SHA-256", 3)
+        assert new.saw(r"CAP cn302 NEW :draft/account-registration=custom-account-name,min-password-length=6,max-password-length=199 sasl=PLAIN,SCRAM-SHA-256", 3)
         assert old.saw(r"CAP cn301 NEW :draft/account-registration sasl$", 1)
 
 

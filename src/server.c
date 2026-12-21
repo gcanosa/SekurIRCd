@@ -20,6 +20,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#define XSTR_(x) #x
+#define XSTR(x) XSTR_(x)
+
 /* "SekurIRCd-1.2.3-git.20261018(abc1234)" -- the daemon-name+version+build form wire fields that name
  * the software use (004 MYINFO, 351 VERSION), matching UnrealIRCd/InspIRCd
  * convention. cfg.server.version stays the bare number everywhere else
@@ -879,7 +882,7 @@ void server_send_isupport(server_t *srv, client_t *cl) {
     snprintf(histtok, sizeof histtok, "CHATHISTORY=%d", srv->cfg.messages.history_size > 100 ? 100 : srv->cfg.messages.history_size);
     /* Alphabetical (draft/ICON filed under ICON); keep it that way when adding a token. NULL = feature off. */
     const char *tokens[] = {
-        awaylen, "BOT=B", "CALLERID=g", "CASEMAPPING=ascii", chanlimit,
+        "ACCOUNTEXTBAN=a", awaylen, "BOT=B", "CALLERID=g", "CASEMAPPING=ascii", chanlimit,
         "CHANMODES=beI,k,lfjL,imnprstzCNPQSTVROMcDuGK", chanlen, "CHANTYPES=#",
         srv->cfg.messages.history_size > 0 ? histtok : NULL,
         srv->cfg.messages.client_tag_deny[0] ? denytok : NULL,
@@ -887,7 +890,7 @@ void server_send_isupport(server_t *srv, client_t *cl) {
         srv->cfg.server.icon[0] ? icontok : NULL,
         "INVEX=I", kicklen, "LINELEN=512", maxlist, modes, monitor,
         srv->cfg.messages.history_size > 0 ? "MSGREFTYPES=msgid,timestamp" : NULL,
-        netbuf, nicklen, "PREFIX=(qaohv)~&@%+", silence, "STATUSMSG=~&@%+",
+        "NAMELEN=" XSTR(SETNAME_MAX), netbuf, nicklen, "PREFIX=(qaohv)~&@%+", silence, "STATUSMSG=~&@%+",
         "TARGMAX=PRIVMSG:4,NOTICE:4,KICK:1,JOIN:,PART:,WHOIS:", /* JOIN/PART/WHOIS: blank = no limit, they take lists */
         topiclen,
         srv->cfg.messages.utf8_only ? "UTF8ONLY" : NULL,

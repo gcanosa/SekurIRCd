@@ -24,6 +24,7 @@ struct link_conn;
 #define USERLEN     64
 #define HOSTLEN     256
 #define REALNAMELEN 512
+#define SETNAME_MAX 390 /* longest realname SETNAME/CHGNAME keep; advertised as NAMELEN */
 #define SENDQ_MAX   (1 << 20)   /* 1 MiB, then disconnect: "SendQ exceeded" */
 #define RBUF_START  1024        /* a connection's receive buffer starts (and returns to, once drained) this size: IRC lines are ~100 bytes */
 #define RECVQ_MAX   (1 << 16)   /* defensive cap on an unterminated partial line */

@@ -61,6 +61,26 @@ def test_extended_monitor_without_shared_channel():
         assert watcher.saw(r":target!.* SETNAME :new real name")
 
 
+def test_setname_namelen_and_too_long():
+    """setname: NAMELEN is advertised, a longer realname is refused (FAIL, or a notice without standard-replies), not cut short.
+    account-extban: ACCOUNTEXTBAN names the account extban that EXTBAN lists."""
+    with Server() as s:
+        c = s.client("sn", caps=["setname", "standard-replies"])
+        t = " ".join(c.lines)
+        assert re.search(r" NAMELEN=390 ", t + " "), t[-600:]
+        assert re.search(r" ACCOUNTEXTBAN=a ", t + " ") and re.search(r" EXTBAN=~,\w*a", t), t[-600:]
+        r = c.say("SETNAME :" + "x" * 391, 0.5)
+        assert any("FAIL SETNAME INVALID_REALNAME" in l for l in r), r
+        r = c.say("SETNAME :" + "y" * 390, 0.5)
+        assert any(re.search(r":sn!.* SETNAME :y{390}$", l) for l in r), r
+        old = s.client("old")
+        r = old.say("SETNAME :" + "x" * 391, 0.5)
+        assert any("NOTICE old :Your realname is too long" in l for l in r), r
+        long = s.client("lng", realname="z" * 450)  # USER keeps no more than NAMELEN either
+        r = old.say("WHOIS lng", 0.5)
+        assert any(re.search(r" 311 old lng \S+ \S+ \* :z{390}$", l) for l in r), r
+
+
 def test_statusmsg_owner_admin_prefix():
     with Server(cfg=OPER) as s:
         boss = s.client("boss")

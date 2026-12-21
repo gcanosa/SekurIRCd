@@ -1114,11 +1114,26 @@ void cmd_whowas(server_t *srv, client_t *cl, irc_message_t *msg) {
     client_reply(cl, N_ENDOFWHOWAS, pe, 1, "End of WHOWAS");
 }
 
-void cmd_setname(server_t *srv, client_t *cl, irc_message_t *msg) { user_set_realname(srv, cl, msg->params[0]); }
+void cmd_setname(server_t *srv, client_t *cl, irc_message_t *msg) {
+    if (strlen(msg->params[0]) > SETNAME_MAX) { /* IRCv3 setname: refuse rather than cut it short */
+        if (cl->caps & CAP_STANDARD_REPLIES) {
+            char line[500];
+            const char *p[] = {"SETNAME", "INVALID_REALNAME"};
+            irc_build(line, sizeof line, NULL, 0, srv->cfg.server.name, "FAIL", p, 2, "Your realname is too long");
+            client_send(cl, line);
+        } else {
+            char note[96];
+            snprintf(note, sizeof note, "Your realname is too long (the limit is %d)", SETNAME_MAX);
+            notice_self(srv, cl, note);
+        }
+        return;
+    }
+    user_set_realname(srv, cl, msg->params[0]);
+}
 
 /* A local user's realname, announced with IRCv3 SETNAME to them, their channel-mates and the network. SETNAME and CHGNAME. */
 void user_set_realname(server_t *srv, client_t *cl, const char *name) {
-    snprintf(cl->realname, sizeof cl->realname, "%.390s", name);
+    snprintf(cl->realname, sizeof cl->realname, "%.*s", SETNAME_MAX, name);
 
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);

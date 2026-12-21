@@ -169,10 +169,13 @@ void cmd_user(server_t *srv, client_t *cl, irc_message_t *msg) {
      * overrides whatever the client itself claims in USER, same convention
      * every ircd follows. */
     if (!cl->ident_confirmed) snprintf(cl->user, sizeof cl->user, "%s", user);
-    snprintf(cl->realname, sizeof cl->realname, "%s", realname);
+    snprintf(cl->realname, sizeof cl->realname, "%.*s", SETNAME_MAX, realname); /* as long as SETNAME allows (NAMELEN) */
     cl->got_user = 1;
     cmd_send_welcome_if_ready(srv, cl);
 }
+
+/* Password limits are the services' (services/nickserv.c: 6-199); keep them in step. */
+#define ACCOUNT_REG_VALUE "custom-account-name,min-password-length=6,max-password-length=199"
 
 /* `tokens302` goes to clients that negotiated CAP 302 (cap values allowed), `tokens` to the rest (bare names). */
 static void cap_notify_send(server_t *srv, const char *verb, const char *tokens302, const char *tokens, unsigned drop_bit) {
@@ -191,8 +194,8 @@ void cmd_cap_notify_changes(server_t *srv, int old_accounts, int old_history) {
     int accounts = services_agent(srv) != NULL, history = srv->cfg.messages.history_size > 0;
     if (accounts != old_accounts) {
         if (accounts) {
-            char t302[160];
-            snprintf(t302, sizeof t302, "draft/account-registration=custom-account-name sasl=%s", sasl_mechs(srv)); /* alphabetical, draft/ ignored */
+            char t302[200];
+            snprintf(t302, sizeof t302, "draft/account-registration=" ACCOUNT_REG_VALUE " sasl=%s", sasl_mechs(srv)); /* alphabetical, draft/ ignored */
             cap_notify_send(srv, "NEW", t302, "draft/account-registration sasl", 0);
         } else {
             cap_notify_send(srv, "DEL", "draft/account-registration sasl", "draft/account-registration sasl", 0);
@@ -298,7 +301,7 @@ static const struct { const char *name; unsigned int bit; } CAP_ATTRS[] = {
 #define N_CAP_ATTRS (int)(sizeof CAP_ATTRS / sizeof CAP_ATTRS[0])
 
 #define MAX_CAP_TOKENS 40
-#define CAP_TOKEN_LEN 96
+#define CAP_TOKEN_LEN 128
 
 /* The tokens a CAP LS shows `cl`. Values ("sasl=PLAIN", sts=...) and `sts`
  * itself are only sent to clients that asked for version 302 -- an older
@@ -315,7 +318,7 @@ static int supported_cap_tokens(server_t *srv, client_t *cl, char tok[][CAP_TOKE
         if (v302) snprintf(tok[n++], CAP_TOKEN_LEN, "sasl=%s", sasl_mechs(srv));
         else snprintf(tok[n++], CAP_TOKEN_LEN, "sasl");
         /* custom-account-name: the account needn't match the nick; no before-connect (REGISTER needs a registered connection) */
-        snprintf(tok[n++], CAP_TOKEN_LEN, "%s", v302 ? "draft/account-registration=custom-account-name" : "draft/account-registration");
+        snprintf(tok[n++], CAP_TOKEN_LEN, "%s", v302 ? "draft/account-registration=" ACCOUNT_REG_VALUE : "draft/account-registration");
     }
     /* IRCv3 STS: a plaintext connection is told to switch to the TLS port
      * and pin that for sts_duration seconds; an already-TLS connection just
