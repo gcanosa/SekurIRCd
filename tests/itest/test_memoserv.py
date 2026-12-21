@@ -135,3 +135,14 @@ def test_offline_hint_can_be_turned_off():
         c.drain(0.05)
         c.send("PRIVMSG bob :hi")
         assert c.saw(r" 401 someone bob ", 2) and not c.saw(r"MemoServ", 1.5)
+
+
+def test_long_number_list_is_not_cut_to_another_memo():
+    # the list was read through a 200-byte buffer: "...,12" cut after the 1 deleted memo 1
+    with Server(cfg=ACC) as s:
+        alice = register(s, "alice", "alice", "alicepass1")
+        bob = register(s, "bob", "bob", "bobpass123")
+        assert has(ms(alice, "SEND bob keep me"), "Memo sent")
+        r = ms(bob, "DEL " + "," * 198 + "12")
+        assert has(r, "No memo 12"), r
+        assert has(ms(bob, "LIST"), "keep me")

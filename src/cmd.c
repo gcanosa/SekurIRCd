@@ -1,5 +1,4 @@
 #include "cmd.h"
-#include "protection.h"
 #include "log.h"
 #include "net.h"
 #include "protection.h"

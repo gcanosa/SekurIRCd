@@ -38,11 +38,6 @@ static account_store_t g_gs;
 static int g_loaded;      /* groupserv.json loaded: groups exist and match in ChanServ */
 static int g_introduced;  /* the bot is on the network this link session */
 
-static void t_str(toml_node_t *t, const char *k, char *out, size_t outsz) {
-    toml_node_t *d = t ? tx_string(t, k) : NULL;
-    if (d) snprintf(out, outsz, "%s", d->u.s);
-}
-
 static int t_int(toml_node_t *t, const char *k, int def, int lo, int hi, const char *what, char *err, size_t errsz) {
     toml_node_t *d = t ? tx_int(t, k) : NULL;
     if (!d) return def;
@@ -57,18 +52,18 @@ int gs_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz
     snprintf(G.nick, sizeof G.nick, "GroupServ");
     snprintf(G.user, sizeof G.user, "GroupServ");
     snprintf(G.host, sizeof G.host, "services.sekurircd.local");
-    t_str(tx_table(raw, "chanserv"), "host", G.host, sizeof G.host); /* same services host as ChanServ unless set */
+    svc_toml_str(tx_table(raw, "chanserv"), "host", G.host, sizeof G.host); /* same services host as ChanServ unless set */
     snprintf(G.realname, sizeof G.realname, "Group Service");
-    t_str(t, "nick", G.nick, sizeof G.nick);
-    t_str(t, "user", G.user, sizeof G.user);
-    t_str(t, "host", G.host, sizeof G.host);
-    t_str(t, "realname", G.realname, sizeof G.realname);
+    svc_toml_str(t, "nick", G.nick, sizeof G.nick);
+    svc_toml_str(t, "user", G.user, sizeof G.user);
+    svc_toml_str(t, "host", G.host, sizeof G.host);
+    svc_toml_str(t, "realname", G.realname, sizeof G.realname);
     if ((G.backup_count = t_int(t, "backup_count", 5, 0, 50, "backup_count", err, errsz)) < 0) return -1;
     if ((G.max_groups = t_int(t, "max_groups", 5, 1, 100, "max_groups", err, errsz)) < 0) return -1;
     if ((G.max_members = t_int(t, "max_members", 100, 2, GS_MEMBERS_CEIL, "max_members", err, errsz)) < 0) return -1;
     if (!irc_valid_nick(G.nick, 30)) { snprintf(err, errsz, "[groupserv] nick is not a valid nickname"); return -1; }
     char rel[512] = "groupserv.json";
-    t_str(t, "store_file", rel, sizeof rel);
+    svc_toml_str(t, "store_file", rel, sizeof rel);
     const char *slash = strrchr(config_path, '/');
     if (rel[0] == '/' || !slash) snprintf(G.store_file, sizeof G.store_file, "%s", rel);
     else snprintf(G.store_file, sizeof G.store_file, "%.*s/%s", (int)(slash - config_path), config_path, rel);
@@ -496,12 +491,6 @@ static const svc_help_t GS_HELP[] = {
 
 /* --- dispatch ------------------------------------------------------------------------------------------------------- */
 
-static const char *skip_words(const char *s, int n) {
-    while (*s == ' ') s++;
-    while (n-- > 0) { while (*s && *s != ' ') s++; while (*s == ' ') s++; }
-    return s;
-}
-
 int gs_privmsg(const char *target, const char *from_nick, const char *text) {
     if (!g_introduced || strcasecmp(target, G.nick) != 0) return 0;
     if (text[0] == '\001') {
@@ -521,7 +510,7 @@ int gs_privmsg(const char *target, const char *from_nick, const char *text) {
         svc_help(G.nick, "  A group (!name) is a set of accounts that acts as one: put the group on a channel's ChanServ access\n"
                          "  list once, and every member has that access -- add or remove people in one place. MemoServ SEND\n"
                          "  !group reaches every member. Needs you logged in to NickServ.",
-                 GS_HELP, sizeof GS_HELP / sizeof *GS_HELP, cmd ? skip_words(text, 1) : "", 0, say, from_nick);
+                 GS_HELP, sizeof GS_HELP / sizeof *GS_HELP, cmd ? svc_skip_words(text, 1) : "", 0, say, from_nick);
         return 1;
     }
     if (!strcasecmp(cmd, "INFO")) { cmd_info(from_nick, me[0] ? me : NULL, a); return 1; }
@@ -531,12 +520,12 @@ int gs_privmsg(const char *target, const char *from_nick, const char *text) {
                 !strcasecmp(cmd, "LEAVE") || !strcasecmp(cmd, "SET") || !strcasecmp(cmd, "MYGROUPS");
     if (!known) { sayf(from_nick, "Unknown command %s -- /msg %s HELP lists them", cmd, G.nick); return 1; }
     if (!me[0]) { say(from_nick, "You must be logged in to NickServ for that -- /msg NickServ IDENTIFY <password>"); return 1; }
-    if (!strcasecmp(cmd, "REGISTER")) cmd_register(from_nick, me, a, a ? skip_words(text, 2) : NULL);
+    if (!strcasecmp(cmd, "REGISTER")) cmd_register(from_nick, me, a, a ? svc_skip_words(text, 2) : NULL);
     else if (!strcasecmp(cmd, "DROP")) cmd_drop(from_nick, me, a);
     else if (!strcasecmp(cmd, "ADD")) cmd_add(from_nick, me, a, b, c3);
     else if (!strcasecmp(cmd, "DEL")) { if (!b) say(from_nick, "Syntax: DEL !group <nick|account> (LEAVE !group removes yourself)"); else cmd_del(from_nick, me, a, b); }
     else if (!strcasecmp(cmd, "LEAVE")) cmd_del(from_nick, me, a, NULL);
-    else if (!strcasecmp(cmd, "SET")) cmd_set(from_nick, me, a, b, b ? skip_words(text, 3) : NULL);
+    else if (!strcasecmp(cmd, "SET")) cmd_set(from_nick, me, a, b, b ? svc_skip_words(text, 3) : NULL);
     else cmd_mygroups(from_nick, me);
     return 1;
 }

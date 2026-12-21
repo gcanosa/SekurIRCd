@@ -116,3 +116,27 @@ def test_cooldown_and_requests_off():
     with server(extra="enabled = false\n") as s:
         a = register(s, "alice", "alice", "password1")
         assert has(a.say("WHOIS HostServ", 0.8), " 401 ")
+
+
+def test_request_cancel_loop_alerts_staff_once():
+    with server() as s:
+        boss = register(s, "boss", "staffer", "password1")
+        a = register(s, "alice", "alice", "password1")
+        boss.drain(0.05)
+        hs(a, "REQUEST one.example.org")
+        assert boss.saw(r"alice requests vhost one", 2)
+        assert has(hs(a, "CANCEL"), "withdrawn")
+        assert has(hs(a, "REQUEST two.example.org"), "requested")
+        assert not boss.saw(r"alice requests", 0.8), "CANCEL + REQUEST can't be looped to flood staff"
+        assert has(hs(boss, "WAITING"), "two.example.org")
+
+
+def test_account_offer_never_gives_out_someone_elses_host():
+    # "a_b" and "a-b" both expand to a-b.users.example.org
+    with server() as s:
+        boss = register(s, "boss", "staffer", "password1")
+        a = register(s, "a_b", "a_b", "password1")
+        b = register(s, "a-b", "a-b", "password1")
+        hs(boss, "OFFER $account.users.example.org")
+        assert has(hs(a, "TAKE 1"), "is now a-b.users.example.org")
+        assert has(hs(b, "TAKE 1"), "belongs to someone else")

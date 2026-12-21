@@ -22,6 +22,7 @@
 #include <time.h>
 
 #define HS_HOST_MAX 63 /* what clients and other services allow (HOSTLEN); also the offer store's key length */
+#define HS_ALERT_EVERY 600 /* seconds between two alerts to staff about one account's requests */
 #define HS_SHOWN 50    /* lines one listing prints */
 
 typedef struct {
@@ -39,11 +40,6 @@ static int g_introduced; /* the bot is on the network this link session */
 
 /* --- config and lifecycle ------------------------------------------------------------------------------------------ */
 
-static void t_str(toml_node_t *t, const char *k, char *out, size_t outsz) {
-    toml_node_t *d = t ? tx_string(t, k) : NULL;
-    if (d) snprintf(out, outsz, "%s", d->u.s);
-}
-
 int hs_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz) {
     memset(&H, 0, sizeof H);
     toml_node_t *t = tx_table(raw, "hostserv"), *d;
@@ -52,21 +48,21 @@ int hs_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz
     snprintf(H.nick, sizeof H.nick, "HostServ");
     snprintf(H.user, sizeof H.user, "HostServ");
     snprintf(H.host, sizeof H.host, "services.sekurircd.local");
-    t_str(tx_table(raw, "chanserv"), "host", H.host, sizeof H.host); /* same services host as ChanServ unless set */
+    svc_toml_str(tx_table(raw, "chanserv"), "host", H.host, sizeof H.host); /* same services host as ChanServ unless set */
     snprintf(H.realname, sizeof H.realname, "Virtual Host Service");
-    t_str(t, "nick", H.nick, sizeof H.nick);
-    t_str(t, "user", H.user, sizeof H.user);
-    t_str(t, "host", H.host, sizeof H.host);
-    t_str(t, "realname", H.realname, sizeof H.realname);
+    svc_toml_str(t, "nick", H.nick, sizeof H.nick);
+    svc_toml_str(t, "user", H.user, sizeof H.user);
+    svc_toml_str(t, "host", H.host, sizeof H.host);
+    svc_toml_str(t, "realname", H.realname, sizeof H.realname);
     H.backup_count = 5;
     if (t && (d = tx_int(t, "backup_count"))) H.backup_count = d->u.int64 < 0 ? 0 : d->u.int64 > 50 ? 50 : (int)d->u.int64;
     char cool[32] = "1d";
-    t_str(t, "cooldown", cool, sizeof cool);
+    svc_toml_str(t, "cooldown", cool, sizeof cool);
     H.cooldown = irc_parse_duration(cool);
     if (H.cooldown < 0) { snprintf(err, errsz, "[hostserv] cooldown must be a time like \"1d\", \"12h\" or \"0\""); return -1; }
     if (!irc_valid_nick(H.nick, 30)) { snprintf(err, errsz, "[hostserv] nick is not a valid nickname"); return -1; }
     char rel[512] = "hostserv.json";
-    t_str(t, "store_file", rel, sizeof rel);
+    svc_toml_str(t, "store_file", rel, sizeof rel);
     const char *slash = strrchr(config_path, '/');
     if (rel[0] == '/' || !slash) snprintf(H.store_file, sizeof H.store_file, "%s", rel);
     else snprintf(H.store_file, sizeof H.store_file, "%.*s/%s", (int)(slash - config_path), config_path, rel);
@@ -362,6 +358,11 @@ static void cmd_take(const char *to, const char *me, const char *what) {
     char host[300];
     ns_vhost_expand(j_str(o, "name"), me, host, sizeof host);
     if (bad_host(host)) { sayf(to, "%s can't be a vhost: %s", host, bad_host(host)); return; }
+    const char *pat = j_str(o, "name");
+    if ((strstr(pat, "$account") || strstr(pat, "{account}")) && !ns_vhost_has(me, host) && holder_of(host, me)) {
+        sayf(to, "%s already belongs to someone else", host); /* a_b and a-b expand to the same host */
+        return;
+    }
     int had = ns_vhost_wear(me, host) != NULL;
     if (!had && (accounts_vhost_add(acc(), me, host) != 0 || !ns_vhost_wear(me, host))) {
         sayf(to, "Your account has the most vhosts it can (%d) -- DROP one first", ACCOUNT_MAX_VHOSTS);
@@ -382,14 +383,15 @@ static void cmd_request(const char *to, const char *me, const char *host) {
     if (holder_of(host, me)) { sayf(to, "%s already belongs to someone else", host); return; }
     long left = wait_left(rec);
     if (left && !ns_is_vhost_staff(me)) { say_wait(to, left); return; }
-    int fresh = !j_str(rec, "vhost_request")[0];
+    /* a changed request is one WAITING entry still, and CANCEL keeps the time: neither can be repeated to flood staff */
+    int alert = !j_str(rec, "vhost_request")[0] && time(NULL) - j_num(rec, "vhost_requested_at") >= HS_ALERT_EVERY;
     clear_request(rec);
     cJSON_AddStringToObject(rec, "vhost_request", host);
     j_set_num(rec, "vhost_requested_at", (long)time(NULL));
     accounts_changed(acc(), rec);
     sayf(to, "%s requested -- you'll hear from staff (CANCEL withdraws it)", host);
     log_info("hostserv", "%s requested %s", me, host);
-    if (fresh) { /* a changed request is one WAITING entry still: no second alert to flood staff with */
+    if (alert) {
         char m[300];
         snprintf(m, sizeof m, "%s requests vhost %s -- /msg %s ACTIVATE %s, or REJECT %s [reason]", me, host, H.nick, me, me);
         ns_each_vhost_staff(tell_one, &(struct tell_ctx){m, 0});
@@ -615,12 +617,6 @@ static const svc_help_t HS_HELP[] = {
 
 /* --- dispatch ------------------------------------------------------------------------------------------------------- */
 
-static const char *skip_words(const char *s, int n) {
-    while (*s == ' ') s++;
-    while (n-- > 0) { while (*s && *s != ' ') s++; while (*s == ' ') s++; }
-    return s;
-}
-
 static int is_one_of(const char *cmd, const char *list) {
     size_t n = strlen(cmd);
     for (const char *p = list; p; p = strchr(p, ' '), p = p ? p + 1 : NULL)
@@ -647,7 +643,7 @@ int hs_privmsg(const char *target, const char *from_nick, const char *text) {
         svc_help(H.nick, "  A vhost is shown instead of your host, on every server. REQUEST your own, or TAKE one from\n"
                          "  OFFERLIST. Needs you logged in to NickServ. Staff are [nickserv] admins and\n"
                          "  [[opers]] with the host privilege.",
-                 HS_HELP, sizeof HS_HELP / sizeof *HS_HELP, cmd ? skip_words(text, 1) : "", staff, say, from_nick);
+                 HS_HELP, sizeof HS_HELP / sizeof *HS_HELP, cmd ? svc_skip_words(text, 1) : "", staff, say, from_nick);
         return 1;
     }
     if (!strcasecmp(cmd, "OFFERLIST")) { cmd_offerlist(from_nick, me); return 1; }
@@ -664,7 +660,7 @@ int hs_privmsg(const char *target, const char *from_nick, const char *text) {
     else if (!strcasecmp(cmd, "CANCEL")) {
         cJSON *rec = accounts_record(acc(), me);
         if (!j_str(rec, "vhost_request")[0]) say(from_nick, "You have no request waiting");
-        else { clear_request(rec); accounts_changed(acc(), rec); say(from_nick, "Request withdrawn"); }
+        else { cJSON_DeleteItemFromObjectCaseSensitive(rec, "vhost_request"); accounts_changed(acc(), rec); say(from_nick, "Request withdrawn"); }
     } else if (!strcasecmp(cmd, "TAKE")) cmd_take(from_nick, me, a);
     else if (!strcasecmp(cmd, "ON")) cmd_on(from_nick, me, a);
     else if (!strcasecmp(cmd, "OFF")) { ns_vhost_wear(me, NULL); say(from_nick, "Vhost off -- ON puts it back"); }
@@ -675,8 +671,8 @@ int hs_privmsg(const char *target, const char *from_nick, const char *text) {
     else if (is_one_of(cmd, "LIST LISTVHOST")) cmd_listvhost(from_nick, a);
     else if (!strcasecmp(cmd, "WAITING")) cmd_waiting(from_nick);
     else if (is_one_of(cmd, "ACTIVATE APPROVE")) cmd_decide(from_nick, me, a, 1, NULL);
-    else if (is_one_of(cmd, "REJECT DENY")) cmd_decide(from_nick, me, a, 0, b ? skip_words(text, 2) : NULL);
-    else if (!strcasecmp(cmd, "OFFER")) cmd_offer(from_nick, me, skip_words(text, 1));
+    else if (is_one_of(cmd, "REJECT DENY")) cmd_decide(from_nick, me, a, 0, b ? svc_skip_words(text, 2) : NULL);
+    else if (!strcasecmp(cmd, "OFFER")) cmd_offer(from_nick, me, svc_skip_words(text, 1));
     else if (!strcasecmp(cmd, "UNOFFER")) cmd_unoffer(from_nick, me, a);
     else if (!strcasecmp(cmd, "SET") || (!strcasecmp(cmd, "VHOST") && b)) cmd_set(from_nick, me, a, b);
     else cmd_del(from_nick, me, a, b); /* DEL, or VHOST <account> alone (Atheme: deletes) */

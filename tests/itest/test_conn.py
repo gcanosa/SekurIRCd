@@ -401,3 +401,25 @@ def test_a_plain_connection_closed_by_the_server_is_told_why():
         c = s.client("pq")
         c.send("QUIT :later")
         assert c.expect(r"^ERROR :Closing Link: 127\.0\.0\.1 \(Quit: later\)")
+
+
+def test_full_server_holds_few_refused_connections():
+    # each refused TLS connection waits up to 10 s for its handshake: without a ceiling a full server could be walked
+    # out of file descriptors past max_connections
+    with _tls_refusal_server({"max_connections": 1, "connect_flood_max": 1000}) as s:
+        a = s.client("a")
+        socks = [socket.create_connection(("127.0.0.1", s.tls_port), timeout=3) for _ in range(90)]
+        time.sleep(1)
+        held = 0
+        for k in socks:
+            k.setblocking(False)
+            try:
+                k.recv(100)
+            except BlockingIOError:
+                held += 1
+            except OSError:
+                pass
+        for k in socks:
+            k.close()
+        assert 0 < held <= 64, held
+        assert a.say("PING keep", 0.3)

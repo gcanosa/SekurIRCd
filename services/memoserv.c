@@ -36,11 +36,6 @@ typedef struct {
 static ms_cfg_t M;
 static int g_introduced; /* MemoServ was introduced this link session (off while NickServ is off) */
 
-static void t_str(toml_node_t *t, const char *k, char *out, size_t outsz) {
-    toml_node_t *d = t ? tx_string(t, k) : NULL;
-    if (d) snprintf(out, outsz, "%s", d->u.s);
-}
-
 int ms_config(toml_node_t *raw, char *err, size_t errsz) {
     memset(&M, 0, sizeof M);
     toml_node_t *t = tx_table(raw, "memoserv"), *d;
@@ -48,12 +43,12 @@ int ms_config(toml_node_t *raw, char *err, size_t errsz) {
     snprintf(M.nick, sizeof M.nick, "MemoServ");
     snprintf(M.user, sizeof M.user, "MemoServ");
     snprintf(M.host, sizeof M.host, "services.sekurircd.local");
-    t_str(tx_table(raw, "chanserv"), "host", M.host, sizeof M.host); /* same services host as ChanServ unless set */
+    svc_toml_str(tx_table(raw, "chanserv"), "host", M.host, sizeof M.host); /* same services host as ChanServ unless set */
     snprintf(M.realname, sizeof M.realname, "Memo Service");
-    t_str(t, "nick", M.nick, sizeof M.nick);
-    t_str(t, "user", M.user, sizeof M.user);
-    t_str(t, "host", M.host, sizeof M.host);
-    t_str(t, "realname", M.realname, sizeof M.realname);
+    svc_toml_str(t, "nick", M.nick, sizeof M.nick);
+    svc_toml_str(t, "user", M.user, sizeof M.user);
+    svc_toml_str(t, "host", M.host, sizeof M.host);
+    svc_toml_str(t, "realname", M.realname, sizeof M.realname);
     M.offline_hint = !(t && (d = tx_bool(t, "offline_hint")) && !d->u.boolean);
     M.max_memos = 30;
     if (t && (d = tx_int(t, "max_memos"))) {
@@ -287,7 +282,7 @@ static void cmd_send(const char *to, const char *me, const char *target, const c
 
 /* "3", "1,4", "2-5", "1,3-4 7": the memos picked, as sel[0..n-1] = 1. -1 + reply on a bad number. */
 static int pick(const char *to, const char *spec, int n, char *sel) {
-    char buf[200];
+    char buf[512]; /* a whole IRC line: a list cut short would end in another memo's number */
     snprintf(buf, sizeof buf, "%s", spec);
     char *save = NULL;
     for (char *tok = strtok_r(buf, ", ", &save); tok; tok = strtok_r(NULL, ", ", &save)) {
@@ -565,12 +560,6 @@ static const svc_help_t MS_HELP[] = {
 
 /* --- dispatch ------------------------------------------------------------------------------------------------------- */
 
-static const char *skip_words(const char *s, int n) {
-    while (*s == ' ') s++;
-    while (n-- > 0) { while (*s && *s != ' ') s++; while (*s == ' ') s++; }
-    return s;
-}
-
 int ms_privmsg(const char *target, const char *from_nick, const char *text) {
     if (!g_introduced || strcasecmp(target, M.nick) != 0) return 0;
     if (text[0] == '\001') {
@@ -586,21 +575,21 @@ int ms_privmsg(const char *target, const char *from_nick, const char *text) {
         svc_help(M.nick, "  Memos are messages that wait for a registered user until they read them -- for when someone\n"
                          "  is offline. Sending and reading need you logged in to NickServ. Short version:\n"
                          "  /msg MemoServ SEND alice <message>, then alice does /msg MemoServ READ NEW.",
-                 MS_HELP, sizeof MS_HELP / sizeof *MS_HELP, cmd ? skip_words(text, 1) : "", 0, say, from_nick);
+                 MS_HELP, sizeof MS_HELP / sizeof *MS_HELP, cmd ? svc_skip_words(text, 1) : "", 0, say, from_nick);
         return 1;
     }
     char me[64] = "";
     const char *acc = ns_account_of(from_nick);
     if (acc) snprintf(me, sizeof me, "%s", acc);
-    if (strcasecmp(cmd, "SEND") == 0) { cmd_send(from_nick, me[0] ? me : NULL, a, a ? skip_words(text, 2) : ""); return 1; }
+    if (strcasecmp(cmd, "SEND") == 0) { cmd_send(from_nick, me[0] ? me : NULL, a, a ? svc_skip_words(text, 2) : ""); return 1; }
     int known = !strcasecmp(cmd, "LIST") || !strcasecmp(cmd, "READ") || !strcasecmp(cmd, "DEL") || !strcasecmp(cmd, "CANCEL") ||
                 !strcasecmp(cmd, "IGNORE") || !strcasecmp(cmd, "SET") || !strcasecmp(cmd, "INFO");
     if (!known) { sayf(from_nick, "Unknown command %s -- /msg %s HELP lists them", cmd, M.nick); return 1; }
     cJSON *rec = me[0] ? accounts_record(st(), me) : NULL;
     if (!rec) { say(from_nick, "You must be logged in to use your memo box -- /msg NickServ IDENTIFY <password>"); return 1; }
     if (!strcasecmp(cmd, "LIST")) cmd_list(from_nick, rec, a && strcasecmp(a, "NEW") == 0);
-    else if (!strcasecmp(cmd, "READ")) cmd_read(from_nick, rec, a ? skip_words(text, 1) : NULL);
-    else if (!strcasecmp(cmd, "DEL")) cmd_del(from_nick, rec, a ? skip_words(text, 1) : NULL);
+    else if (!strcasecmp(cmd, "READ")) cmd_read(from_nick, rec, a ? svc_skip_words(text, 1) : NULL);
+    else if (!strcasecmp(cmd, "DEL")) cmd_del(from_nick, rec, a ? svc_skip_words(text, 1) : NULL);
     else if (!strcasecmp(cmd, "CANCEL")) cmd_cancel(from_nick, me, a);
     else if (!strcasecmp(cmd, "IGNORE")) cmd_ignore(from_nick, rec, a, b);
     else if (!strcasecmp(cmd, "SET")) cmd_set(from_nick, rec, a, b);

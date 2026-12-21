@@ -566,6 +566,17 @@ static void queue_line(const char *line) {
 
 void svc_queue_line(const char *line) { queue_line(line); }
 
+void svc_toml_str(toml_node_t *t, const char *k, char *out, size_t outsz) {
+    toml_node_t *d = t ? tx_string(t, k) : NULL;
+    if (d) snprintf(out, outsz, "%s", d->u.s);
+}
+
+const char *svc_skip_words(const char *s, int n) {
+    while (*s == ' ') s++;
+    while (n-- > 0) { while (*s && *s != ' ') s++; while (*s == ' ') s++; }
+    return s;
+}
+
 static ssize_t link_read(void *buf, size_t len) { return g_ssl ? svc_tls_read(g_ssl, buf, len) : read(g_fd, buf, len); }
 static ssize_t link_write(const void *buf, size_t len) { return g_ssl ? svc_tls_write(g_ssl, buf, len) : write(g_fd, buf, len); }
 static void link_close(void) {

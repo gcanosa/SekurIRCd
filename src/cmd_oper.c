@@ -678,7 +678,8 @@ void chghost_fallback(server_t *srv, client_t *cl, const char *old_prefix) {
         if (np > 2) irc_build(mode, sizeof mode, NULL, 0, srv->cfg.server.name, "MODE", mp, np, NULL);
         HASH_ITER(hh, chan->members, m, tmp) {
             client_t *c = m->client;
-            if (c == cl || c->remote || (c->caps & CAP_CHGHOST) || !channel_member_visible(chan, subject, m)) continue;
+            /* fd < 0: a service bot, for which that QUIT means the user left (ChanServ would forget its IDENTIFY) */
+            if (c == cl || c->remote || c->fd < 0 || (c->caps & CAP_CHGHOST) || !channel_member_visible(chan, subject, m)) continue;
             int first = c->fanout_mark != gen;
             if (first) c->fanout_mark = gen, client_send(c, quit);
             client_send(c, (c->caps & CAP_EXTENDED_JOIN) ? ext : plain);
@@ -939,18 +940,17 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
     long expires = duration > 0 ? (long)time(NULL) + duration : 0;
     if (line_type[0] == 'G') netsync_gline(srv, maskbuf, cl->nick, expires, reason); /* G and SHUN are network-wide */
     if (line_type[0] == 'S') netsync_shun(srv, maskbuf, cl->nick, expires, reason);
+    kline_entry_t *k = server_kline_find(srv, maskbuf, line_type[0]);
     if (global) {
-        kline_entry_t *k = server_kline_find(srv, maskbuf, line_type[0]);
         if (k) { k->global = 1; srv->klines_dirty = 1; }
         netsync_global_line(srv, line_type[0], 0, maskbuf, cl->nick, expires, reason);
     }
 
-    char m[400];
-    if (duration) {
-        char exp[32];
-        format_expiry(time(NULL) + duration, exp, sizeof exp);
-        snprintf(m, sizeof m, "%s-line added%s: %s (%s) [expires %s]", line_type, global ? " on every server" : "", maskbuf, reason, exp);
-    } else snprintf(m, sizeof m, "%s-line added%s: %s (%s) [permanent]", line_type, global ? " on every server" : "", maskbuf, reason);
+    /* What the line now says: a mask that already had one keeps its reason and the later expiry (server_kline_add) */
+    char m[400], exp[32] = "permanent";
+    time_t until = k ? k->expires_at : (time_t)expires;
+    if (until) { size_t l = (size_t)snprintf(exp, sizeof exp, "expires "); format_expiry(until, exp + l, sizeof exp - l); }
+    snprintf(m, sizeof m, "%s-line added%s: %s (%s) [%s]", line_type, global ? " on every server" : "", maskbuf, k ? k->reason : reason, exp);
     notice_self(srv, cl, m);
     int is_ban = line_type[0] != 'S' && line_type[0] != 'E'; /* SHUN/ELINE disconnect nobody */
     if (is_ban && server_client_line_hits(maskbuf, line_type, cl))

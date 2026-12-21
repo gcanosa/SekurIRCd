@@ -198,3 +198,22 @@ def test_help_per_command():
         r = ns(c, "HELP set ajoin")
         assert any("Syntax: SET AJOIN" in l for l in r) and any("Example" in l for l in r), r
         assert any("Syntax: IDENTIFY" in l for l in ns(c, "HELP ID"))
+
+
+def test_host_change_keeps_channel_identify():
+    # the QUIT + JOIN that shows a host change to clients without chghost also went to ChanServ's bot (GUARD), which took
+    # it for the user leaving: a /msg ChanServ IDENTIFY was forgotten at every vhost, SETHOST or CHGIDENT
+    s = net()
+    s.cfg["operators"] = [{"name": "god", "password": "secretop", "hosts": ["*@*"]}]
+    with s, ChanServ(s, s.link_port, password=PW):
+        setup(s, None)
+        g = s.client("gst")
+        g.say("JOIN #cs", 0.6)
+        r = cs(g, "IDENTIFY #cs chanpass1", 1.4)
+        assert any("Password correct" in l for l in r), r
+        assert not any("assword" in l for l in cs(g, "SET #cs DESC before", 1.0)), "founder-equivalent without the password"
+        boss = s.client("boss")
+        assert any(" 381 " in l for l in boss.say("OPER god secretop", 1.5))
+        assert any("ident is now" in l for l in boss.say("CHGIDENT gst fresh", 0.6))
+        r = cs(g, "SET #cs DESC after", 1.0)
+        assert not any("assword" in l for l in r), r

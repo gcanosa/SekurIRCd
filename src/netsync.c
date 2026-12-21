@@ -200,12 +200,12 @@ static int server_hop_cmp(const void *a, const void *b) {
     return (*(netserver_t *const *)a)->hop - (*(netserver_t *const *)b)->hop;
 }
 
-/* Everything we know that isn't already on `lc`'s side of the network. */
 /* The link verb of a network-wide line type: G-lines and SHUNs always, Z-lines and ELINEs when set with GLOBAL. NULL for K. */
 static const char *line_verb(char type) {
     return type == 'G' ? "GLINE" : type == 'S' ? "SHUN" : type == 'Z' ? "GZLINE" : type == 'E' ? "GELINE" : NULL;
 }
 
+/* Everything we know that isn't already on `lc`'s side of the network. */
 static void send_burst(server_t *srv, link_conn_t *lc) {
     char line[1200];
     /* 1. servers, parents before children */

@@ -84,11 +84,6 @@ static void vhost_admin(const char *to, const char *sub, const char *name, const
 
 /* --- config ---------------------------------------------------------------------------------------------------- */
 
-static void t_str(toml_node_t *t, const char *k, char *out, size_t outsz) {
-    if (!t) return;
-    toml_node_t *d = tx_string(t, k);
-    if (d) snprintf(out, outsz, "%s", d->u.s);
-}
 static int t_int(toml_node_t *t, const char *k, int def) {
     if (!t) return def;
     toml_node_t *d = tx_int(t, k);
@@ -144,18 +139,18 @@ int ns_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz
     snprintf(C.user, sizeof C.user, "NickServ");
     snprintf(C.host, sizeof C.host, "services.sekurircd.local");
     toml_node_t *cs = tx_table(raw, "chanserv"); /* same services host as ChanServ unless set */
-    t_str(cs, "host", C.host, sizeof C.host);
+    svc_toml_str(cs, "host", C.host, sizeof C.host);
     snprintf(C.realname, sizeof C.realname, "Nickname and Account Service");
-    t_str(t, "nick", C.nick, sizeof C.nick);
-    t_str(t, "user", C.user, sizeof C.user);
-    t_str(t, "host", C.host, sizeof C.host);
-    t_str(t, "realname", C.realname, sizeof C.realname);
+    svc_toml_str(t, "nick", C.nick, sizeof C.nick);
+    svc_toml_str(t, "user", C.user, sizeof C.user);
+    svc_toml_str(t, "host", C.host, sizeof C.host);
+    svc_toml_str(t, "realname", C.realname, sizeof C.realname);
     C.backup_count = t_int(t, "backup_count", 5);
     if (C.backup_count < 0) C.backup_count = 0;
     if (C.backup_count > 50) C.backup_count = 50;
     C.max_accounts = t_int(t, "max_accounts", 0);
-    t_str(t, "email_command", C.email_command, sizeof C.email_command);
-    t_str(t, "network", C.network, sizeof C.network);
+    svc_toml_str(t, "email_command", C.email_command, sizeof C.email_command);
+    svc_toml_str(t, "network", C.network, sizeof C.network);
     C.network_set = C.network[0] != '\0';
     C.enforce_nicks = t_bool(t, "enforce_nicks", 0);
     C.enforce_grace = t_int(t, "enforce_grace", 60);
@@ -173,7 +168,7 @@ int ns_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz
     C.expire_warn_days = t_int(t, "expire_warn_days", 0);
     C.account_cloak = t_bool(t, "account_cloak", 1);
     snprintf(C.account_cloak_format, sizeof C.account_cloak_format, "users/{account}");
-    t_str(t, "account_cloak_format", C.account_cloak_format, sizeof C.account_cloak_format);
+    svc_toml_str(t, "account_cloak_format", C.account_cloak_format, sizeof C.account_cloak_format);
     if (C.account_cloak && !strstr(C.account_cloak_format, "{account}")) {
         snprintf(err, errsz, "[nickserv] account_cloak_format must contain {account} (e.g. \"users/{account}\")");
         return -1;
@@ -192,7 +187,7 @@ int ns_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz
         if (!o) continue;
         if (C.n_opers >= NS_MAX_OPERS) { snprintf(err, errsz, "too many [[opers]] entries (max %d)", NS_MAX_OPERS); return -1; }
         ns_oper_t *e = &C.opers[C.n_opers];
-        t_str(o, "account", e->account, sizeof e->account);
+        svc_toml_str(o, "account", e->account, sizeof e->account);
         if (!e->account[0]) { snprintf(err, errsz, "[[opers]] entry %d needs an account", i + 1); return -1; }
         toml_node_t *pr = tx_array(o, "privileges");
         if (!pr) snprintf(e->privs, sizeof e->privs, "all");
@@ -207,7 +202,7 @@ int ns_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz
         if (!e->privs[0]) { snprintf(err, errsz, "[[opers]] %s: privileges is empty", e->account); return -1; }
         e->password_only = t_bool(o, "password_only", 0);
         char fp[160] = "";
-        t_str(o, "certfp", fp, sizeof fp);
+        svc_toml_str(o, "certfp", fp, sizeof fp);
         size_t n = 0;
         for (const char *c = fp; *c; c++) if (*c != ':' && *c != ' ' && n + 1 < sizeof e->certfp) e->certfp[n++] = (char)tolower((unsigned char)*c);
         e->certfp[n] = '\0';
@@ -231,7 +226,7 @@ int ns_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz
     /* Where the accounts live. Unset = find the database the ircd's built-in NickServ kept (an upgrade then uses it in
      * place, nothing copied or converted): the git-clone layout first, then a make-install one, else a new file. */
     char set[512] = "";
-    t_str(t, "store_file", set, sizeof set);
+    svc_toml_str(t, "store_file", set, sizeof set);
     if (set[0]) beside(config_path, set, C.store_file, sizeof C.store_file);
     else {
         static const char *cands[] = {"../config/accounts.json", "accounts.json"};
@@ -390,9 +385,6 @@ static void oper_sync(nsuser_t *u) {
     else log_info("nickserv", "%s is no longer a network oper", u->nick);
 }
 
-/* The vhost the user's account chose, as SVSHOST (the user's server shows it network-wide like a CHGHOST), when it differs from
- * what we last said; "-" puts the real/cloaked host back (logged out, or the choice is gone). `force` says it again anyway: the
- * user asked just now, and may have changed their host on the server since (/VHOST off, /SETHOST). */
 /* `fmt` for `account` (account_cloak_format, a HostServ offer): {account} and {network}, every character a host can't hold made '-'. */
 void ns_vhost_expand(const char *fmt, const char *account, char *out, size_t outsz) {
     size_t n = 0;
@@ -411,6 +403,9 @@ void ns_vhost_expand(const char *fmt, const char *account, char *out, size_t out
     out[n] = '\0';
 }
 
+/* The vhost the user's account chose, as SVSHOST (the user's server shows it network-wide like a CHGHOST), when it differs from
+ * what we last said; "-" puts the real/cloaked host back (logged out, or the choice is gone). `force` says it again anyway: the
+ * user asked just now, and may have changed their host on the server since (/VHOST off, /SETHOST). */
 static void vhost_sync(nsuser_t *u, int force) {
     const char *want = u->account[0] ? accounts_vhost(&g_acc, u->account) : NULL;
     char cloak[256];
@@ -1084,12 +1079,6 @@ void ns_tick(void) {
 
 /* --- commands ------------------------------------------------------------------------------------------------------ */
 
-static const char *skip_words(const char *s, int n) {
-    while (n-- > 0) { while (*s == ' ') s++; while (*s && *s != ' ') s++; }
-    while (*s == ' ') s++;
-    return s;
-}
-
 static int owns_nick(const nsuser_t *u, const char *nick) {
     const char *owner = accounts_owner_of_nick(&g_acc, nick);
     return u->account[0] && owner && strcasecmp(u->account, owner) == 0;
@@ -1257,7 +1246,7 @@ static void cmd_admin(nsuser_t *u, const char *cmd, const char *a, const char *b
     char account[64], m[400];
     snprintf(account, sizeof account, "%s", owner);
     if (strcasecmp(cmd, "SUSPEND") == 0) {
-        const char *reason = skip_words(text, 2);
+        const char *reason = svc_skip_words(text, 2);
         accounts_set_suspended(&g_acc, account, u->nick, reason);
         logout_all(account);
         snprintf(m, sizeof m, "%s suspended account %s%s%s", u->nick, account, reason[0] ? ": " : "", reason);

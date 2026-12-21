@@ -781,6 +781,8 @@ int net_recheck_address(server_t *srv, client_t *cl) {
     return 0;
 }
 
+#define REFUSE_HOLD_MAX 64 /* refused connections past max_connections that may wait for their handshake */
+
 /* mode: as accept_clients. Refusals a real user meets (server or class full, too many from the host, a K-line,
  * DEFCON 1) are told after the TLS handshake / WebSocket upgrade (cl->refuse); a connect flood is shut at once,
  * a handshake per attempt being the cost the throttle saves. */
@@ -840,8 +842,11 @@ static client_t *accept_common(server_t *srv, int listen_fd, int mode) {
         return NULL;
     }
     /* Full, K-lined or DEFCON 1 (the check above skipped them): the same rate, so an address that keeps coming back
-     * gets no socket held open for its handshake -- just the cheap close it always had. */
-    if (refuse[0] && !scan_related && !elined && connect_flooding(srv, limit_key)) {
+     * gets no socket held open for its handshake -- just the cheap close it always had. Nor does anyone once a full
+     * server holds REFUSE_HOLD_MAX of them, or many addresses together could use up its file descriptors. */
+    int max = srv->cfg.security.max_connections;
+    if (refuse[0] && ((max > 0 && srv->n_clients >= max + REFUSE_HOLD_MAX) ||
+                      (!scan_related && !elined && connect_flooding(srv, limit_key)))) {
         refuse_raw(fd, mode, refuse);
         close(fd);
         return NULL; /* counted in refused_connections when refuse was set */

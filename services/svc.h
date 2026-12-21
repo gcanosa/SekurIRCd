@@ -13,6 +13,9 @@
 
 /* chanserv.c: queue one line for the hub. */
 void svc_queue_line(const char *line);
+/* chanserv.c, for every service: `out` = the string at t.k (left alone when `t` or the key is missing), and `s` past its first n words. */
+void svc_toml_str(toml_node_t *t, const char *k, char *out, size_t outsz);
+const char *svc_skip_words(const char *s, int n);
 /* chanserv.c: a user left the network / changed nick (from the user feed, which sees every user, not only the ones in
  * channels ChanServ sits in) -- IDENTIFY / auto-mode state is per nick and must not pass to whoever takes it next. */
 void cs_user_quit(const char *nick);

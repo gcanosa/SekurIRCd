@@ -190,3 +190,11 @@ def test_messages_say_which_privilege_is_missing_and_how_to_oper_again():
         assert any("already an IRC operator (junior)" in l and "/MODE jr -o" in l for l in u.say("OPER junior juniorpw", 0.4))
         u.say("MODE jr -o", 0.4)
         assert any(" 381 " in l for l in u.say("OPER junior juniorpw", 1.0))
+
+
+def test_repeated_line_reports_the_expiry_it_really_has():
+    with Server(cfg=CFG) as s:
+        boss = oper(s, "boss")
+        assert any("permanent" in l for l in boss.say("KLINE *@203.0.113.9 :first", 0.4))
+        r = boss.say("KLINE *@203.0.113.9 10m :second", 0.4)
+        assert any("permanent" in l and "first" in l for l in r) and not any("expires" in l for l in r), r
