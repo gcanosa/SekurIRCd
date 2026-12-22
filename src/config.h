@@ -126,7 +126,7 @@ typedef struct {
     int n_extra_ports;
     char cert_file[CFG_PATH];
     char key_file[CFG_PATH];
-    int request_client_cert; /* ask (never require) a TLS client cert -- see SASL EXTERNAL */
+    int request_client_cert; /* ask (never require) a TLS client cert, on by default -- see SASL EXTERNAL */
     int sts_duration; /* seconds; 0 = don't advertise IRCv3 "sts" (STS policy expiry) */
 } cfg_tls_t;
 

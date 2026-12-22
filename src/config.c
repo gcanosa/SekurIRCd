@@ -1255,7 +1255,7 @@ static int build_config(toml_node_t *raw, const char *path, config_t *out,
         if (cfg_get_int(t, "port", 6697, &out->tls.port, errbuf, errbufsz, "tls.port")) return -1;
         if (cfg_get_str(t, "cert_file", "", out->tls.cert_file, CFG_PATH, errbuf, errbufsz, "tls.cert_file")) return -1;
         if (cfg_get_str(t, "key_file", "", out->tls.key_file, CFG_PATH, errbuf, errbufsz, "tls.key_file")) return -1;
-        if (cfg_get_bool(t, "request_client_cert", 0, &out->tls.request_client_cert, errbuf, errbufsz, "tls.request_client_cert")) return -1;
+        if (cfg_get_bool(t, "request_client_cert", 1, &out->tls.request_client_cert, errbuf, errbufsz, "tls.request_client_cert")) return -1;
         /* IRCv3 STS (Strict Transport Security): tells a plaintext client to
          * switch to the TLS port and remember to for this many seconds. 0 (the
          * default) means don't advertise it -- most deployments either only

@@ -91,8 +91,9 @@ port = 6697
 cert_file = ""
 key_file = ""
 # [optional] Ask (never require) clients for a certificate: needed for SASL
-# EXTERNAL (NickServ CERT ADD), WHOIS certfp and [[operators]] certfp.
-request_client_cert = false
+# EXTERNAL (NickServ CERT ADD), WHOIS certfp and [[operators]] certfp. Keep it
+# the same on every server of a network, or a certificate works on some only.
+request_client_cert = true
 # [optional] IRCv3 STS: tell clients to always use TLS here for this many
 # seconds, e.g. 31536000 (a year). 0 = don't advertise.
 sts_duration = 0

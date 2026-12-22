@@ -222,8 +222,8 @@ def test_wss_asks_for_client_cert_only_when_told():
         ctx.load_cert_chain(ccrt, ckey)
         return ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=3), server_hostname="localhost")
 
-    def sent_cert(ws_ask):
-        s = Server(cfg={"tls": {"enabled": True, "port": 0, "cert_file": crt, "key_file": key, "request_client_cert": True},
+    def sent_cert(ws_ask, **tls_cfg):
+        s = Server(cfg={"tls": {"enabled": True, "port": 0, "cert_file": crt, "key_file": key, **tls_cfg},
                         "websocket": {"enabled": True, "port": 0, "tls": True, "request_client_cert": ws_ask}})
         s.cfg["tls"]["port"] = s.tls_port
         s.cfg["websocket"]["port"] = s.ws_port
@@ -237,7 +237,8 @@ def test_wss_asks_for_client_cert_only_when_told():
             irc_out = irc.say("WHOIS ircc", 0.8)
         return any(" 276 " in t for o, t in ws_out), any(" 276 " in l for l in irc_out)
 
-    assert sent_cert(False) == (False, True), "wss not asked, the TLS port still asked"
+    assert sent_cert(False) == (False, True), "wss not asked, the TLS port asked by default"
+    assert sent_cert(False, request_client_cert=False) == (False, False), "off: neither asked"
     assert sent_cert(True) == (True, True), "both asked"
 
 

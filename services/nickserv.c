@@ -1221,7 +1221,11 @@ static void cmd_info(nsuser_t *u, const char *a) {
 static void cmd_cert(nsuser_t *u, const char *sub) {
     if (!u->account[0]) { say(u->nick, "You must IDENTIFY first"); return; }
     if (sub && strcasecmp(sub, "ADD") == 0) {
-        if (!u->certfp[0]) { say(u->nick, "Your connection isn't presenting a TLS client certificate"); return; }
+        if (!u->certfp[0]) {
+            say(u->nick, "Your connection isn't presenting a TLS client certificate. Connect over TLS with one set in your client or bouncer");
+            say(u->nick, "If it is set already, the server you are on may not ask for it: tell its operators ([tls] request_client_cert), then reconnect");
+            return;
+        }
         accounts_set_fingerprint(&g_acc, u->account, u->certfp);
         sayf(u->nick, "Certificate fingerprint %s bound to %s -- SASL EXTERNAL will now log this certificate in", u->certfp, u->account);
     } else if (sub && strcasecmp(sub, "DEL") == 0) {

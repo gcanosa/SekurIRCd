@@ -232,7 +232,7 @@ realname = "Channel Registration Service"
 #   account        [required] the NickServ account
 #   certfp         [required unless password_only] SHA-256 of their TLS client
 #                  certificate (colons fine; `NickServ CERT INFO` shows it).
-#                  Their server needs [tls] request_client_cert = true.
+#                  Their server needs [tls] request_client_cert (on by default).
 #   password_only  [optional] true = the account login alone is enough
 #   privileges     [optional] the [[operators]] names (kill, kline, sa, host,
 #                  wallops, rehash, die, link, override, auspex, immune,

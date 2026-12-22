@@ -27,7 +27,7 @@
 <p>Negotiated with <code>CAP LS</code> / <code>CAP REQ</code>. Your client normally does this for you.</p>
 <div class="tablewrap"><table>
 <tr><th>Capability</th><th>Effect</th></tr>
-<tr><td><code>sasl</code></td><td>Login during connection. Advertised as <code>sasl=PLAIN,SCRAM-SHA-256</code>, or <code>sasl=PLAIN,SCRAM-SHA-256,EXTERNAL</code> when <code>request_client_cert</code> is on.</td></tr>
+<tr><td><code>sasl</code></td><td>Login during connection. Advertised as <code>sasl=PLAIN,SCRAM-SHA-256</code>, or <code>sasl=PLAIN,SCRAM-SHA-256,EXTERNAL</code> when <code>request_client_cert</code> is on (the default).</td></tr>
 <tr><td><code>draft/account-registration</code></td><td>Create an account from your client. Advertised as <code>draft/account-registration=custom-account-name</code>. See <a href="#accounts">accounts</a>.</td></tr>
 <tr><td><code>account-notify</code> <code>account-tag</code></td><td>Account login/logout notices and the sender's account on messages.</td></tr>
 <tr><td><code>away-notify</code></td><td>Live <code>AWAY</code> updates for channel-mates.</td></tr>
@@ -124,7 +124,8 @@ history_size = 50                # messages kept per conversation; 0 turns histo
 <h3>1. ask for client certificates</h3>
 <pre>[tls]
 enabled = true
-request_client_cert = true   # only requests a cert; clients without one still connect</pre>
+request_client_cert = true   # the default; only requests a cert, clients without one still connect</pre>
+<p>Every server of the network needs it: one with <code>false</code> never sees the certificate your client has.</p>
 <h3>2. make a certificate</h3>
 <pre>openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
   -keyout client-key.pem -out client-cert.pem -subj "/CN=myaccount"</pre>

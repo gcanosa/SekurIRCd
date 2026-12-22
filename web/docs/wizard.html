@@ -58,7 +58,7 @@
       <label>Certificate file<input name="cert" value="tls/cert.pem"></label>
       <label>Key file<input name="key" value="tls/key.pem"></label>
     </div>
-    <label class="chk"><input type="checkbox" name="ccert"> Ask clients for a certificate (SASL EXTERNAL / CertFP)</label>
+    <label class="chk"><input type="checkbox" name="ccert" checked> Ask clients for a certificate (SASL EXTERNAL / CertFP)</label>
   </div>
 </fieldset>
 
@@ -360,7 +360,7 @@
     L.push("", "[tls]", "enabled = " + tf(c("tls")));
     if (c("tls")) {
       L.push("port = " + +v("tls_port"), "cert_file = " + q(v("cert")), "key_file = " + q(v("key")));
-      if (c("ccert")) L.push("request_client_cert = true");
+      L.push("request_client_cert = " + tf(c("ccert")));
       if (+v("sts")) L.push("sts_duration = " + +v("sts"));
     }
 

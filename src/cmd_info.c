@@ -272,7 +272,7 @@ static const help_entry_t HELP_TABLE[] = {
     {"CERT", {"CERT ADD|DEL|INFO",
               "Shorthand for /msg NickServ CERT: bind (ADD), clear (DEL), or show (INFO) the TLS client certificate fingerprint "
               "SASL EXTERNAL logs your account in with. Requires being logged in and connected with a "
-              "certificate ([tls] request_client_cert must be enabled server-side)."}},
+              "certificate (the server must ask for one: [tls] request_client_cert, on by default)."}},
     {"CAP", {"CAP LS|REQ|END|LIST", "IRCv3 capability negotiation -- normally handled by your client, not typed by hand."}},
     {"PING", {"PING <token>", "Request a PONG from the server."}},
     {"QUIT", {"QUIT [:reason]", "Disconnect from the server."}},
