@@ -23,12 +23,13 @@
  *               [@tags] :<uid> PRIVMSG|NOTICE|TAGMSG <target> [:text]     (target: uid, #chan, or @#chan etc.)
  *               :<uid> MLINE <target> <msgid> <c|-> :text  one line of a multiline batch, ahead of its flattened PRIVMSG/NOTICE
  *               :<uid> INVITE <uid> <#chan>      :<uid> AWAY [:msg]           :<uid> SETNAME :<realname>
+ *               :<uid> METADATA avatar :<url>    (IRCv3 metadata; no url = removed; in the burst too, after UID)
  *               :<sid> CHGHOST <uid> <user> <host>   :<sid> ACCOUNT <uid> <account|*>
  *               :<uid> KILL <uid> :<reason>      :<sid> SQUIT <sid> :<reason>
  *               :<sid> PUSH <uid> :<raw line>    (deliver a reply/notice to a user on the receiving server)
  *               :<uid> WALLOPS|GLOBOPS :<text>   :<uid> RENAME <#old> <#new> :<reason>
  *               :<sid> GLINE ... / UNGLINE <mask>
- *               :<operuid> ENCAP <uid> SAJOIN|SAPART|SANICK|CHGHOST|CHGIDENT <args...>   (routed to the user's server)
+ *               :<operuid> ENCAP <uid> SAJOIN|SAPART|SANICK|CHGHOST|CHGIDENT|CHGNAME|METADATA <args...>   (routed to the user's server)
  *               :<uid> CERTFP <sha256-hex>    (TLS client certificate, after UID; services use it)
  *               :<sid> SVCRELAY <uid|sid.connid> :<line>   (account-services traffic, routed: see cmd_reg.c / link.h)
  *               :<uid> RQUERY <sid> WHOIS|VERSION|TIME|ADMIN|MOTD|INFO [args]   (run by that server, replies PUSHed back)
@@ -118,6 +119,7 @@ void netsync_user_modes(struct server *srv, struct client *cl);                 
 void netsync_user_away(struct server *srv, struct client *cl);
 void netsync_user_chghost(struct server *srv, struct client *cl);                /* user/host changed */
 void netsync_user_setname(struct server *srv, struct client *cl);
+void netsync_user_avatar(struct server *srv, struct client *cl, struct link_conn *except);
 void netsync_user_account(struct server *srv, struct client *cl);                /* login/logout */
 void netsync_chan_join(struct server *srv, struct channel *chan, struct client *cl, int created);
 void netsync_chan_part(struct server *srv, struct channel *chan, struct client *cl, const char *reason);

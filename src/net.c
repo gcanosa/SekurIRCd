@@ -7,6 +7,7 @@
  * Python daemon's single asyncio event loop: only one thread ever touches
  * srv->users/srv->channels/srv->links.
  */
+#include "metadata.h"
 #include "net.h"
 #include "xline.h"
 #include "classes.h"
@@ -1242,6 +1243,7 @@ int net_takeover(server_t *srv, client_t *cl) {
     /* per-nick preferences move; per-connection ones (MONITOR, caps) are cl's own */
     cl->silence = g->silence; cl->n_silence = g->n_silence; g->silence = NULL; g->n_silence = 0;
     cl->accept = g->accept; cl->n_accept = g->n_accept; g->accept = NULL; g->n_accept = 0;
+    cl->avatar = g->avatar; cl->avatar_at = g->avatar_at; g->avatar = NULL;
     cl->channels = g->channels;
     g->channels = NULL;
     int nchan = 0;
@@ -1333,6 +1335,7 @@ static void alwayson_save(server_t *srv, int force) {
         str_item(o, "realhost", u->realhost); str_item(o, "ip", u->ip); str_item(o, "realname", u->realname);
         str_item(o, "account", u->account); str_item(o, "acct_created_for", u->acct_created_for);
         if (u->is_away && !u->auto_away) str_item(o, "away", u->away);
+        if (u->avatar) str_item(o, "avatar", u->avatar);
         cJSON_AddNumberToObject(o, "acct_created", (double)u->acct_created);
         cJSON_AddNumberToObject(o, "nick_ts", (double)u->nick_ts);
         cJSON_AddNumberToObject(o, "umodes", (double)(u->umodes & ~(UMODE_O | UMODE_OPERONLY)));
@@ -1472,6 +1475,8 @@ static void alwayson_restore(server_t *srv) {
         cl->always_on = always_on;
         cl->detached_at = detached_at;
         cl->got_nick = cl->got_user = cl->registered = 1;
+        const char *avatar = get_str(o, "avatar");
+        if (srv->cfg.metadata.enabled && metadata_avatar_ok(avatar)) cl->avatar = strdup(avatar);
         const char *away = get_str(o, "away");
         cl->is_away = 1;
         cl->auto_away = !away[0];

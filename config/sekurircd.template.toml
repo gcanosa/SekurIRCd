@@ -27,8 +27,8 @@
 #
 #  Contents:
 #    include  [server]  [tls]  [websocket]  [security]  [messages]  [channels]
-#    [limits]  [privacy]  [[operators]]  [admin]  [debug_channel]  [[classes]]
-#    [[webirc]]  [[vhosts]]  [logging]  [links]  [[links.peers]]
+#    [limits]  [privacy]  [metadata]  [[operators]]  [admin]  [debug_channel]
+#    [[classes]]  [[webirc]]  [[vhosts]]  [logging]  [links]  [[links.peers]]
 # =============================================================================
 
 # --- include: split the configuration over several files ---
@@ -296,6 +296,18 @@ registration_timeout = 60
 #hide_part_quit_reasons = false
 # [optional] NAMES of a channel you are not in lists nobody.
 #names_members_only = false
+
+# =============================================================================
+#  [metadata] -- user avatars (IRCv3 draft/metadata-2; off by default)
+# =============================================================================
+# Users may set the https:// address of a picture; the clients that support it
+# (the web chat, Halloy, IRCCloud ...) show it next to the nick. The server only
+# passes the address on. Clients fetch the picture from the site its owner
+# chose, which then sees their IP address: that is why this is off.
+# Opers with the "host" privilege remove one with METADATA <nick> CLEAR.
+#[metadata]
+# [optional] Turn avatars on.
+#enabled = false
 
 # =============================================================================
 #  [[operators]] -- /OPER logins on THIS server (one block per login)

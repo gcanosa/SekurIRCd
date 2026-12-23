@@ -1,3 +1,4 @@
+#include "metadata.h"
 #include "server.h"
 #include "cmd.h"
 #include "crypto.h"
@@ -225,7 +226,7 @@ static void note_changed_sections(server_t *srv, const config_t *a, const config
     cfg_links_t la = a->links, lb = b->links;
     la.peers = lb.peers = NULL;
     DIFF("links", memcmp(&la, &lb, sizeof la) || (a->links.n_peers && memcmp(a->links.peers, b->links.peers, sizeof *a->links.peers * (size_t)a->links.n_peers)));
-    SEC("accounts", accounts); SEC("debug_channel", debug_channel); SEC("protection", protection);
+    SEC("metadata", metadata); SEC("accounts", accounts); SEC("debug_channel", debug_channel); SEC("protection", protection);
 #undef ARR
 #undef SEC
 #undef DIFF
@@ -284,7 +285,7 @@ int server_rehash(server_t *srv, char *errbuf, size_t errbufsz) {
     if (config_protection_path(&tmp, path, sizeof path))
         NOTE("protection: %s%s", path, tmp.protection.loaded ? "" : " (not found, using sekurircd.toml values)");
     note_changed_sections(srv, &srv->cfg, &tmp);
-    int old_history = srv->cfg.messages.history_size > 0;
+    int old_history = srv->cfg.messages.history_size > 0, old_metadata = srv->cfg.metadata.enabled;
     /* The name and SID are this server's identity on the network: peers' [[links.peers]] and every linked server
      * know it by them, and each local user's UID starts with the SID. Changed live they would orphan all of that, so
      * they stay until a restart (the rest of the file still applies). */
@@ -336,7 +337,7 @@ int server_rehash(server_t *srv, char *errbuf, size_t errbufsz) {
     if (n_deopered) NOTE("opers: %d logged out (their [[operators]] block is gone or no longer allows their host)", n_deopered);
     link_tls_cleanup(); /* the next dial reloads this server's certificate (and the new [tls] paths) */
     if (srv->self_srv) snprintf(srv->self_srv->desc, sizeof srv->self_srv->desc, "%s", srv->cfg.server.network); /* LINKS/MAP description follows the network name */
-    cmd_cap_notify_changes(srv, srv->services_online, old_history);
+    cmd_cap_notify_changes(srv, srv->services_online, old_history, old_metadata);
     classes_publish(srv); /* the file's scope = "global" classes may have changed */
     net_apply_listeners(srv);
     server_load_motd(srv);
@@ -1075,6 +1076,7 @@ void server_send_welcome(server_t *srv, client_t *cl) {
 
     server_send_isupport(srv, cl);
     server_send_lusers(srv, cl);
+    if (cl->caps & CAP_METADATA) metadata_send_own(srv, cl); /* before the end of the MOTD, as the spec asks */
     server_send_motd(srv, cl, 1);
 
     char modestr[32];
@@ -1481,7 +1483,8 @@ void server_monitor_extend(server_t *srv, client_t *cl, const char *line, unsign
     for (int i = 0; i < e->n; i++) {
         client_t *w = e->w[i];
         if (w == cl || w->fd < 0 || w->quitting) continue;
-        if (!(w->caps & CAP_EXTENDED_MONITOR) || (cap && !(w->caps & cap))) continue;
+        if (cap != CAP_META_AVATAR && !(w->caps & CAP_EXTENDED_MONITOR)) continue; /* metadata reaches plain MONITOR users too */
+        if (cap && !(w->caps & cap)) continue;
         if (w->fanout_mark == srv->fanout_gen) continue; /* already got it via a shared channel */
         client_send(w, line);
     }
@@ -1499,7 +1502,10 @@ void server_monitor_notify(server_t *srv, client_t *cl, int online) {
     const char *code = online ? N_MONONLINE : N_MONOFFLINE;
     const char *val = online ? prefix : cl->nick;
     for (int i = 0; i < e->n; i++)
-        if (e->w[i] != cl) client_reply(e->w[i], code, NULL, 0, val);
+        if (e->w[i] != cl) {
+            client_reply(e->w[i], code, NULL, 0, val);
+            if (online) metadata_send(e->w[i], cl);
+        }
 }
 
 /* --- WATCH (legacy pre-MONITOR watch-list, numerics 600-607) --------------- */

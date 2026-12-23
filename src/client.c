@@ -83,6 +83,8 @@ void client_free(client_t *cl) {
     free(cl->ws_in);
     free(cl->ws_out);
     free(cl->resume_chans);
+    free(cl->avatar);
+    free(cl->meta_subs);
     free(cl);
 }
 

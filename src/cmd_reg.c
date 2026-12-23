@@ -1,6 +1,7 @@
 /* Registration: NICK, USER, PASS, CAP, PING, PONG, QUIT, plus the relay to account services (AUTHENTICATE, REGISTER,
  * CERT, and the services -> user commands in svc_command). Accounts themselves live in the services daemon. */
 #include "cmd.h"
+#include "metadata.h"
 #include "xline.h"
 #include "crypto.h"
 #include "log.h"
@@ -189,8 +190,8 @@ static void cap_notify_send(server_t *srv, const char *verb, const char *tokens3
     }
 }
 
-/* SASL/REGISTER follow account services being reachable (cmd_services_tick), chathistory follows the config. */
-void cmd_cap_notify_changes(server_t *srv, int old_accounts, int old_history) {
+/* SASL/REGISTER follow account services being reachable (cmd_services_tick), chathistory and metadata follow the config. */
+void cmd_cap_notify_changes(server_t *srv, int old_accounts, int old_history, int old_metadata) {
     int accounts = services_agent(srv) != NULL, history = srv->cfg.messages.history_size > 0;
     if (accounts != old_accounts) {
         if (accounts) {
@@ -204,6 +205,13 @@ void cmd_cap_notify_changes(server_t *srv, int old_accounts, int old_history) {
     if (history != old_history) {
         if (history) cap_notify_send(srv, "NEW", "draft/chathistory", "draft/chathistory", 0);
         else cap_notify_send(srv, "DEL", "draft/chathistory", "draft/chathistory", CAP_CHATHISTORY);
+    }
+    if (srv->cfg.metadata.enabled != old_metadata) {
+        if (!old_metadata) cap_notify_send(srv, "NEW", "draft/metadata-2=" METADATA_CAP_VALUE, "draft/metadata-2", 0);
+        else {
+            cap_notify_send(srv, "DEL", "draft/metadata-2", "draft/metadata-2", CAP_METADATA | CAP_META_AVATAR);
+            metadata_turned_off(srv);
+        }
     }
 }
 
@@ -297,8 +305,16 @@ static const struct { const char *name; unsigned int bit; } CAP_ATTRS[] = {
     {"draft/message-redaction", CAP_MESSAGE_REDACTION},
     {"draft/extended-isupport", CAP_EXTENDED_ISUPPORT},
     {"draft/event-playback", CAP_EVENT_PLAYBACK},
+    {"draft/metadata-2", CAP_METADATA},
 };
 #define N_CAP_ATTRS (int)(sizeof CAP_ATTRS / sizeof CAP_ATTRS[0])
+
+/* Two capabilities follow the config. */
+static int cap_offered(const server_t *srv, unsigned bit) {
+    if (bit == CAP_CHATHISTORY) return srv->cfg.messages.history_size > 0;
+    if (bit == CAP_METADATA) return srv->cfg.metadata.enabled;
+    return 1;
+}
 
 #define MAX_CAP_TOKENS 40
 #define CAP_TOKEN_LEN 128
@@ -310,8 +326,9 @@ static const struct { const char *name; unsigned int bit; } CAP_ATTRS[] = {
 static int supported_cap_tokens(server_t *srv, client_t *cl, char tok[][CAP_TOKEN_LEN]) {
     int n = 0, v302 = cl->cap_version >= 302;
     for (int i = 0; i < N_CAP_ATTRS && n < MAX_CAP_TOKENS; i++) {
-        if (CAP_ATTRS[i].bit == CAP_CHATHISTORY && srv->cfg.messages.history_size <= 0) continue; /* history off */
+        if (!cap_offered(srv, CAP_ATTRS[i].bit)) continue;
         if (CAP_ATTRS[i].bit == CAP_MULTILINE && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "draft/multiline=max-bytes=%d,max-lines=%d", 4096, 24);
+        else if (CAP_ATTRS[i].bit == CAP_METADATA && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "draft/metadata-2=" METADATA_CAP_VALUE);
         else snprintf(tok[n++], CAP_TOKEN_LEN, "%s", CAP_ATTRS[i].name);
     }
     if (services_agent(srv) && n + 2 <= MAX_CAP_TOKENS) { /* accounts live in services: offered while they are reachable */
@@ -403,7 +420,7 @@ void cmd_cap(server_t *srv, client_t *cl, irc_message_t *msg) {
                 int known = ((strcasecmp(name, "sasl") == 0 || strcasecmp(name, "draft/account-registration") == 0) &&
                              services_agent(srv) != NULL);
                 for (int i = 0; !known && i < N_CAP_ATTRS; i++)
-                    if (strcasecmp(name, CAP_ATTRS[i].name) == 0 && !(CAP_ATTRS[i].bit == CAP_CHATHISTORY && srv->cfg.messages.history_size <= 0)) known = 1;
+                    if (strcasecmp(name, CAP_ATTRS[i].name) == 0 && cap_offered(srv, CAP_ATTRS[i].bit)) known = 1;
                 if (!known) { ok = 0; break; }
             }
         }
@@ -417,6 +434,7 @@ void cmd_cap(server_t *srv, client_t *cl, irc_message_t *msg) {
                     if (grant) cl->caps |= CAP_ATTRS[i].bit; else cl->caps &= ~CAP_ATTRS[i].bit;
                 }
             }
+            metadata_sub_refresh(cl);
         }
         char line[700];
         const char *p[] = {target, ok ? "ACK" : "NAK"};
@@ -773,7 +791,7 @@ void cmd_services_tick(server_t *srv, time_t now) {
     int online = services_agent(srv) != NULL;
     if (online != srv->services_online) {
         srv->services_online = online;
-        cmd_cap_notify_changes(srv, !online, srv->cfg.messages.history_size > 0);
+        cmd_cap_notify_changes(srv, !online, srv->cfg.messages.history_size > 0, srv->cfg.metadata.enabled);
         log_info("services", "account services %s", online ? "available" : "unavailable -- SASL/REGISTER off until they return");
     }
 }

@@ -178,6 +178,8 @@ size_t irc_time_tag_insert(const char *line, char *tag, size_t tagsz, size_t *at
 #define CAP_CHATHISTORY       0x8000u
 #define CAP_EXTENDED_ISUPPORT 0x1000000u
 #define CAP_EVENT_PLAYBACK    0x2000000u
+#define CAP_METADATA          0x4000000u
+#define CAP_META_AVATAR       0x8000000u /* not a capability of its own: CAP_METADATA and subscribed to `avatar` (metadata.c), so the cap fan-outs can pick them */
 
 /* --- numeric reply codes (protocol.N) ------------------------------------ */
 #define N_WELCOME          "001"
@@ -296,6 +298,13 @@ size_t irc_time_tag_insert(const char *line, char *tag, size_t tagsz, size_t *at
 #define N_HOSTHIDDEN       "396"
 #define N_CHANOPEN         "713"
 #define N_KNOCKONCHAN      "714"
+
+#define N_KEYVALUE         "761" /* IRCv3 metadata */
+#define N_KEYNOTSET        "766"
+#define N_METADATASUBOK    "770"
+#define N_METADATAUNSUBOK  "771"
+#define N_METADATASUBS     "772"
+#define N_METADATASYNCLATER "774"
 
 #define N_MONONLINE        "730"
 #define N_MONOFFLINE       "731"

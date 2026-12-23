@@ -106,7 +106,7 @@ void cmd_locops(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_testline(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_userip(server_t *srv, client_t *cl, irc_message_t *msg);
 /* After a rehash flipped sasl / chathistory on or off: tell cap-notify clients with CAP NEW / CAP DEL. */
-void cmd_cap_notify_changes(server_t *srv, int old_accounts, int old_history);
+void cmd_cap_notify_changes(server_t *srv, int old_accounts, int old_history, int old_metadata);
 int client_apply_real_address(server_t *srv, client_t *cl, const char *ip, const char *hostname);
 void cmd_webirc(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_cap(server_t *srv, client_t *cl, irc_message_t *msg);
@@ -164,6 +164,9 @@ void cmd_who(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_whowas(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_away(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_setname(server_t *srv, client_t *cl, irc_message_t *msg);
+void cmd_metadata(server_t *srv, client_t *cl, irc_message_t *msg); /* metadata.c */
+const char *batch_open(server_t *srv, client_t *cl, const char *type, const char *arg);
+void batch_close(server_t *srv, client_t *cl, const char *bid);
 void cmd_userhost(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_ison(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_monitor(server_t *srv, client_t *cl, irc_message_t *msg);

@@ -53,7 +53,8 @@
 <tr><td><code>/kick [#chan] nick [reason]</code> <code>/ban [nick|mask]</code> <code>/unban nick|mask</code> <code>/kickban nick [reason]</code></td><td>A nick becomes the mask <code>*!*@host</code>, the same as the nick menu's Ban. <code>/ban</code> alone lists the bans. <code>/kb</code> is short for <code>/kickban</code>.</td></tr>
 <tr><td><code>/ns ...</code> <code>/cs ...</code> <code>/identify [account] password</code></td><td>Talk to NickServ and ChanServ; they answer in the status tab. Passwords are never shown in the log or kept for Up-arrow recall. No account yet: <code>/msg NickServ REGISTER password</code>.</td></tr>
 <tr><td><code>/clear</code> <code>/quit [reason]</code> <code>/stop</code></td><td>Clear the open tab, leave the chat, cancel a paste that is still being sent.</td></tr>
-<tr><td><code>/sound</code> <code>/joins</code> <code>/typing</code> <code>/notify</code> <code>[on|off]</code></td><td>The settings below. With no argument a setting flips.</td></tr>
+<tr><td><code>/sound</code> <code>/joins</code> <code>/typing</code> <code>/notify</code> <code>/avatars</code> <code>[on|off]</code></td><td>The settings below. With no argument a setting flips.</td></tr>
+<tr><td><code>/avatar https://...</code> <code>/avatar off</code></td><td>Sets or removes your picture, on servers that have avatars turned on. Kept in this browser and set again when you connect. Alone, <code>/avatar</code> shows the one you have.</td></tr>
 <tr><td><code>/quote COMMAND ...</code> and anything else</td><td>Sent to the server as typed, for example <code>/motd</code> or <code>/help topic</code>. Replies appear in the tab you typed in.</td></tr>
 </table></div>
 
@@ -63,6 +64,7 @@
 <tr><th>Setting</th><th>Default</th><th>Effect</th></tr>
 <tr><td>Joins, parts, quits, nick and mode changes</td><td>shown</td><td>Off hides those lines, including the ones already on screen. Your own join and kicks stay. A tab no longer turns red for hidden lines. When shown, a run of them folds into one line such as <em>6 users have joined, 2 users have changed nick, and 10 users have left</em>; click it to list each one.</td></tr>
 <tr><td>Typing indicators</td><td>on</td><td>Shows who is typing under the message list, and lets others see when you are. Uses <code>+typing</code> on <code>TAGMSG</code>: sent at most every 3 seconds while you type, paused after 5 seconds, cleared when you send or empty the box. Not sent in the status, NickServ or ChanServ tabs.</td></tr>
+<tr><td>Avatars</td><td>off</td><td>Shows people's pictures in the user list and next to their messages, or a circle with their initial. The pictures load from the sites people chose, and those sites then see your IP address, so nothing is loaded until you turn this on. Only there when the server has avatars turned on.</td></tr>
 <tr><td>Sound</td><td>on</td><td>A soft chime for private messages, notices, mentions and invites.</td></tr>
 <tr><td>Desktop notifications</td><td>off</td><td>A pop-up for the same events, only while the tab is in the background. The browser asks for permission when you turn it on. Phone browsers mostly allow notifications only through a service worker or an installed web app, which this page does not use, so expect none there.</td></tr>
 </table></div>
@@ -88,6 +90,7 @@
 <tr><td><code>batch</code> <code>draft/chathistory</code> <code>draft/read-marker</code></td><td>Recent history, catching up after a reconnect, and the read position.</td></tr>
 <tr><td><code>multi-prefix</code> <code>userhost-in-names</code></td><td>Correct ranks in the user list, and hosts for ban masks.</td></tr>
 <tr><td><code>away-notify</code> <code>account-notify</code> <code>extended-join</code> <code>chghost</code></td><td>The away and logged-in markers, and keeping ban masks right after a host change. When you join, one <code>WHO #channel %tcnfa</code> (WHOX) fills in who is already away or logged in.</td></tr>
+<tr><td><code>draft/metadata-2</code></td><td>Avatars: the <code>avatar</code> key of the people in your channels and private chats.</td></tr>
 <tr><td><code>draft/multiline</code></td><td>A multi-line paste goes out as one message (up to the server's line and byte limits; a bigger one falls back to one line at a time), and one from another client shows as a block.</td></tr>
 <tr><td><code>draft/message-redaction</code></td><td>A deleted message shows as "(message deleted)". Right click (tap on phones) your own nick on one of your lines to delete it.</td></tr>
 <tr><td><code>draft/channel-rename</code> <code>invite-notify</code> <code>standard-replies</code> <code>cap-notify</code></td><td>A renamed channel keeps its tab, invites in a channel are shown, errors arrive as FAIL lines, and history or login turning on or off mid-session is picked up.</td></tr>

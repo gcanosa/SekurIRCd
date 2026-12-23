@@ -1,3 +1,4 @@
+#include "metadata.h"
 #include "netsync.h"
 #include "xline.h"
 #include "classes.h"
@@ -188,6 +189,10 @@ static void send_uid_line(server_t *srv, link_conn_t *to, const client_t *u) {
     }
     if (u->is_away) {
         irc_build(line, sizeof line, NULL, 0, u->uid, "AWAY", NULL, 0, u->away);
+        send_link(to, line);
+    }
+    if (u->avatar) {
+        irc_build(line, sizeof line, NULL, 0, u->uid, "METADATA", (const char *[]){"avatar"}, 1, u->avatar);
         send_link(to, line);
     }
     if (u->detached_at || u->remote_detached) { /* an always-on session with no connection: resumable from anywhere */
@@ -946,6 +951,16 @@ static void handle_setname(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     char fl[500];
     irc_build(fl, sizeof fl, NULL, 0, u->uid, "SETNAME", NULL, 0, u->realname);
     flood(srv, lc, fl);
+}
+
+/* ":uid METADATA avatar :<url>", empty = removed. Kept and passed on even with [metadata] off here (metadata.c). */
+static void handle_metadata(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
+    client_t *u = src_user(srv, lc, msg->prefix);
+    if (!u || msg->nparams < 2 || strcmp(msg->params[0], "avatar") != 0) return;
+    const char *url = msg->params[msg->nparams - 1];
+    if (url[0] && !metadata_avatar_ok(url)) return;
+    metadata_apply(srv, u, url[0] ? url : NULL);
+    netsync_user_avatar(srv, u, lc);
 }
 
 static void handle_account(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
@@ -1796,7 +1811,7 @@ void netsync_rquery(server_t *srv, client_t *cl, const netserver_t *dest, const 
  * dropped (it sees the effect -- the JOIN, NICK, host change -- through normal propagation). */
 static void handle_encap(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     static const struct { const char *name; void (*fn)(server_t *, client_t *, irc_message_t *); } CMDS[] = {
-        {"SAJOIN", cmd_sajoin}, {"SAPART", cmd_sapart}, {"SANICK", cmd_sanick}, {"CHGHOST", cmd_chghost}, {"CHGIDENT", cmd_chgident}, {"CHGNAME", cmd_chgname},
+        {"SAJOIN", cmd_sajoin}, {"SAPART", cmd_sapart}, {"SANICK", cmd_sanick}, {"CHGHOST", cmd_chghost}, {"CHGIDENT", cmd_chgident}, {"CHGNAME", cmd_chgname}, {"METADATA", cmd_metadata},
     };
     client_t *oper = src_user(srv, lc, msg->prefix);
     if (!oper || !(oper->umodes & UMODE_O) || msg->nparams < 3) return;
@@ -1850,6 +1865,7 @@ void netsync_handle(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     else if (!strcmp(c, "DETACH")) handle_detach(srv, lc, msg);
     else if (!strcmp(c, "CHGHOST")) handle_chghost(srv, lc, msg);
     else if (!strcmp(c, "SETNAME")) handle_setname(srv, lc, msg);
+    else if (!strcmp(c, "METADATA")) handle_metadata(srv, lc, msg);
     else if (!strcmp(c, "ACCOUNT")) handle_account(srv, lc, msg);
     else if (!strcmp(c, "KILL")) handle_kill(srv, lc, msg);
     else if (!strcmp(c, "SQUIT")) handle_squit(srv, lc, msg);
@@ -1983,6 +1999,13 @@ void netsync_user_setname(server_t *srv, client_t *cl) {
     char line[500];
     irc_build(line, sizeof line, NULL, 0, cl->uid, "SETNAME", NULL, 0, cl->realname);
     flood(srv, NULL, line);
+}
+
+void netsync_user_avatar(server_t *srv, client_t *cl, link_conn_t *except) {
+    if (!cl->uid[0] || !netsync_has_links(srv)) return;
+    char line[500];
+    irc_build(line, sizeof line, NULL, 0, cl->uid, "METADATA", (const char *[]){"avatar"}, 1, cl->avatar ? cl->avatar : "");
+    flood(srv, except, line);
 }
 
 void netsync_user_account(server_t *srv, client_t *cl) {

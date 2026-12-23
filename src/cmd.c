@@ -117,6 +117,7 @@ static const cmd_entry_t DISPATCH[] = {
     {"WHOWAS", cmd_whowas, 1, 1, 0},
     {"AWAY", cmd_away, 0, 1, 0},
     {"SETNAME", cmd_setname, 1, 1, 0},
+    {"METADATA", cmd_metadata, 2, 1, 0},
     {"USERHOST", cmd_userhost, 1, 1, 0},
     {"ISON", cmd_ison, 1, 1, 0},
     {"MONITOR", cmd_monitor, 1, 1, 0},

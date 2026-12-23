@@ -1,6 +1,7 @@
 /* Messaging and lookups: PRIVMSG, NOTICE, WHOIS, WHO, WHOWAS, AWAY, SETNAME,
  * USERHOST, ISON, MONITOR, SILENCE, GLOB. Ported from commands.py. */
 #include "cmd.h"
+#include "metadata.h"
 #include "net.h"
 #include "history.h"
 
@@ -1274,7 +1275,7 @@ static void monitor_impl(server_t *srv, client_t *cl, irc_message_t *msg) {
                 }
             }
             client_t *u = find_registered(srv, t);
-            if (u) { char pfx[320]; client_prefix(u, pfx, sizeof pfx); mon_append(cl, N_MONONLINE, online, sizeof online, pfx); }
+            if (u) { char pfx[320]; client_prefix(u, pfx, sizeof pfx); mon_append(cl, N_MONONLINE, online, sizeof online, pfx); metadata_send(cl, u); }
             else mon_append(cl, N_MONOFFLINE, offline, sizeof offline, t);
         }
         if (online[0]) client_reply(cl, N_MONONLINE, NULL, 0, online);
@@ -1475,7 +1476,7 @@ static int hist_is_message(const hist_entry_t *e) { return !strcmp(e->verb, "PRI
 #define CHATHISTORY_MAX 100
 
 /* Sends "BATCH +id <type> [arg]" and returns the batch id (static, valid until the next call). */
-static const char *batch_open(server_t *srv, client_t *cl, const char *type, const char *arg) {
+const char *batch_open(server_t *srv, client_t *cl, const char *type, const char *arg) {
     static unsigned long seq = 0;
     static char bid[24];
     char start[40], line[300];
@@ -1487,7 +1488,7 @@ static const char *batch_open(server_t *srv, client_t *cl, const char *type, con
     return bid;
 }
 
-static void batch_close(server_t *srv, client_t *cl, const char *bid) {
+void batch_close(server_t *srv, client_t *cl, const char *bid) {
     char end[40], line[200];
     snprintf(end, sizeof end, "-%s", bid);
     const char *ep[] = {end};

@@ -66,7 +66,7 @@
   // IRCv3 capabilities we use when the server offers them ("sasl" is added only when logging in).
   var WANT_CAPS = ["server-time", "message-tags", "batch", "draft/chathistory", "echo-message", "multi-prefix", "userhost-in-names", "draft/read-marker",
                     "away-notify", "account-notify", "extended-join", "chghost", "standard-replies", "invite-notify",
-                    "draft/multiline", "draft/message-redaction", "draft/channel-rename"];
+                    "draft/multiline", "draft/message-redaction", "draft/channel-rename", "draft/metadata-2"];
   var HISTORY_ON_JOIN = 50; // messages shown when you join; a reconnect fetches everything missed (server max 100)
 
   var $ = function (id) { return document.getElementById(id); };
@@ -131,8 +131,9 @@
   maxBtn.onclick = function () { setMax(!app.classList.contains("max")); };
   sizeBtn.onclick = function () { var stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30; setSize((size + 1) % SIZES.length); if (stick) log.scrollTop = log.scrollHeight; };
   // Settings, kept in this browser only: sound (the chime), joins (join, part, quit, nick and mode lines), typing (show who is typing, and tell others when you are),
-  // notify (desktop notifications while the tab is in the background). The Settings button and /sound /joins /typing /notify flip the same switches.
-  var opts = { sound: true, joins: true, typing: true, notify: false };
+  // notify (desktop notifications while the tab is in the background), avatars (show people's pictures). The Settings button and /sound /joins /typing
+  // /notify /avatars flip the same switches.
+  var opts = { sound: true, joins: true, typing: true, notify: false, avatars: false };
   try { Object.keys(opts).forEach(function (k) { var v = localStorage.getItem("chat-" + k); if (v) opts[k] = v === "on"; }); } catch (e) {}
   if (opts.notify && !(window.Notification && Notification.permission === "granted")) opts.notify = false; // the browser's permission changed since last time
   function applyOpts() { app.classList.toggle("hide-joins", !opts.joins); typingEl.hidden = !opts.typing; }
@@ -216,11 +217,75 @@
     return frag;
   }
 
+  // --- avatars (draft/metadata-2, when the server has it on): an https:// picture each user chose, or a circle with their initial ---
+  // Off until you turn them on: the pictures load from whatever sites people picked, and those sites then see your IP address.
+  var avatars = dict(), avQ = dict(), avT = 0, avAsked = false, avLater = dict(), avBad = dict(); // nick -> URL; avBad: addresses that did not load; avQ: nicks to redraw; avAsked: /avatar is waiting for its answer
+  function hasAv() { return !!caps["draft/metadata-2"]; }
+  function avOn() { return opts.avatars && hasAv(); }
+  function savedAv(v) { // your own, kept in this browser and set again on every connect
+    try { if (v === undefined) return localStorage.getItem("chat-avatar") || ""; if (v) localStorage.setItem("chat-avatar", v); else localStorage.removeItem("chat-avatar"); } catch (e) {}
+    return v || "";
+  }
+  function avStart() {
+    if (!hasAv()) return;
+    send("METADATA * SUB avatar");
+    if (savedAv()) send("METADATA * SET avatar :" + savedAv());
+    Object.keys(bufs).forEach(askAv);
+  }
+  function askAv(n) { if (hasAv() && registered && n !== "*" && !isChan(n) && !SERVICE.test(n)) send("METADATA " + n + " GET avatar"); } // a private chat: maybe no channel in common
+  function avFill(s) {
+    var u = !ignored[s.dataset.n] && avatars[s.dataset.n];
+    s.textContent = "";
+    if (!u || avBad[u]) return;
+    var i = document.createElement("img");
+    i.alt = ""; i.referrerPolicy = "no-referrer"; i.decoding = "async"; i.loading = "lazy";
+    i.onerror = function () { avBad[u] = 1; i.remove(); }; // the initial shows again, and it is not asked for on every redraw
+    i.src = u.replace(/\{size\}/g, "64"); s.appendChild(i);
+  }
+  function avEl(n) {
+    var s = document.createElement("span"); s.className = "av"; s.setAttribute("aria-hidden", "true");
+    s.dataset.n = key(n); s.dataset.i = n[0].toUpperCase(); s.style.setProperty("--h", hue(n)); avFill(s);
+    return s;
+  }
+  function setAv(n, url) {
+    var k = key(n); if (!/^https:\/\//i.test(url)) url = "";
+    if ((avatars[k] || "") === url) return;
+    if (url) avatars[k] = url; else delete avatars[k];
+    if (!avOn()) return;
+    avQ[k] = 1; // a channel's worth arrives at once: one pass over the page per frame
+    if (!avT) avT = requestAnimationFrame(function () {
+      var q = avQ; avT = 0; avQ = dict();
+      [].forEach.call(app.querySelectorAll(".av"), function (s) { if (q[s.dataset.n]) avFill(s); });
+    });
+  }
+  function setAvatar(url) { // yours: "" removes it. Saved in this browser once the server has accepted it.
+    if (!hasAv()) return say(active, "Avatars are turned off on this server.", "err");
+    if (url && !/^https:\/\/[^\/\s][^\s"'<>\\`]*$/i.test(url)) return say(active, "An avatar is the https:// address of a picture, e.g. /avatar https://example.com/me.png", "err");
+    if (!url && !savedAv() && !avatars[key(nick)]) return say(active, "You have no avatar set.", "evt");
+    avAsked = true; send(url ? "METADATA * SET avatar :" + url : "METADATA * CLEAR");
+  }
+  function onAv(n, url, mine) { // mine: the answer to our own SET or CLEAR, not news from the server
+    setAv(n, url);
+    if (key(n) !== key(nick)) {
+      var seen = true; try { seen = localStorage.getItem("chat-avatars") !== null; } catch (e) {}
+      if (url && !seen) { // once: they exist, and why they are not shown
+        setOpt("avatars", false);
+        say(active, "Some people here have an avatar. /avatars on (or Settings) shows them; the pictures load from the sites people chose, and those sites then see your IP address.", "evt");
+      }
+      return;
+    }
+    if (mine && !avAsked) return; // the one set again on connect
+    if (mine || !url) savedAv(url);
+    if (mine) say(active, url ? "Your avatar is " + url : "Your avatar was removed.", "evt");
+    else if (!url) say(active, "An operator removed your avatar.", "err"); // and it is not set again on the next connect
+    avAsked = false;
+  }
+
   function key(n) { return n.toLowerCase(); }
   function isChan(n) { return n[0] === "#" || n[0] === "&"; }
   function buf(name) {
     var k = key(name);
-    if (!bufs[k]) { bufs[k] = { name: name, lines: [], users: dict(), topic: "", unread: false, ids: dict(), last: "" }; draw(); }
+    if (!bufs[k]) { bufs[k] = { name: name, lines: [], users: dict(), topic: "", unread: false, ids: dict(), last: "" }; askAv(name); draw(); }
     return bufs[k];
   }
   // meta (optional): time = the server-time tag, id = msgid (a message already shown is skipped), hist = from CHATHISTORY,
@@ -283,6 +348,7 @@
     var ic = EVT_ICONS.filter(function (i) { return d.classList.contains(i[0]); })[0];
     if (ic) { var g = document.createElement("span"); g.className = "ic"; g.textContent = ic[1] + "\uFE0E"; d.appendChild(g); } // FE0E: text glyph, never an emoji
     if (l.from) { // <nick> text, * nick text, -nick- text
+      if (avOn() && l.from.indexOf(".") < 0) d.appendChild(avEl(l.from));
       var nk = document.createElement("span"); nk.className = "nk"; nk.textContent = l.from; nk.style.setProperty("--h", hue(l.from));
       d.append(l.kind === "act" ? "* " : l.kind === "notice" ? "-" : "<", nk, l.kind === "act" ? " " : l.kind === "notice" ? "- " : "> ");
     }
@@ -340,13 +406,20 @@
     '<label><input type="checkbox" data-opt="typing"> Show who is typing, and let others see when you are</label>' +
     '<label><input type="checkbox" data-opt="sound"> Play a sound for private messages, mentions and invites</label>' +
     '<label><input type="checkbox" data-opt="notify"> Desktop notifications while this tab is in the background</label>' +
-    '<p class="hint">Kept in this browser only. The same switches as /joins, /typing, /sound and /notify (on or off).</p>' +
+    '<label class="avs"><input type="checkbox" data-opt="avatars"> Show avatars (the pictures load from the sites people chose, which then see your IP address)</label>' +
+    '<label class="avs mine">Your avatar <input type="text" inputmode="url" class="filter" maxlength="300" placeholder="https://example.com/me.png" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
+    '<p class="hint">Kept in this browser only. The same switches as /joins, /typing, /sound, /notify and /avatars (on or off).</p>' +
     '<div class="act"><button class="btn primary" value="ok">Done</button></div></form>');
-  function syncOpts() { [].forEach.call(optsDlg.querySelectorAll("input[data-opt]"), function (c) { c.checked = !!opts[c.dataset.opt]; }); }
+  function syncOpts() { [].forEach.call(optsDlg.querySelectorAll("input[data-opt]"), function (c) { c.checked = !!opts[c.dataset.opt]; });
+    [].forEach.call(optsDlg.querySelectorAll(".avs"), function (l) { l.hidden = !hasAv(); });
+    optsDlg.querySelector(".mine input").value = savedAv();
+  }
   optsDlg.addEventListener("change", function (e) {
     var o = e.target.dataset.opt, on = e.target.checked;
+    if (!o) return setAvatar(e.target.value.trim());
     if (o === "notify") return setNotify(on);
     setOpt(o, on);
+    if (o === "avatars") draw();
     if (o === "sound" && on) { unlockAudio(); lastChime = 0; chime(); }
   });
   $("opts-btn").onclick = function () { syncOpts(); optsDlg.showModal(); };
@@ -508,6 +581,7 @@
       names.forEach(function (n) {
         var pr = people[key(n)] || {}, d = document.createElement("div");
         d.className = "g-" + g.cls + (ignored[key(n)] ? " ign" : "") + (pr.away ? " away" : "") + (pr.acct ? " acct" : ""); d.textContent = g.prefix + n;
+        if (avOn()) d.prepend(avEl(n));
         d.title = (ignored[key(n)] ? "Ignored. " : "") + (pr.away ? "Away" + (pr.away === "Away" ? "" : ": " + pr.away) + ". " : "") + (pr.acct ? "Logged in as " + pr.acct + ". " : "") +
           (coarse ? "Tap for options" : "Click to message, right click for options");
         d.onclick = function (e) { if (coarse) return openMenu(n, e.clientX, e.clientY); if (key(n) !== key(nick)) { query(n); showUsers(false); input.focus(); } };
@@ -860,6 +934,7 @@
       if (sub === "ACK") {
         list.split(" ").forEach(function (x) { if (x[0] === "-") delete caps[x.slice(1)]; else if (x) caps[x] = true; });
         if (!registered) { if (caps.sasl && auth) startSasl(); else send("CAP END"); }
+        else if (/(^| )draft\/metadata-2( |$)/.test(list)) { avStart(); draw(); } // switched on while we are connected
         return;
       }
       if (sub === "NAK" && !registered) send("CAP END");
@@ -869,9 +944,17 @@
         if (more2.length) send("CAP REQ :" + more2.join(" "));
       }
       if (sub === "DEL") list.split(" ").forEach(function (x) { delete caps[x]; delete avail[x]; });
+      if (sub === "DEL" && !hasAv() && Object.keys(avatars).length) { avatars = dict(); draw(); }
       return;
     }
     if (c === "AUTHENTICATE") return saslStep(p[0]);
+    if (c === "METADATA") return p[1] === "avatar" && !isChan(p[0]) ? onAv(p[0], p[3] || "") : undefined;
+    if ((c === "761" || c === "766") && p[2] === "avatar") return isChan(p[1]) ? undefined : onAv(p[1] === "*" ? me : p[1], c === "761" ? p[4] || "" : "", true); // some servers send changes this way too
+    if (c === "770" || c === "771") return;
+    if (c === "774") { // too much at once: ask for that channel again, one time
+      if (!avLater[key(p[1])]) { avLater[key(p[1])] = 1; setTimeout(function () { send("METADATA " + p[1] + " SYNC"); }, (+p[2] || 10) * 1000); }
+      return;
+    }
     if (c === "MARKREAD") {
       var rb = bufs[key(p[0])], ts = (p[1] || "").replace(/^timestamp=/, "");
       if (!rb) return;
@@ -931,6 +1014,7 @@
     if (c === "WALLOPS") return say("*", "[Wallops] " + m.nick + ": " + p[0], "notice", meta);
     if (c === "001") {
       registered = true; tries = 0; armAway(); nick = p[0]; say("*", p[1], "", meta);
+      avStart(); // before the JOINs: each one then brings its channel's avatars
       if (wantChan) send("JOIN " + wantChan);
       targets();
       Object.keys(bufs).forEach(function (k) { if (k !== "*" && !isChan(k)) history(bufs[k].name); }); // private chats kept across a reconnect
@@ -997,7 +1081,7 @@
       var ch = p[0];
       if (isMe(m.nick)) { var again = !!bufs[key(ch)]; buf(ch); active = ch; draw(); if (!again) say(ch, "Joined " + ch, "evt join self"); history(ch); askModes(ch); whoSync(ch); }
       else {
-        buf(ch).users[m.nick] = ""; delete people[key(m.nick)]; // a fresh start; extended-join tells their account: JOIN #chan account :realname
+        buf(ch).users[m.nick] = ""; delete people[key(m.nick)]; setAv(m.nick, ""); // a fresh start (their avatar, if any, follows); extended-join tells their account: JOIN #chan account :realname
         if (p[1] && p[1] !== "*") person(m.nick).acct = p[1];
         say(ch, m.nick + " joined", "evt join"); if (key(ch) === key(active)) usersSoon();
       }
@@ -1017,12 +1101,13 @@
     if (c === "QUIT") {
       Object.keys(bufs).forEach(function (k) { if (m.nick in bufs[k].users) { delete bufs[k].users[m.nick]; if (typers[k]) delete typers[k][m.nick]; say(bufs[k].name, m.nick + " quit" + (p[0] ? " (" + p[0] + ")" : ""), "evt quit"); } });
       if (bufs[key(m.nick)]) say(m.nick, m.nick + " quit" + (p[0] ? " (" + p[0] + ")" : ""), "evt quit"); // their private chat
-      delete people[key(m.nick)]; drawTyping(); return usersSoon();
+      delete people[key(m.nick)]; delete avatars[key(m.nick)]; drawTyping(); return usersSoon();
     }
     if (c === "NICK") {
       if (isMe(m.nick)) nick = p[0];
       if (hosts[key(m.nick)]) hosts[key(p[0])] = hosts[key(m.nick)];
       if (people[key(m.nick)]) { people[key(p[0])] = people[key(m.nick)]; delete people[key(m.nick)]; }
+      var av = avatars[key(m.nick)] || ""; delete avatars[key(m.nick)]; setAv(p[0], av);
       var q = bufs[key(m.nick)]; // a private chat follows the nick, so their next message lands in the same tab
       if (q && (key(m.nick) === key(p[0]) || !bufs[key(p[0])])) {
         delete bufs[key(m.nick)]; bufs[key(p[0])] = q; q.name = p[0];
@@ -1159,16 +1244,21 @@
     var a = text.slice(1).split(" "), cmd = a.shift().toLowerCase(), rest = a.join(" ");
     if (cmd === "help" && !a[0]) return say(active, "Commands: /join #chan [key], /part, /cycle, /close, /clear, /nick name, /me action, /msg nick text, /notice nick text, /whois nick, /topic text, " +
       "/mode +modes, /invite nick, /list [mask], /away text, /ctcp nick version|time|ping, /ignore nick, /unignore nick, /quit. " +
-      "Settings (the sliders button): /sound, /joins, /typing, /notify on|off. Pasting several lines asks first; /stop cancels one in progress. " +
+      "Settings (the sliders button): /sound, /joins, /typing, /notify, /avatars on|off. " + (hasAv() ? "/avatar https://... sets your picture, /avatar off removes it. " : "") + "Pasting several lines asks first; /stop cancels one in progress. " +
       "Channel ops: /op /deop /voice /devoice /halfop /dehalfop nick, /kick nick reason, /ban nick|mask (alone: list the bans), /unban nick|mask, /kickban nick reason. " +
       "Accounts: /ns and /cs talk to NickServ and ChanServ, /identify password, /msg NickServ REGISTER password. " +
       "Anything else goes to the server as typed (/list, /who, /motd, /help topic ...). Right click a nick (tap on phones) for more. Tab completes nicknames, Up/Down recall what you sent.", "evt");
-    if (/^(sound|joins|typing|notify)$/.test(cmd)) { // /sound /joins /typing /notify [on|off]: no argument flips it
+    if (cmd === "avatar") {
+      if (!a[0]) return say(active, savedAv() ? "Your avatar is " + savedAv() : "You have no avatar set. /avatar https://... sets one.", "evt");
+      return setAvatar(/^(off|none|clear)$/i.test(a[0]) ? "" : a[0]);
+    }
+    if (/^(sound|joins|typing|notify|avatars)$/.test(cmd)) { // /sound /joins /typing /notify /avatars [on|off]: no argument flips it
       var on = a[0] ? a[0].toLowerCase() !== "off" : !opts[cmd];
       if (cmd === "notify") { syncOpts(); return setNotify(on); }
       setOpt(cmd, on); syncOpts();
+      if (cmd === "avatars") { draw(); if (on && !hasAv()) return say(active, "Avatars are on here, but this server has them turned off.", "evt"); }
       if (cmd === "sound" && on) { unlockAudio(); lastChime = 0; chime(); }
-      return say(active, { sound: "Sound for private messages, notices, mentions and invites", joins: "Showing joins, parts, quits, nick and mode changes", typing: "Typing indicators (yours and theirs)" }[cmd] + " is " + (on ? "on" : "off") + ".", "evt");
+      return say(active, { sound: "Sound for private messages, notices, mentions and invites", joins: "Showing joins, parts, quits, nick and mode changes", typing: "Typing indicators (yours and theirs)", avatars: "Showing avatars" }[cmd] + " is " + (on ? "on" : "off") + ".", "evt");
     }
     if (cmd === "list") return startList(rest);
     if (cmd === "stop") { var left = pasteQ.length; pasteQ = []; return say(active, left ? "Stopped: " + left + " pasted lines were not sent." : "Nothing is being sent.", "evt"); }
@@ -1256,7 +1346,7 @@
   function connect() {
     clearTimeout(timer); registered = false; away = false; // a new connection starts un-away
     avail = dict(); caps = dict(); sasl = null; account = ""; batches = dict();
-    listing = null; whox = false; autoWho = dict(); people = dict(); typers = dict(); // per-connection state; the join sync refills people
+    listing = null; whox = false; autoWho = dict(); people = dict(); typers = dict(); avatars = dict(); avAsked = false; avLater = dict(); avBad = dict(); // per-connection state; the join sync refills people
     Object.keys(bufs).forEach(function (k) { bufs[k].since = bufs[k].last; }); // where each tab's history resumes after a reconnect
     say("*", "Connecting to irc.sekurnet.org ...");
     var sock;

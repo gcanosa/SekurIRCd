@@ -3,6 +3,7 @@
  * handlers. Not yet ported: STATUSMSG delivery lives in cmd_user.c
  * (PRIVMSG/NOTICE); EXTBAN a: lives in channel.c's mask matcher. */
 #include "cmd.h"
+#include "metadata.h"
 #include "xline.h"
 #include "net.h"
 #include "history.h"
@@ -81,6 +82,9 @@ void cmd_announce_join(channel_t *chan, client_t *cl) {
     const char *p3[] = {cl->account};
     irc_build(account_line, sizeof account_line, NULL, 0, prefix, "ACCOUNT", p3, 1, NULL);
 
+    char avatar_line[600];
+    if (cl->avatar) metadata_line(cl->srv, cl, avatar_line, sizeof avatar_line);
+
     server_history_event(cl->srv, chan, plain_join);
     member_t *m, *tmp;
     member_t *subject = channel_find_member(chan, cl);
@@ -91,6 +95,7 @@ void cmd_announce_join(channel_t *chan, client_t *cl) {
          * extended-join already embedded in JOIN -- skip it for those. */
         if (cl->account[0] && (m->client->caps & CAP_ACCOUNT_NOTIFY) && !(m->client->caps & CAP_EXTENDED_JOIN))
             server_fbatch_send(cl->srv, m->client, account_line); /* after its JOIN, in the same batch */
+        if (cl->avatar && m != subject && (m->client->caps & CAP_META_AVATAR)) server_fbatch_send(cl->srv, m->client, avatar_line);
     }
     link_notify_channel_join(chan, cl);
     if (!cl->remote) send_join_burst(cl, chan); /* a remote user's topic/NAMES come from its own server */
@@ -116,6 +121,7 @@ static void send_join_burst(client_t *cl, channel_t *chan) {
         client_reply(cl, N_TOPICWHOTIME, p3, 3, NULL);
     }
     if (!(cl->caps & CAP_NO_IMPLICIT_NAMES)) send_names(cl, chan); /* draft/no-implicit-names: client will ask itself */
+    metadata_send_channel(cl->srv, cl, chan, 0);
 }
 
 /* +D: the member has spoken (or been given a rank): tell everyone who can now see them that they joined. */
@@ -134,6 +140,7 @@ void channel_reveal_member(channel_t *chan, member_t *m) {
     HASH_ITER(hh, chan->members, r, tmp) {
         if (r == m || !channel_member_visible(chan, m, r)) continue; /* the member already saw their own join */
         client_send(r->client, (r->client->caps & CAP_EXTENDED_JOIN) ? ext : plain);
+        metadata_send(r->client, cl);
     }
 }
 

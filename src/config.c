@@ -1192,6 +1192,14 @@ static int build_config(toml_node_t *raw, const char *path, config_t *out,
         if (cfg_get_bool(pv, "names_members_only", 0, &p->names_members_only, errbuf, errbufsz, "privacy.names_members_only")) return -1;
     }
 
+    /* [metadata] */
+    {
+        int e;
+        toml_node_t *md = cfg_get_section(raw, "metadata", errbuf, errbufsz, &e);
+        if (e) return -1;
+        if (cfg_get_bool(md, "enabled", 0, &out->metadata.enabled, errbuf, errbufsz, "metadata.enabled")) return -1;
+    }
+
     /* [dnsbl] */
     {
         int e;

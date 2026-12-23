@@ -10,6 +10,7 @@
 #include "crypto.h"
 #include "history.h"
 #include "log.h"
+#include "metadata.h"
 #include "net.h"
 #include "proto.h"
 #include "protection.h"
@@ -1412,6 +1413,20 @@ static void test_log_debug_mode_writes(void) {
     rmdir(dir);
 }
 
+static void test_metadata_avatar_ok(void) {
+    char url[METADATA_VALUE_MAX + 2];
+    memset(url, 'a', sizeof url);
+    memcpy(url, "https://", 8);
+    url[METADATA_VALUE_MAX] = 0;
+    assert(metadata_avatar_ok(url));
+    url[METADATA_VALUE_MAX] = 'a'; url[METADATA_VALUE_MAX + 1] = 0;
+    assert(!metadata_avatar_ok(url));
+    assert(metadata_avatar_ok("https://e.com/a/{size}.png?x=1&y=%20") && metadata_avatar_ok("HTTPS://e.com"));
+    static const char *BAD[] = {"", "https://", "https:///x", "http://e.com/", "data:image/png;base64,AA", "javascript:alert(1)", " https://e.com/",
+                                "https://e.com/a b", "https://e.com/\"", "https://e.com/<", "https://e.com/'", "https://e.com/\\", "https://e.com/\n", "https://e.com/\xc3\xa9"};
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) assert(!metadata_avatar_ok(BAD[i]));
+}
+
 int main(void) {
     RUN(test_parse_basic);
     RUN(test_parse_prefix_and_lowercase_command);
@@ -1472,6 +1487,7 @@ int main(void) {
     RUN(test_protection_pure_helpers);
     RUN(test_protection_bl_match);
     RUN(test_protection_bundle_config);
+    RUN(test_metadata_avatar_ok);
     RUN(test_log_debug_mode_writes);
     printf("OK (%d tests)\n", g_tests_run);
     return 0;

@@ -170,6 +170,10 @@ static const help_entry_t HELP_TABLE[] = {
                 "Show recent nick/user/host records for someone who has since quit or changed nick."}},
     {"AWAY", {"AWAY [:<message>]", "Mark yourself away, or (no argument) clear it."}},
     {"SETNAME", {"SETNAME :<realname>", "Change your realname without reconnecting (IRCv3 setname)."}},
+    {"METADATA", {"METADATA <*|nick|channel> GET|LIST|SET|CLEAR|SUB|UNSUB|SUBS|SYNC [avatar] [:<url>]",
+                  "User avatars (IRCv3 metadata), when this server has them on. METADATA * SET avatar :https://... sets yours, without a URL "
+                  "it is removed; METADATA <nick> GET avatar shows someone's.",
+                  "IRC operators (host privilege): METADATA <nick> CLEAR removes someone's avatar."}},
     {"MODE", {"MODE <channel|nick> [modestring [args...]]", "Query or change channel/user modes."}},
     {"OPER", {"OPER <name> <password>", "Become an IRC operator using a configured [[operators]] login."}},
     {"INVITE", {"INVITE <nick> <channel>", "Invite a user to a channel, bypassing +i once."}},

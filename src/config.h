@@ -398,6 +398,11 @@ typedef struct {
     int names_members_only;           /* NAMES of a channel you are not in lists nobody */
 } cfg_privacy_t;
 
+/* [metadata]: IRCv3 draft/metadata-2, i.e. user avatars (metadata.c). */
+typedef struct {
+    int enabled;
+} cfg_metadata_t;
+
 typedef struct {
     cfg_server_t server;
     cfg_security_t security;
@@ -405,6 +410,7 @@ typedef struct {
     cfg_logging_t logging;
     cfg_limits_t limits;
     cfg_privacy_t privacy;
+    cfg_metadata_t metadata;
     /* The [[tables]] below are heap arrays sized to what the file actually lists (n_* entries, capped at CFG_MAX_*):
      * an inline array for every possible entry made config_t -- and so the server -- over a megabyte. Owned by the
      * config_t that config_load filled in; config_free releases them, and a struct copy moves ownership. */

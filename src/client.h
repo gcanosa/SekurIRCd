@@ -155,6 +155,9 @@ typedef struct client {
     time_t last_cid_notice;   /* when we last told this +g user that someone tried to message them */
 
     unsigned int caps; /* CAP_* bitmask -- see cmd_reg.c's CAP_ATTRS table */
+    char *avatar;        /* IRCv3 metadata: this user's avatar URL, NULL = none (metadata.c) */
+    time_t avatar_at;    /* when they last changed it */
+    char *meta_subs;     /* metadata keys this client subscribed to, NULL until the first */
 
     char invite_key[24];   /* "c<conn_id>", built lazily by client_invite_key() */
     uint64_t conn_id;      /* stable identity for a worker.c job result, immune to fd reuse */

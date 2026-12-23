@@ -12,6 +12,7 @@
 #include "crypto.h"
 #include "link.h"
 #include "log.h"
+#include "metadata.h"
 #include "net.h"
 #include "worker.h"
 
@@ -685,6 +686,7 @@ void chghost_fallback(server_t *srv, client_t *cl, const char *old_prefix) {
             client_send(c, (c->caps & CAP_EXTENDED_JOIN) ? ext : plain);
             if (mode[0]) client_send(c, mode);
             if (first && away[0] && (c->caps & CAP_AWAY_NOTIFY)) client_send(c, away);
+            if (first) metadata_send(c, cl);
         }
     }
 }

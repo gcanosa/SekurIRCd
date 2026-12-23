@@ -77,6 +77,11 @@
   html:has(.chat.max:not([hidden])) { overflow: hidden; }
   .chat.max:not([hidden]) { position: fixed; left: 0; right: 0; top: calc(var(--chat-top, 0px) + var(--chat-nav, 0px)); height: calc(var(--chat-h, 100dvh) - var(--chat-nav, 0px)); min-height: 0; z-index: 4; border-width: 1px 0 0; border-radius: 0; }
 }
+/* avatars: the picture over a circle with the nick's initial (drawn by CSS, so copying the log does not pick it up) */
+.av { user-select: none; -webkit-user-select: none; position: relative; display: inline-block; width: 1.4em; height: 1.4em; margin-right: .4em; border-radius: 50%; overflow: hidden; vertical-align: -.35em; background: hsl(var(--h) 45% 32%); color: #fff; text-align: center; text-decoration: none; }
+.av::before { content: attr(data-i); font-size: .8em; line-height: 1.75; font-weight: bold; font-style: normal; }
+.av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: var(--c-panel); }
+.chat-dlg .mine { flex-wrap: wrap; }
 #users > .away { opacity: .5; }
 #users > .acct::after { content: " \2713\FE0E"; color: var(--ok); font-size: .85em; }
 .chat-typing { padding: 0 12px; min-height: 1.5em; line-height: 1.5em; font-size: calc(.8rem * var(--fs, 1)); font-style: italic; color: var(--c-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
