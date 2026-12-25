@@ -26,6 +26,7 @@
 #include "vendor/cJSON.h"
 #include "ws.h"
 
+#include <ctype.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
@@ -1602,7 +1603,7 @@ static int read_client_once(server_t *srv, client_t *cl) {
             client_reply(cl, N_INPUTTOOLONG, NULL, 0, "Input line was too long");
             continue;
         }
-        if (!net_flood_charge(srv, cl)) continue;
+        if (!net_flood_charge(srv, cl, line)) continue;
         int bad_utf8 = srv->cfg.messages.utf8_only && !irc_utf8_valid(line); /* checked before the parse cuts the line up */
         irc_message_t msg;
         if (irc_parse_line(line, &msg) != 0) continue;
@@ -1626,17 +1627,36 @@ static int read_client_once(server_t *srv, client_t *cl) {
     return 1;
 }
 
-/* One line's worth of the flood guard (also charged per extra PRIVMSG target). Returns 0 once the client is marked to
- * quit for flooding. */
-int net_flood_charge(server_t *srv, client_t *cl) {
+/* The command word of a raw line, for the log: past its tags and prefix, letters and digits only, never what follows it. */
+static void line_command(const char *line, char *out, size_t outsz) {
+    while (*line == '@' || *line == ':') { /* "@tags " and ":prefix " */
+        line += strcspn(line, " ");
+        line += strspn(line, " ");
+    }
+    size_t n = 0;
+    while (n + 1 < outsz && isalnum((unsigned char)line[n])) { out[n] = (char)toupper((unsigned char)line[n]); n++; }
+    out[n] = '\0';
+}
+
+/* One line's worth of the flood guard (also charged per extra PRIVMSG target); `line` is the raw line, or just its command.
+ * Returns 0 once the client is marked to quit for flooding. */
+int net_flood_charge(server_t *srv, client_t *cl, const char *line) {
     int fl_msgs = srv->cfg.security.flood_max_msgs;
     double fl_win = srv->cfg.security.flood_window;
+    const char *cls = "none";
     if (cl->class_idx >= 0 && cl->class_idx < srv->n_class_tab) { /* a class may tighten or relax the flood guard */
         const cfg_class_t *cc = srv->class_tab[cl->class_idx];
+        cls = cc->name;
         if (cc->flood_max_msgs > 0) fl_msgs = cc->flood_max_msgs;
         if (cc->flood_window > 0) fl_win = cc->flood_window;
     }
     if (client_flood_ok(cl, fl_msgs, fl_win)) return 1;
+    char cmd[24];
+    line_command(line, cmd, sizeof cmd);
+    /* tag and level as close_client's "disconnecting" line, which follows it: the log file only */
+    log_write(cl->nick[0] ? LOG_INFO : LOG_DEBUG, "conn", "flood from %s (%s): %d lines in %.0fs, limit %d in %gs, class %s, last command %s",
+              cl->nick[0] ? cl->nick : "*", cl->ip, cl->flood_count, difftime(time(NULL), cl->flood_window_start), fl_msgs, fl_win, cls,
+              cmd[0] ? cmd : "(none)");
     client_reply(cl, N_UNKNOWNERROR, NULL, 0, "flood; disconnecting");
     client_mark_quit(cl);
     snprintf(cl->quit_reason, sizeof cl->quit_reason, "Excess Flood");

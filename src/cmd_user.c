@@ -703,7 +703,7 @@ static void send_msg_targets(server_t *srv, client_t *cl, irc_message_t *msg, co
             if (!is_notice) { const char *p[] = {tok}; client_reply(cl, N_TOOMANYTARGETS, p, 1, "Too many recipients"); }
             break;
         }
-        if (n > 0 && !net_flood_charge(srv, cl)) break; /* a,b,c,d costs what four lines would */
+        if (n > 0 && !net_flood_charge(srv, cl, verb)) break; /* a,b,c,d costs what four lines would */
         memcpy(seen[n++], cf, sizeof cf);
         irc_message_t one = *msg;
         one.params[0] = tok;

@@ -1,4 +1,4 @@
-import base64, os, socket, ssl, subprocess, time
+import base64, glob, os, socket, ssl, subprocess, time
 from harness import Server, Client, ws_frame, ws_parse
 
 
@@ -424,3 +424,32 @@ def test_full_server_holds_few_refused_connections():
             k.close()
         assert 0 < held <= 64, held
         assert a.say("PING keep", 0.3)
+
+
+def test_excess_flood_log_says_how_much_which_limit_and_which_command():
+    s = Server(cfg={"security": {"rdns_enabled": False, "ident_enabled": False, "flood_max_msgs": 10, "flood_window": 5.0, "connect_flood_max": 1000}})
+    s.start()
+
+    def flood_line(nick, *lines):
+        c = s.client(nick)
+        for l in lines:
+            c.send(l)
+        end = time.time() + 5
+        while time.time() < end:
+            log = "".join(open(p, errors="replace").read() for p in glob.glob(os.path.join(s.dir, "logs", "*")))
+            hit = [l for l in log.splitlines() if "flood from " + nick in l]
+            if hit and "disconnecting " + nick in log:
+                return hit
+            time.sleep(0.05)
+        raise AssertionError("no flood line for " + nick)
+
+    try:
+        hit = flood_line("fl1", *["@+x=y :fl1 who #secret-name"] * 12)
+        assert len(hit) == 1 and "(127.0.0.1): 11 lines in " in hit[0] and "limit 10 in 5s, class none, last command WHO" in hit[0], hit
+        assert "secret" not in hit[0]  # the command, never what was said
+        s.cfg["classes"] = [{"name": "bots", "hosts": ["127.0.0.1"], "flood_max_msgs": 15, "flood_window": 6.0}]
+        s.restart()
+        hit = flood_line("fl2", *["PRIVMSG a,b,c,d,e :hello there"] * 6)  # each extra target counts as a line
+        assert "16 lines in " in hit[0] and "limit 15 in 6s, class bots, last command PRIVMSG" in hit[0], hit
+    finally:
+        s.stop()

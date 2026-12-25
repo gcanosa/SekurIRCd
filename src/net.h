@@ -48,7 +48,7 @@ int net_run(struct server *srv);
  * main.c uses it to tell the first parent of a --daemon start that the daemon is ready (see daemonize()). */
 extern void (*net_ready_hook)(void);
 
-int net_flood_charge(struct server *srv, struct client *cl);
+int net_flood_charge(struct server *srv, struct client *cl, const char *line);
 /* Always-on (see client.h): keep `cl` on the network without its connection / resume a kept session into `cl`. */
 void net_resume_rejoin(struct server *srv, struct client *cl); /* after registering: a remote resume's channels */
 void net_detach_client(struct server *srv, struct client *cl, const char *why, int quiet);
