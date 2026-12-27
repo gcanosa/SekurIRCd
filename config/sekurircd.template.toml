@@ -515,6 +515,7 @@ reconnect_delay_max = 300.0
 #                  leaf's opers act only on their own server (no remote KILL,
 #                  GLINE/SHUN, Q/X-lines, RESV, global CLASS, VHOST ADD, remote
 #                  SQUIT/REHASH/STATS...). Hub opers are never limited.
+#                  Services can't link with such an entry: give them their own.
 #   oper_deny      [optional, hub side] privileges taken from that leaf's opers
 #                  (names as in [[operators]]); a limited leaf usually denies
 #                  "override" too.

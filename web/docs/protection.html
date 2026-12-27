@@ -268,7 +268,8 @@ qPt zline 1h "advertising in reason" https?://[^ ]+.*(casino|porn)</pre>
 /SPAMFILTER ADD GLOBAL pcnN shun 1d hosting_advert :vps.*promo
 /SPAMFILTER DEL 3</pre>
 <p><code>ADD</code> takes targets, action, duration, a reason (underscores become spaces) and the regex, and appends to the filters file. <code>DEL</code> removes the numbered
-  rule from the file and leaves your comments alone. Regexes with backreferences, or that match the empty string, are refused. Editing the file by hand and running
+  rule from the file and leaves your comments and the file's permissions alone. Regexes with backreferences, that match the empty string or are longer than 255
+  characters are refused, and so is a rule that is already there. A multiline message (<code>draft/multiline</code>) is checked as one text, to its end. Editing the file by hand and running
   <code>/REHASH</code> reloads it; a line that fails to parse is skipped with a logged warning. If <code>filters_file = ""</code>, rules exist in memory only.</p>
 <h3 id="global-rules">global rules</h3>
 <p>Rules apply to the users connected to the server that runs them, so a spammer on a leaf that lacks a rule is not stopped by the hub having it. A rule that

@@ -1062,7 +1062,7 @@ void cmd_defcon(server_t *srv, client_t *cl, irc_message_t *msg) {
 }
 
 /* --- SQUIT (closes any link, hub or leaf side) / CONNECT (leaf-mode manual
- * dial, see link.c's link_connect_leaf). ------------------------------------ */
+ * dial, see link.c's link_dial_peers). -------------------------------------- */
 
 void cmd_squit(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *reason = msg->nparams > 1 ? irc_join_params(msg, 1) : "Requested";
@@ -1089,9 +1089,10 @@ void cmd_connect(server_t *srv, client_t *cl, irc_message_t *msg) {
         return;
     }
     const char *only = msg->nparams > 0 ? msg->params[0] : NULL;
-    int up = link_dial_peers(srv, 1, only);
-    char m[200];
-    if (up) { snprintf(m, sizeof m, "Connected to %d peer(s)", up); log_info("oper", "%s CONNECT: %d link(s) established", cl->nick, up); }
-    else snprintf(m, sizeof m, "Nothing connected (already linked, no such dial-out peer, or it could not be reached -- see the server log)");
+    int n = link_dial_peers(srv, 1, only, cl->conn_id);
+    if (!n) { notice_self(srv, cl, "Nothing to connect (already on the network, or no such dial-out peer)"); return; }
+    char m[100];
+    snprintf(m, sizeof m, "Connecting to %d peer(s)...", n); /* link_dial_collect tells how each one went */
     notice_self(srv, cl, m);
+    log_info("oper", "%s CONNECT %s", cl->nick, only ? only : "(every peer)");
 }

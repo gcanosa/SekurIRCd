@@ -178,3 +178,30 @@ def test_config_checks():
     rc, out = check({"oper_scope": "regional"}); assert rc != 0 and "oper_scope" in out, out
     rc, out = check({"oper_deny": ["telepathy"]}); assert rc != 0 and "telepathy" in out, out
     rc, out = check({"host": "x.example", "port": 7000, "oper_scope": "local"}); assert rc != 0 and "oper_scope" in out, out
+
+
+def test_a_limited_leaf_can_not_be_services():
+    """The hub's entry limits its opers: with the same password it can't link as a services daemon (which may make anyone an oper), nor
+    send an SVSOPER on as if it carried one."""
+    hub = Server("hub.test.net", cfg=dict(OPERS), sid="1HB")
+    hub.auto_services = False
+    hub.cfg["links"] = {"enabled": True, "mode": "hub", "bind": "127.0.0.1", "port": hub.link_port}
+    hub.cfg["links.peers"] = [{"name": "leaf.test.net", "password": "pw", "oper_scope": "local"}]
+    hub.start()
+    try:
+        boss, acc = Client(hub.port, "boss"), Client(hub.port, "acc")
+        boss.send("OPER boss bosspw"); boss.expect(" 381 ")
+        s = socket.create_connection(("127.0.0.1", hub.link_port), timeout=3)
+        s.sendall(b"PASS pw\r\nSERVER leaf.test.net 1 :svc\r\n")
+        assert "ERROR :This entry is for a server with limited opers" in read_all(s)
+        s.close()
+        boss.expect(r"Link with leaf\.test\.net refused: it linked as a services daemon")
+        s, _ = link_fake(hub, "leaf.test.net", "pw", "9LF", "fakeop")
+        uid = uid_of(read_all(s), "acc")
+        s.sendall(f":9LF UID Evil 1 1700000000 +S svc evil.net evil.net 127.0.0.9 9LF000002 * 1 :x\r\n"
+                  f":9LF SVCRELAY {uid} :SVSOPER {uid} all root\r\n".encode())
+        time.sleep(0.5)
+        assert not any(" 381 " in l or " MODE " in l for l in acc.drain(0.3)) and any(" 481 " in l for l in acc.say("REHASH"))
+        s.close()
+    finally:
+        hub.stop()

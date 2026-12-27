@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #define SPAM_MAX_FILTERS 256
@@ -489,11 +490,12 @@ int spam_filter_count(server_t *srv) {
 /* The global rules other servers sent come first, then ours (only while [spam] enabled and filters_enabled): the global
  * ones apply here whatever this server's own switches say, and a rule of ours can't undo one -- the hub's word is final.
  * Ours still add to them. An exception to a global rule is a global `allow` ahead of it on the server that owns it. */
+#define SPAM_TEXT_MAX 4608 /* a whole draft/multiline batch (cmd_user.c's ML_MAX_BYTES and its line breaks) */
 static int run_filters(server_t *srv, client_t *cl, unsigned kind, const char *what,
                        const char *text, int quiet) {
     int own = srv->cfg.spam.enabled && srv->cfg.spam.filters_enabled;
     if (!(own && srv->spam_filters) && !srv->spam_net) return 0;
-    char clean[512];
+    char clean[SPAM_TEXT_MAX];
     irc_strip_formatting(clean, sizeof clean, text);
     spam_filter_t *lists[2] = {srv->spam_net, own ? srv->spam_filters : NULL};
     for (int i = 0; i < 2; i++)
@@ -575,6 +577,8 @@ static void rewrite_without(const char *path, const spam_filter_t *victim) {
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *out = fopen(tmp, "w");
     if (!out) { fclose(in); return; }
+    struct stat st;
+    if (fstat(fileno(in), &st) == 0) (void)fchmod(fileno(out), st.st_mode & 07777); /* it replaces the file: keep who may read it */
     char line[700], err[160];
     int dropped = 0;
     while (fgets(line, sizeof line, in)) {
@@ -582,8 +586,9 @@ static void rewrite_without(const char *path, const spam_filter_t *victim) {
         if (!dropped && parse_line(line, &f, err, sizeof err) == 0 && same_rule(&f, victim)) { dropped = 1; continue; }
         fputs(line, out);
     }
+    int bad = ferror(in) || ferror(out);
     fclose(in);
-    if (fclose(out) == 0) rename(tmp, path); else remove(tmp);
+    if (fclose(out) == 0 && !bad) rename(tmp, path); else remove(tmp);
 }
 
 static void append_rule(const char *path, const spam_filter_t *f) {
@@ -670,7 +675,7 @@ void cmd_spamfilter(server_t *srv, client_t *cl, irc_message_t *msg) {
         }
         if (gl && netsync_scope_refuse(srv, cl, "SPAMFILTER ADD GLOBAL (a network-wide rule; leave out GLOBAL for this server)")) return;
         if (list_count(srv) >= SPAM_MAX_FILTERS) { notice_self(srv, cl, "Too many spam filters"); return; }
-        char reason[128], pattern[256], rule[600], err[160];
+        char reason[128], pattern[600], rule[900], err[160]; /* room for one too long, which parse_line then refuses */
         snprintf(reason, sizeof reason, "%s", a[4]);
         for (char *c = reason; *c; c++) { if (*c == '_') *c = ' '; else if (*c == '"') *c = '\''; }
         pattern[0] = '\0';
@@ -688,6 +693,8 @@ void cmd_spamfilter(server_t *srv, client_t *cl, irc_message_t *msg) {
             free(f);
             return;
         }
+        for (const spam_filter_t *g = srv->spam_filters; g; g = g->next)
+            if (same_rule(g, f)) { notice_self(srv, cl, "That spam filter is already there (see SPAMFILTER LIST)"); regfree(&f->re); free(f); return; }
         list_append(&srv->spam_filters, f);
         char path[CFG_PATH];
         if (config_spamfilters_path(&srv->cfg, path, sizeof path)) append_rule(path, f);

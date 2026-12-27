@@ -432,8 +432,7 @@ def test_excess_flood_log_says_how_much_which_limit_and_which_command():
 
     def flood_line(nick, *lines):
         c = s.client(nick)
-        for l in lines:
-            c.send(l)
+        c.send("\r\n".join(lines))  # in one write: the server may hang up before the last line
         end = time.time() + 5
         while time.time() < end:
             log = "".join(open(p, errors="replace").read() for p in glob.glob(os.path.join(s.dir, "logs", "*")))

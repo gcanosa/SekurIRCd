@@ -23,6 +23,7 @@
 #include <openssl/ssl.h>
 
 #include <stddef.h>
+#include <stdint.h>
 #include <time.h>
 
 struct server;
@@ -42,8 +43,8 @@ typedef struct link_conn {
     int closing;            /* link_close() called -- freed by link_reap() at end of loop tick */
     unsigned char ev_mask;  /* net.c's registered readiness interest (ev.h) */
     SSL *ssl;                /* non-NULL iff [links] tls=true for this connection */
-    int tls_handshaking;    /* hub side only: SSL_accept() hasn't completed yet (leaf side
-                              * blocks through its handshake in link_connect_leaf, see there) */
+    int tls_handshaking;    /* hub side only: SSL_accept() hasn't completed yet (the dialing side does its
+                              * handshake on a thread, before the link is on srv->links: link.c's dial_run) */
     int tls_want_write;     /* last SSL_accept() said WANT_WRITE -- see net.c's tls_try_handshake */
     int tls_sniff;          /* loopback peer on a TLS link listener: not yet known whether it speaks TLS (link_tls_try_handshake) */
     time_t last_ping;        /* when link_tick last sent a keepalive PING */
@@ -67,6 +68,7 @@ typedef struct link_conn {
     int is_server;          /* negotiated the SEKURNET state-sync protocol (see netsync.h); else a plain/service link */
     int peer_capab_sekurnet; /* acceptor side: the dialer sent CAPAB :SEKURNET before SERVER */
     char peer_capab[200];    /* the peer's CAPAB text ("SEKURNET PROTO=n MINPROTO=n VERSION=..."), see netsync_check_peer */
+    char sjoin_lost[64];     /* the channel whose last SJOIN on this link was younger than ours: its topic doesn't count (netsync.c's handle_tb) */
     struct netserver *nserver; /* is_server: the directly linked server's table entry */
     struct link_conn *next;
 } link_conn_t;
@@ -75,10 +77,16 @@ typedef struct link_conn {
  * (also stored on srv) or -1 if links aren't enabled (not an error). */
 int link_start_hub(struct server *srv);
 
-/* Dial every [[links.peers]] entry with a `host` that isn't linked yet (PASS/CAPAB/SERVER handshake, briefly blocking --
- * link establishment is rare, see link.c's dial_peer). `force` ignores the reconnect backoff; `only_name` limits it to
- * one peer (/CONNECT). An authenticated link joins srv->links. Returns how many links came up. */
-int link_dial_peers(struct server *srv, int force, const char *only_name);
+/* Starts dialing every [[links.peers]] entry with a `host` that isn't linked yet, in the background. `force` ignores the
+ * reconnect backoff; `only_name` limits it to one peer and `by` is the conn_id of the oper who hears how it went (/CONNECT).
+ * Returns how many are being dialed for this call; they go one after the other. */
+int link_dial_peers(struct server *srv, int force, const char *only_name, uint64_t by);
+/* net.c, when worker_wake_fd() woke it: takes over what was dialed -- a link joins srv->links and bursts, a failure is
+ * logged and backs off. */
+void link_dial_collect(struct server *srv);
+/* Startup only, nobody is connected yet: gives the first link up to `ms`, so the first users find services and the
+ * channels of the network. */
+void link_dial_wait(struct server *srv, int ms);
 
 /* After a rehash: closes every link whose [[links.peers]] entry is gone, or (accepted links) whose address the entry's
  * allowed_ips no longer lists -- the links a new handshake would be refused for. Returns how many it closed. */
@@ -87,7 +95,7 @@ int link_reconcile(struct server *srv);
 /* net.c's periodic tick for leaf mode: reconnects with backoff
  * (links.reconnect_delay doubling to reconnect_delay_max) whenever there's
  * no currently-authenticated uplink. No-op unless mode=leaf+enabled. */
-void link_leaf_tick(struct server *srv); /* dials any due dial-out peer */
+void link_leaf_tick(struct server *srv);
 
 /* net.c integration: accept a new inbound link connection. */
 void link_accept(struct server *srv, int listen_fd); /* the IPv4 listener or its IPv6 twin */
@@ -111,7 +119,7 @@ void link_reap(struct server *srv);
 /* net.c integration: periodic tick -- ping timeout. */
 void link_tick(struct server *srv);
 /* net.c, at shutdown: frees the lazily-created client-side SSL_CTX used to
- * dial a TLS hub in leaf mode (link_connect_leaf). No-op if links.tls was
+ * dial a TLS hub in leaf mode. No-op if links.tls was
  * never used (mode=hub, or leaf without tls). */
 void link_tls_cleanup(void);
 

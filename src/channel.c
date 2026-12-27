@@ -432,6 +432,27 @@ unsigned int channel_flag_bit(char c) {
     }
 }
 
+int channel_mode_piece(const char **modes, char *sign, const char *const *args, int nargs, int *argi, int maxargs, size_t room,
+                       char *flags, size_t flagsz, const char **out, int *nout) {
+    int letters = 0;
+    char cur = 0;
+    size_t fl = 0, used = 0;
+    *nout = 0;
+    for (; **modes; (*modes)++) {
+        char c = **modes;
+        if (c == '+' || c == '-') { *sign = c; continue; }
+        int takes = strchr("kbeIohvqa", c) != NULL || (*sign == '+' && strchr("lfjL", c) != NULL);
+        const char *a = takes && *argi < nargs ? args[*argi] : NULL;
+        if (fl + 3 > flagsz || (a && letters && (*nout >= maxargs || used + strlen(a) + 1 > room))) break;
+        if (a) { out[(*nout)++] = a; used += strlen(a) + 1; (*argi)++; }
+        if (cur != *sign) flags[fl++] = cur = *sign;
+        flags[fl++] = c;
+        letters++;
+    }
+    flags[fl] = '\0';
+    return letters;
+}
+
 void channel_modes_string(channel_t *chan, char *out, size_t outsz) {
     char flags[40] = "+";
     char args[256] = "";

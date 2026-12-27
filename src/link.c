@@ -7,7 +7,9 @@
 #include "net.h"
 #include "proto.h"
 #include "server.h"
+#include "worker.h"
 
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 
 #include <arpa/inet.h>
@@ -17,6 +19,8 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -87,15 +91,15 @@ static SSL_CTX *leaf_tls_ctx(server_t *srv) {
     return g_leaf_tls_ctx;
 }
 
-/* 1 if `lc`'s peer presented the certificate pinned as `want` (lowercase hex). Logs why not. */
-static int fingerprint_ok(link_conn_t *lc, const char *name, const char *want) {
+/* 1 if `lc`'s peer presented the certificate pinned as `want` (lowercase hex), else `why` says what it did. */
+static int fingerprint_ok(link_conn_t *lc, const char *name, const char *want, char *why, size_t whysz) {
     char got[65];
     if (crypto_peer_fingerprint(lc->ssl, got, sizeof got) != 0) {
-        log_warn("link", "link '%s' presented no TLS certificate, but its fingerprint is pinned", name);
+        snprintf(why, whysz, "link '%s' presented no TLS certificate, but its fingerprint is pinned", name);
         return 0;
     }
     if (strcmp(got, want) != 0) {
-        log_warn("link", "link '%s' presented certificate sha256:%s, not the pinned sha256:%s", name, got, want);
+        snprintf(why, whysz, "link '%s' presented certificate sha256:%s, not the pinned sha256:%s", name, got, want);
         return 0;
     }
     return 1;
@@ -152,10 +156,30 @@ int link_start_hub(server_t *srv) {
     return fd;
 }
 
-/* Blocking-with-timeout line I/O, used only during the leaf-dial handshake
- * below (before the fd joins the normal nonblocking poll set) -- goes
- * through lc->ssl when set, same "-1 + errno=EAGAIN means try later"
- * contract as link_io_read/write's nonblocking callers. */
+/* --- dialing out -------------------------------------------------------------------------------------------------------
+ * What can block (the name lookup, connect, TLS, waiting for the peer's SERVER) runs on a thread of its own, one per attempt.
+ * On the main loop, an uplink that took the connection and then said nothing froze every client for four seconds at each
+ * retry, and a dead resolver for longer. The thread works on copies and never touches the server, nor the log (its hook
+ * notifies opers): it leaves its result in the dial_t, sets `done` and wakes the main loop, which does the rest
+ * (link_dial_collect). Attempts queue and run one at a time, see dial_next. */
+typedef struct dial {
+    char name[CFG_STR], host[CFG_STR], fingerprint[65];
+    int port, ipv6;
+    char hello[1400];   /* our PASS, CAPAB and SERVER lines */
+    link_conn_t *lc;    /* the connection being made, on srv->links only once it is a link */
+    char answer[512];   /* the peer's SERVER line */
+    char why[400];      /* what went wrong; "" = it answered */
+    uint64_t by;        /* main loop: conn_id of the oper whose CONNECT it is, 0 = none */
+    int started;        /* main loop: its turn came */
+    atomic_int done;    /* the last thing the thread sets */
+    struct dial *next;
+} dial_t;
+static dial_t *g_dials; /* main loop: the queue, only the first one is ever started */
+
+#define LINK_DIAL_TIMEOUT_MS 2000      /* each address the name has */
+#define LINK_HANDSHAKE_TIMEOUT_MS 2000 /* each read or write after that */
+
+/* Blocking-with-timeout I/O for the handshake, through lc->ssl when set. */
 static int read_line_blocking(link_conn_t *lc, char *out, size_t outsz, int timeout_ms) {
     size_t len = 0;
     time_t deadline = time(NULL) + (timeout_ms / 1000) + 1;
@@ -177,17 +201,14 @@ static int read_line_blocking(link_conn_t *lc, char *out, size_t outsz, int time
     return -1;
 }
 
-static int write_line_blocking(link_conn_t *lc, const char *line) {
-    char buf[600];
-    int len = snprintf(buf, sizeof buf, "%s\r\n", line);
-    if (len < 0 || (size_t)len >= sizeof buf) return -1;
-    size_t sent = 0;
-    while (sent < (size_t)len) {
-        ssize_t n = link_io_write(lc, buf + sent, (size_t)len - sent);
+static int write_blocking(link_conn_t *lc, const char *buf) {
+    size_t sent = 0, len = strlen(buf);
+    while (sent < len) {
+        ssize_t n = link_io_write(lc, buf + sent, len - sent);
         if (n > 0) { sent += (size_t)n; continue; }
         if (n < 0 && errno == EAGAIN) {
             struct pollfd pfd = {.fd = lc->fd, .events = POLLOUT};
-            if (poll(&pfd, 1, 5000) <= 0) return -1;
+            if (poll(&pfd, 1, LINK_HANDSHAKE_TIMEOUT_MS) <= 0) return -1;
             continue;
         }
         return -1;
@@ -195,17 +216,7 @@ static int write_line_blocking(link_conn_t *lc, const char *line) {
     return 0;
 }
 
-/* The whole leaf dial runs inside net.c's one-second tick, so every second
- * it spends blocking is a second no connected client is serviced. A plain
- * blocking connect() meant the OS SYN timeout (~75s) froze the entire server
- * on every reconnect attempt against a dead uplink. Bound it explicitly.
- * ponytail: still blocking, just briefly -- link establishment is rare
- * (startup/reconnect/manual /CONNECT), not a per-request path, so it doesn't
- * need full nonblocking-connect-in-progress handling. Make it a proper state
- * machine in the poll set if these few seconds ever prove too long. */
-#define LINK_DIAL_TIMEOUT_MS 2000
-#define LINK_HANDSHAKE_TIMEOUT_MS 2000
-
+/* connect() with a limit (the system's own is over a minute), then the same for every read and write on the socket. */
 static int connect_bounded(int fd, const struct sockaddr *sa, socklen_t slen, int timeout_ms) {
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
@@ -217,9 +228,7 @@ static int connect_bounded(int fd, const struct sockaddr *sa, socklen_t slen, in
         socklen_t elen = sizeof err;
         if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err != 0) return -1;
     }
-    fcntl(fd, F_SETFL, flags); /* the handshake below wants blocking semantics */
-    /* ...but bounded: without these a hub that accepts TCP and then stalls
-     * (or never finishes TLS) would freeze the whole leaf event loop. */
+    fcntl(fd, F_SETFL, flags); /* the handshake wants blocking semantics */
     struct timeval tv = {.tv_sec = LINK_HANDSHAKE_TIMEOUT_MS / 1000, .tv_usec = 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
@@ -239,96 +248,157 @@ static int dial_uplink(const char *host, int port, int ipv6) {
     int fd = -1;
     for (struct addrinfo *ai = res; ai && fd < 0; ai = ai->ai_next) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd >= 0 && connect_bounded(fd, ai->ai_addr, ai->ai_addrlen, LINK_DIAL_TIMEOUT_MS) != 0) { close(fd); fd = -1; }
+        if (fd < 0) continue;
+        fcntl(fd, F_SETFD, FD_CLOEXEC); /* RESTART may exec while this is under way */
+        if (connect_bounded(fd, ai->ai_addr, ai->ai_addrlen, LINK_DIAL_TIMEOUT_MS) != 0) { close(fd); fd = -1; }
     }
     freeaddrinfo(res);
     return fd;
 }
 
-/* Dials one configured peer (a [[links.peers]] entry with `host`). 0 on success. The handshake briefly blocks (bounded
- * by SO_RCVTIMEO, see connect_bounded); link establishment is rare, not a per-request path. */
-static int dial_peer(server_t *srv, int peer_idx) {
-    cfg_link_peer_t *up = &srv->cfg.links.peers[peer_idx];
-    int fd = dial_uplink(up->host, up->port, srv->cfg.server.ipv6);
-    if (fd < 0) {
-        log_warn("link", "could not connect to %s:%d", up->host, up->port);
-        return -1;
+/* The thread's work: from the name to the peer's SERVER line. */
+static void dial_run(dial_t *d) {
+    link_conn_t *lc = d->lc;
+    lc->fd = dial_uplink(d->host, d->port, d->ipv6);
+    if (lc->fd < 0) { snprintf(d->why, sizeof d->why, "could not connect to %s:%d", d->host, d->port); return; }
+    if (lc->ssl) {
+        SSL_set_fd(lc->ssl, lc->fd);
+        ERR_clear_error();
+        if (SSL_connect(lc->ssl) != 1) {
+            char errbuf[128] = "no answer";
+            unsigned long e = ERR_get_error();
+            if (e) ERR_error_string_n(e, errbuf, sizeof errbuf);
+            snprintf(d->why, sizeof d->why, "TLS handshake to %s:%d failed: %s", d->host, d->port, errbuf);
+            return;
+        }
+        if (d->fingerprint[0] && !fingerprint_ok(lc, d->name, d->fingerprint, d->why, sizeof d->why)) return; /* before PASS: never hand a password to the wrong server */
     }
+    if (write_blocking(lc, d->hello) != 0) { snprintf(d->why, sizeof d->why, "write failed sending handshake to %s:%d", d->host, d->port); return; }
+    for (int tries = 0; ; tries++) { /* the peer may send CAPAB before its SERVER line */
+        if (tries >= 4 || read_line_blocking(lc, d->answer, sizeof d->answer, LINK_HANDSHAKE_TIMEOUT_MS) != 0) {
+            snprintf(d->why, sizeof d->why, "peer '%s' did not respond to the handshake", d->name);
+            return;
+        }
+        char line[sizeof d->answer];
+        irc_message_t msg;
+        memcpy(line, d->answer, sizeof line);
+        if (irc_parse_line(line, &msg) != 0) continue;
+        const char *last = msg.nparams ? msg.params[msg.nparams - 1] : "?";
+        if (strcasecmp(msg.command, "ERROR") == 0) { snprintf(d->why, sizeof d->why, "peer '%s' refused the link: %.200s", d->name, last); return; }
+        if (strcasecmp(msg.command, "CAPAB") != 0) return;
+        if (strstr(last, "SEKURNET")) snprintf(lc->peer_capab, sizeof lc->peer_capab, "%s", last);
+    }
+}
 
+static void *dial_main(void *arg) {
+    dial_t *d = arg;
+    dial_run(d);
+    atomic_store(&d->done, 1); /* the main loop may free it from here on */
+    worker_wake();
+    return NULL;
+}
+
+/* The [[links.peers]] entry with `host` an attempt is for, -1 if a rehash took it away. */
+static int dial_index(server_t *srv, const dial_t *d) {
+    const cfg_links_t *l = &srv->cfg.links;
+    for (int i = 0; l->enabled && i < l->n_peers; i++)
+        if (l->peers[i].host[0] && strcasecmp(l->peers[i].name, d->name) == 0) return i;
+    return -1;
+}
+
+/* Starts the first attempt in the queue. One at a time, and none while a new link is still bursting: of two uplinks in the same
+ * network, each would take us before it heard from the other that we are there already, and that loop can cost them the link
+ * between them. (A peer that never ends its burst holds the others up for 10 seconds, not for good.) */
+static void dial_next(server_t *srv) {
+    dial_t *d = g_dials;
+    const link_conn_t *bursting = srv->netjoin_lc;
+    if (!d || d->started || (bursting && time(NULL) - bursting->connected_at < 10)) return;
+    d->started = 1;
+    if (dial_index(srv, d) < 0) snprintf(d->why, sizeof d->why, "'%s' was removed from [[links.peers]]", d->name);
+    else if (netsync_find_name(srv, d->name)) snprintf(d->why, sizeof d->why, "'%s' is on the network already, through another server", d->name);
+    if (!d->why[0]) {
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&attr, 512 * 1024); /* musl's default is 128K, little for a TLS handshake */
+        int rc = pthread_create(&th, &attr, dial_main, d);
+        pthread_attr_destroy(&attr);
+        if (rc == 0) return;
+        snprintf(d->why, sizeof d->why, "no thread to dial %s:%d with: %s", d->host, d->port, strerror(rc));
+    }
+    atomic_store(&d->done, 1);
+    worker_wake();
+}
+
+/* Queues an attempt to reach `up` (a [[links.peers]] entry with `host`). Whatever goes wrong, link_dial_collect hears it. */
+static int dial_queue(server_t *srv, const cfg_link_peer_t *up, uint64_t by) {
+    dial_t *d = calloc(1, sizeof *d);
     link_conn_t *lc = calloc(1, sizeof *lc);
-    if (!lc) { close(fd); return -1; }
-    lc->fd = fd;
+    if (!d || !lc) { free(d); free(lc); return 0; }
+    lc->fd = -1;
+    d->lc = lc;
+    d->by = by;
+    snprintf(d->name, sizeof d->name, "%s", up->name);
+    snprintf(d->host, sizeof d->host, "%s", up->host);
+    snprintf(d->fingerprint, sizeof d->fingerprint, "%s", up->fingerprint);
+    d->port = up->port;
+    d->ipv6 = srv->cfg.server.ipv6;
+    char capab[200], me[512];
+    netsync_capab_line(srv, capab, sizeof capab); /* asks for the state-sync protocol */
+    const char *p[] = {srv->cfg.server.name, "1", srv->self_srv->sid};
+    irc_build(me, sizeof me, NULL, 0, NULL, "SERVER", p, 3, srv->self_srv->desc);
+    snprintf(d->hello, sizeof d->hello, "PASS %s\r\n%s\r\n%s\r\n", up->password[0] ? up->password : "*" /* fingerprint-only peer: nothing to send */, capab, me);
+    dial_t **tail = &g_dials;
+    while (*tail) tail = &(*tail)->next;
+    *tail = d;
 
     if (srv->cfg.links.tls) {
         SSL_CTX *ctx = leaf_tls_ctx(srv);
-        if (!ctx) {
-            log_error("link", "TLS setup failed dialing %s:%d", up->host, up->port);
-            close(fd); free(lc); return -1;
-        }
-        lc->ssl = SSL_new(ctx);
-        SSL_set_mode(lc->ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_ENABLE_PARTIAL_WRITE); /* the sendq moves/grows between retries */
-        SSL_set_fd(lc->ssl, fd);
-        char lit[64];
-        if (irc_ip_normalize(up->host, lit, sizeof lit) != 0) SSL_set_tlsext_host_name(lc->ssl, up->host); /* SNI (never for an IP literal) */
-        if (up->fingerprint[0]) {
-            SSL_set_verify(lc->ssl, SSL_VERIFY_PEER, accept_any_cert); /* pinned: checked once connected, below */
-        } else if (!srv->cfg.links.tls_insecure_skip_verify) {
-            SSL_set_verify(lc->ssl, SSL_VERIFY_PEER, NULL);
-            SSL_set1_host(lc->ssl, up->host); /* checked against the cert's SAN/CN, not just chain trust */
-        }
-        ERR_clear_error();
-        if (SSL_connect(lc->ssl) != 1) {
-            char errbuf[256];
-            ERR_error_string_n(ERR_get_error(), errbuf, sizeof errbuf);
-            log_warn("link", "TLS handshake to %s:%d failed: %s", up->host, up->port, errbuf);
-            SSL_free(lc->ssl); close(fd); free(lc);
-            return -1;
-        }
-        log_info("link", "TLS established to %s:%d (%s/%s)", up->host, up->port,
-                  SSL_get_version(lc->ssl), SSL_get_cipher_name(lc->ssl));
-        if (up->fingerprint[0] && !fingerprint_ok(lc, up->name, up->fingerprint)) goto fail; /* before PASS: never hand a password to the wrong server */
-    }
-
-    char line[512];
-    snprintf(line, sizeof line, "PASS %s", up->password[0] ? up->password : "*"); /* fingerprint-only peer: nothing to send */
-    if (write_line_blocking(lc, line) != 0) goto wfail;
-    netsync_capab_line(srv, line, sizeof line);
-    if (write_line_blocking(lc, line) != 0) goto wfail; /* ask for the state-sync protocol */
-    const char *p[] = {srv->cfg.server.name, "1", srv->self_srv->sid};
-    irc_build(line, sizeof line, NULL, 0, NULL, "SERVER", p, 3, srv->self_srv->desc);
-    if (write_line_blocking(lc, line) != 0) goto wfail;
-
-    char resp[512];
-    int got_capab = 0;
-    irc_message_t msg;
-    for (int tries = 0; ; tries++) { /* the peer may send CAPAB before its SERVER line */
-        if (tries >= 4 || read_line_blocking(lc, resp, sizeof resp, LINK_HANDSHAKE_TIMEOUT_MS) != 0) {
-            log_warn("link", "peer '%s' did not respond to the handshake", up->name);
-            goto fail;
-        }
-        if (irc_parse_line(resp, &msg) != 0) continue;
-        if (strcasecmp(msg.command, "ERROR") == 0) { log_warn("link", "peer '%s' refused the link: %s", up->name, msg.nparams ? msg.params[msg.nparams - 1] : "?"); goto fail; }
-        if (strcasecmp(msg.command, "CAPAB") == 0) {
-            if (msg.nparams && strstr(msg.params[msg.nparams - 1], "SEKURNET")) {
-                got_capab = 1;
-                snprintf(lc->peer_capab, sizeof lc->peer_capab, "%s", msg.params[msg.nparams - 1]);
+        lc->ssl = ctx ? SSL_new(ctx) : NULL; /* holds the context, should a rehash drop it meanwhile */
+        if (!lc->ssl) snprintf(d->why, sizeof d->why, "TLS setup failed dialing %s:%d", up->host, up->port);
+        else {
+            SSL_set_mode(lc->ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_ENABLE_PARTIAL_WRITE); /* the sendq moves/grows between retries */
+            char lit[64];
+            if (irc_ip_normalize(up->host, lit, sizeof lit) != 0) SSL_set_tlsext_host_name(lc->ssl, up->host); /* SNI (never for an IP literal) */
+            if (up->fingerprint[0]) {
+                SSL_set_verify(lc->ssl, SSL_VERIFY_PEER, accept_any_cert); /* pinned: checked once connected, in dial_run */
+            } else if (!srv->cfg.links.tls_insecure_skip_verify) {
+                SSL_set_verify(lc->ssl, SSL_VERIFY_PEER, NULL);
+                SSL_set1_host(lc->ssl, up->host); /* checked against the cert's SAN/CN, not just chain trust */
             }
-            continue;
         }
-        break;
     }
-    if (strcasecmp(msg.command, "SERVER") != 0 || msg.nparams < 1 || strcmp(msg.params[0], up->name) != 0) {
-        log_warn("link", "peer handshake failed (bad reply or name mismatch)");
-        goto fail;
+    return 1;
+}
+
+/* The peer answered: makes the connection a link. 0, or -1 with the reason in d->why. */
+static int dial_finish(server_t *srv, dial_t *d, const cfg_link_peer_t *up) {
+    link_conn_t *lc = d->lc;
+    irc_message_t msg;
+    net_set_nonblocking(lc->fd);
+    if (lc->ssl) log_info("link", "TLS established to %s:%d (%s/%s)", d->host, d->port, SSL_get_version(lc->ssl), SSL_get_cipher_name(lc->ssl));
+    if (irc_parse_line(d->answer, &msg) != 0 || strcasecmp(msg.command, "SERVER") != 0 || msg.nparams < 1 || strcmp(msg.params[0], up->name) != 0) {
+        snprintf(d->why, sizeof d->why, "peer handshake failed (bad reply or name mismatch)");
+        return -1;
     }
-    int server_link = got_capab && msg.nparams >= 4;
-    if (server_link && !netsync_valid_sid(msg.params[2])) { log_warn("link", "peer '%s' sent a bad SID '%s'", up->name, msg.params[2]); goto fail; }
-    if (server_link && netsync_check_peer(srv, lc, up->name) != 0) {
-        write_line_blocking(lc, "ERROR :Incompatible link protocol");
-        goto fail;
+    int server_link = lc->peer_capab[0] && msg.nparams >= 4;
+    if (server_link) {
+        const char *bye = NULL;
+        if (!netsync_valid_sid(msg.params[2])) {
+            snprintf(d->why, sizeof d->why, "peer '%s' sent a bad SID '%.20s'", up->name, msg.params[2]);
+            bye = "ERROR :Bad SID\r\n";
+        } else if (netsync_find_sid(srv, msg.params[2]) || netsync_find_name(srv, up->name)) { /* e.g. it came in through another server meanwhile */
+            snprintf(d->why, sizeof d->why, "the name or SID (%s) of '%s' is already on the network", msg.params[2], up->name);
+            bye = "ERROR :Server or SID already exists on this network\r\n";
+        } else if (netsync_check_peer(srv, lc, up->name) != 0) {
+            snprintf(d->why, sizeof d->why, "'%s' speaks another version of the link protocol", up->name);
+            bye = "ERROR :Incompatible link protocol\r\n";
+        }
+        if (bye) { (void)link_io_write(lc, bye, strlen(bye)); return -1; }
     }
 
-    net_set_nonblocking(fd);
+    d->lc = NULL; /* srv->links has it now */
     lc->authenticated = 1;
     snprintf(lc->peer_name, sizeof lc->peer_name, "%s", up->name);
     lc->created = lc->last_activity = lc->connected_at = time(NULL);
@@ -341,20 +411,12 @@ static int dial_peer(server_t *srv, int peer_idx) {
     if (server_link) {
         char sid[8];
         snprintf(sid, sizeof sid, "%s", msg.params[2]);
-        if (netsync_link_up(srv, lc, up->name, sid, msg.params[3]) != 0) { link_close(srv, lc); return -1; }
+        if (netsync_link_up(srv, lc, up->name, sid, msg.params[3]) != 0) { snprintf(d->why, sizeof d->why, "out of memory"); link_close(srv, lc); return -1; }
     }
     /* The handshake read a whole TLS record; whatever followed the peer's SERVER line (the start of its burst) now sits
      * decrypted inside OpenSSL where poll() can't see it -- without this it waited for the next PING. */
     if (lc->ssl && SSL_pending(lc->ssl) > 0) link_handle_readable(srv, lc);
     return 0;
-
-wfail:
-    log_warn("link", "write failed sending handshake to %s:%d", up->host, up->port);
-fail:
-    if (lc->ssl) SSL_free(lc->ssl);
-    close(fd);
-    free(lc);
-    return -1;
 }
 
 /* A closing link counts until link_reap removes it: redialing before that is refused by our own "already on the network"
@@ -365,31 +427,62 @@ static int peer_is_linked(server_t *srv, const cfg_link_peer_t *p) {
     return 0;
 }
 
-/* Dial every dial-out peer that isn't linked yet and whose back-off has run out. `force` ignores the back-off
- * (startup, the CONNECT command). Returns how many links came up. */
-int link_dial_peers(server_t *srv, int force, const char *only_name) {
+void link_dial_collect(server_t *srv) {
+    for (dial_t *d; (d = g_dials) != NULL && d->started && atomic_load(&d->done); dial_next(srv)) {
+        g_dials = d->next;
+        const cfg_links_t *l = &srv->cfg.links;
+        int i = dial_index(srv, d), up = 0;
+        if (i < 0) snprintf(d->why, sizeof d->why, "'%s' was removed from [[links.peers]]", d->name);
+        else {
+            up = !d->why[0] && dial_finish(srv, d, &l->peers[i]) == 0;
+            double *backoff = &srv->dial[i].backoff;
+            if (up || *backoff <= 0) *backoff = l->reconnect_delay;
+            srv->dial[i].next = up ? 0 : time(NULL) + (time_t)*backoff;
+            if (!up) *backoff = *backoff * 2 > l->reconnect_delay_max ? l->reconnect_delay_max : *backoff * 2;
+        }
+        if (!up) log_warn("link", "%s", d->why);
+        client_t *cl = d->by ? server_find_by_conn_id(srv, d->by) : NULL;
+        if (cl) {
+            char m[700];
+            if (up) snprintf(m, sizeof m, "Connected to %s", d->name);
+            else snprintf(m, sizeof m, "Not connected to %s: %s", d->name, d->why);
+            notice_self(srv, cl, m);
+        }
+        if (d->lc) { /* never became a link */
+            SSL_free(d->lc->ssl);
+            if (d->lc->fd >= 0) close(d->lc->fd);
+            free(d->lc);
+        }
+        OPENSSL_cleanse(d->hello, sizeof d->hello);
+        free(d);
+    }
+}
+
+void link_dial_wait(server_t *srv, int ms) {
+    struct pollfd pfd = {.fd = worker_wake_fd(), .events = POLLIN};
+    while (g_dials && g_dials->started && poll(&pfd, 1, ms) > 0) { worker_drain_wake(); link_dial_collect(srv); }
+}
+
+int link_dial_peers(server_t *srv, int force, const char *only_name, uint64_t by) {
     if (!srv->cfg.links.enabled || strcmp(srv->cfg.links.mode, "hub") == 0) return 0;
-    int up_count = 0;
-    time_t now = time(NULL);
+    int n = 0;
     for (int i = 0; i < srv->cfg.links.n_peers; i++) {
         cfg_link_peer_t *p = &srv->cfg.links.peers[i];
         if (!p->host[0] || (only_name && strcasecmp(only_name, p->name) != 0) || peer_is_linked(srv, p)) continue;
-        if (!force && now < srv->dial[i].next) continue;
-        if (dial_peer(srv, i) == 0) {
-            srv->dial[i].backoff = srv->cfg.links.reconnect_delay;
-            srv->dial[i].next = 0;
-            up_count++;
-        } else {
-            if (srv->dial[i].backoff <= 0) srv->dial[i].backoff = srv->cfg.links.reconnect_delay;
-            srv->dial[i].next = now + (time_t)srv->dial[i].backoff;
-            srv->dial[i].backoff = srv->dial[i].backoff * 2 > srv->cfg.links.reconnect_delay_max
-                                       ? srv->cfg.links.reconnect_delay_max : srv->dial[i].backoff * 2;
+        if (netsync_find_name(srv, p->name)) continue; /* reachable through another server: a second way there would be a loop */
+        dial_t *d = g_dials;
+        while (d && strcasecmp(d->name, p->name) != 0) d = d->next;
+        if (d) { /* queued or under way: this oper hears how it ends */
+            if (by) { d->by = by; n++; }
+            continue;
         }
+        if (force || time(NULL) >= srv->dial[i].next) n += dial_queue(srv, p, by);
     }
-    return up_count;
+    dial_next(srv);
+    return n;
 }
 
-void link_leaf_tick(server_t *srv) { if (srv->cfg.links.autoconnect) link_dial_peers(srv, 0, NULL); }
+void link_leaf_tick(server_t *srv) { if (srv->cfg.links.autoconnect) link_dial_peers(srv, 0, NULL, 0); else dial_next(srv); }
 
 /* ponytail: fixed, not a config knob -- only pre-configured peers (n_peers,
  * checked at handshake time) are ever supposed to reach this listener, so a
@@ -781,6 +874,19 @@ void link_svc_rehash(server_t *srv) {
         if (lc->watch_users && !lc->closing) link_forward_line(lc, "SVCREHASH");
 }
 
+/* Turns away a peer whose credentials were good: logged, told to our opers and to the peer. It never was a link, so link_reap doesn't call it lost. */
+static int refuse_link(server_t *srv, link_conn_t *lc, const char *why, const char *error) {
+    char m[400];
+    snprintf(m, sizeof m, "Link with %s refused: %s", lc->peer_name, why);
+    log_warn("link", "%s", m);
+    server_notify_opers(srv, m);
+    link_forward_line(lc, error);
+    lc->authenticated = 0;
+    lc->peer_name[0] = '\0';
+    link_close(srv, lc);
+    return -1;
+}
+
 /* Returns -1 if `lc` was closed while handling this line, so the caller
  * (link_handle_readable) stops processing further lines from it. */
 static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
@@ -811,8 +917,10 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
                 if (strcmp(p->name, name) == 0) { matched = p; known = 1; break; }
             }
             int ok = 0;
-            if (matched && matched->fingerprint[0] && !fingerprint_ok(lc, name, matched->fingerprint)) {
-                matched = NULL; /* fingerprint_ok logged why */
+            char why[400];
+            if (matched && matched->fingerprint[0] && !fingerprint_ok(lc, name, matched->fingerprint, why, sizeof why)) {
+                log_warn("link", "%s", why);
+                matched = NULL;
             } else if (matched && matched->password_hash[0] && link_verify_throttled(lc->ip)) {
                 log_warn("link", "rejected link handshake from '%s': too many recent password checks from %s", name, lc->ip);
             } else if (matched) {
@@ -842,6 +950,7 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
                 log_warn("link", "rejected link handshake from '%s' (%s)", name,
                          known ? "bad password or certificate, not from an allowed address, or already linked"
                                : "no [[links.peers]] entry has that name");
+                link_forward_line(lc, "ERROR :Link refused: no entry for this name, wrong password, certificate or address, or already linked (see the log there)");
                 link_close(srv, lc);
                 return -1;
             }
@@ -849,14 +958,18 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
             lc->authenticated = 1;
             if (lc->peer_capab_sekurnet && msg.nparams >= 4) { /* a server link: answer in kind, then burst */
                 const char *sid = msg.params[2];
-                if (!netsync_valid_sid(sid)) { link_forward_line(lc, "ERROR :Bad SID"); link_close(srv, lc); return -1; }
+                if (!netsync_valid_sid(sid)) return refuse_link(srv, lc, "its SID is not a digit and two of 0-9 A-Z", "ERROR :Bad SID");
                 if (netsync_find_sid(srv, sid) || netsync_find_name(srv, name)) { /* refuse before answering, or the dialer thinks it's up */
-                    log_warn("netsync", "refusing link to '%s' (%s): name or SID already on the network", name, sid);
-                    link_forward_line(lc, "ERROR :Server or SID already exists on this network");
+                    char why[100];
+                    snprintf(why, sizeof why, "its name or SID (%s) is already on the network", sid);
+                    return refuse_link(srv, lc, why, "ERROR :Server or SID already exists on this network");
+                }
+                if (netsync_check_peer(srv, lc, name) != 0) { /* told our opers why */
+                    link_forward_line(lc, "ERROR :Incompatible link protocol");
+                    lc->authenticated = 0; lc->peer_name[0] = '\0';
                     link_close(srv, lc);
                     return -1;
                 }
-                if (netsync_check_peer(srv, lc, name) != 0) { link_forward_line(lc, "ERROR :Incompatible link protocol"); link_close(srv, lc); return -1; }
                 char capab[200];
                 netsync_capab_line(srv, capab, sizeof capab);
                 link_forward_line(lc, capab);
@@ -871,6 +984,10 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
                 if (netsync_link_up(srv, lc, name, sid, msg.params[3]) != 0) { link_close(srv, lc); return -1; }
                 return 0;
             }
+            /* Anything else is a services link, which can do everything (SVSOPER, KILL, MODE): not with the password of a server whose opers are limited. */
+            if (netsync_opers_limited(srv, lc))
+                return refuse_link(srv, lc, "it linked as a services daemon, but its [[links.peers]] entry limits its opers (oper_scope, oper_deny)",
+                                   "ERROR :This entry is for a server with limited opers, not for services");
             char resp[300];
             const char *rp[] = {srv->cfg.server.name, "1"};
             irc_build(resp, sizeof resp, NULL, 0, NULL, "SERVER", rp, 2, "sekurircd-c link");
@@ -1078,8 +1195,9 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
             char (*masks)[256] = calloc((size_t)total, sizeof *masks);
             if (!masks) continue;
             for (int i = 0; i < total; i++) snprintf(masks[i], sizeof masks[i], "%s", lists[li]->masks[i]);
-            for (int i = 0; i < total; i += 12) {
-                int k = total - i < 12 ? total - i : 12;
+            int step = srv->cfg.limits.modes_per_command; /* (at most 12) cmd_apply_channel_mode stops there: twelve at a time left half of them in place */
+            for (int i = 0; i < total; i += step) {
+                int k = total - i < step ? total - i : step;
                 char lm[16] = "-";
                 const char *la[12];
                 for (int j = 0; j < k; j++) { lm[1 + j] = "beI"[li]; la[j] = masks[i + j]; }

@@ -414,6 +414,7 @@ void cmd_rename(server_t *srv, client_t *cl, irc_message_t *msg) {
     irc_casefold(ncf, sizeof ncf, newname);
     channel_t *clash = irc_valid_channel(newname, srv->cfg.limits.channel_length) ? server_find_channel(srv, newname) : NULL;
     if (!irc_valid_channel(newname, srv->cfg.limits.channel_length)) { code = "CANNOT_RENAME"; desc = "That is not a valid channel name"; }
+    else if (!strcmp(newname, chan->name)) { code = "CANNOT_RENAME"; desc = "The channel already has that name"; } /* another case of it is a change */
     else if (clash && clash != chan) { code = "CHANNEL_NAME_IN_USE"; desc = "A channel with that name already exists"; }
     else if (chan->modes & CMODE_R) { code = "CANNOT_RENAME"; desc = "A registered channel can't be renamed"; }
     else if (srv->cfg.debug_channel.enabled) {
@@ -1413,19 +1414,10 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
 
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
-    const char *outp[18];
-    outp[0] = chan->name;
-    outp[1] = outflags;
-    int total = 2;
-    for (int i = 0; i < n_outparams && total < 18; i++) outp[total++] = outparams[i];
-    char line[510];
-    if (irc_build(line, sizeof line, NULL, 0, prefix, "MODE", outp, total, NULL) >= 0)
-        server_broadcast_channel(chan, line, NULL);
-    { /* the rest of the network gets the same change (rank-mode arguments travel as UIDs) */
-        const char *wire_args[8];
-        for (int i = 0; i < n_outparams && i < 8; i++) wire_args[i] = outparams[i];
-        netsync_chan_mode(srv, chan, cl, outflags, wire_args, n_outparams < 8 ? n_outparams : 8);
-    }
+    const char *outp[16];
+    for (int i = 0; i < n_outparams; i++) outp[i] = outparams[i];
+    server_tell_modes(chan, prefix, outflags, outp, n_outparams, 16);
+    netsync_chan_mode(srv, chan, cl, outflags, outp, n_outparams); /* the rest of the network gets the same change (rank-mode arguments travel as UIDs) */
     log_info("chan", "%s set %s %s", cl->nick, chan->name, outflags);
 }
 

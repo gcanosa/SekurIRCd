@@ -23,10 +23,12 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -994,6 +996,24 @@ static void test_proc_stats(void) {
  * with a few hundred letters then wrote every one of them into a 64-byte
  * stack array -- reachable by any channel operator, and creating a channel
  * makes you one. */
+static void test_channel_mode_piece(void) {
+    const char *args[] = {"m0", "m1", "m2", "key", "9"}, *modes = "+bnb-b+k-tl+l", *out[2];
+    char sign = '+', flags[64];
+    int ai = 0, n;
+    /* two arguments a line; a letter without one goes along, "-l" takes none, "+l" does */
+    static const char *const want[][3] = {{"+bnb", "m0", "m1"}, {"-b+k-tl", "m2", "key"}, {"+l", "9", NULL}};
+    for (int i = 0; i < 3; i++) {
+        assert(channel_mode_piece(&modes, &sign, args, 5, &ai, 2, 100, flags, sizeof flags, out, &n) > 0);
+        assert(strcmp(flags, want[i][0]) == 0 && n == (want[i][2] ? 2 : 1) && strcmp(out[0], want[i][1]) == 0);
+        assert(!want[i][2] || strcmp(out[1], want[i][2]) == 0);
+    }
+    assert(channel_mode_piece(&modes, &sign, args, 5, &ai, 2, 100, flags, sizeof flags, out, &n) == 0);
+    /* by size: one argument at least, however little room */
+    modes = "-bb"; sign = '+'; ai = 0;
+    assert(channel_mode_piece(&modes, &sign, args, 5, &ai, 2, 3, flags, sizeof flags, out, &n) == 1 && strcmp(flags, "-b") == 0 && n == 1);
+    assert(channel_mode_piece(&modes, &sign, args, 5, &ai, 2, 0, flags, sizeof flags, out, &n) == 1 && strcmp(flags, "-b") == 0 && strcmp(out[0], "m1") == 0);
+}
+
 static void test_channel_mode_string_cannot_overflow(void) {
     log_config_t lcfg = {0};
     lcfg.enabled = 0;
@@ -1559,6 +1579,7 @@ int main(void) {
     RUN(test_config_ipv6_glob_padding);
     RUN(test_connect_flood_throttle);
     RUN(test_eline_address_and_unzline_flood_reset);
+    RUN(test_channel_mode_piece);
     RUN(test_channel_mode_string_cannot_overflow);
     RUN(test_line_mask_hits);
     RUN(test_spam_config_defaults_and_template);

@@ -236,10 +236,12 @@ static void send_burst(server_t *srv, link_conn_t *lc) {
     /* 3. channels: modes, members, lists, topic */
     channel_t *c, *ctmp;
     HASH_ITER(hh, srv->channels, c, ctmp) {
-        int theirs = 0, ours = 0;
+        int ours = 0;
         member_t *m, *mt;
-        HASH_ITER(hh, c->members, m, mt) { if (m->client->nserver && m->client->nserver->route == lc) theirs++; else ours++; }
-        if (!ours) continue; /* every member is already on their side -- they have the channel */
+        HASH_ITER(hh, c->members, m, mt) if (!m->client->nserver || m->client->nserver->route != lc) ours++;
+        /* No member of ours: they are all on their side, and it has the channel. But an empty +P one goes too -- a server that didn't know
+         * it made a new channel for its first user, who walked past +i and the key there and had ops only that server saw. */
+        if (!ours && (c->members || !(c->modes & CMODE_PERM))) continue;
         char ts[24], modestr[360];
         snprintf(ts, sizeof ts, "%ld", (long)c->created);
         channel_modes_string(c, modestr, sizeof modestr);
@@ -265,7 +267,7 @@ static void send_burst(server_t *srv, link_conn_t *lc) {
             if (members[0]) strncat(members, " ", sizeof members - strlen(members) - 1);
             strncat(members, tok, sizeof members - strlen(members) - 1);
         }
-        if (members[0]) {
+        if (members[0] || !ours) {
             const char *p[14] = {ts, c->name};
             for (int i = 0; i < nm; i++) p[2 + i] = margs[i];
             irc_build(line, sizeof line, NULL, 0, self_sid(srv), "SJOIN", p, 2 + nm, members);
@@ -299,7 +301,6 @@ static void send_burst(server_t *srv, link_conn_t *lc) {
             irc_build(line, sizeof line, NULL, 0, self_sid(srv), "TB", p, 3, c->topic);
             send_link(lc, line);
         }
-        (void)theirs;
     }
     /* 4. global lines */
     for (kline_entry_t *k = srv->klines; k; k = k->next) {
@@ -499,6 +500,12 @@ static const cfg_link_peer_t *peer_cfg(server_t *srv, const link_conn_t *lc) {
 static int limited_link(server_t *srv, const link_conn_t *lc) {
     const cfg_link_peer_t *p = peer_cfg(srv, lc);
     return p && !p->host[0] && p->oper_local;
+}
+
+/* Does this link's block (the accepting side's) take anything from that server's opers: oper_scope = "local" or oper_deny? */
+int netsync_opers_limited(server_t *srv, const link_conn_t *lc) {
+    const cfg_link_peer_t *p = peer_cfg(srv, lc);
+    return p && !p->host[0] && (p->oper_local || p->oper_deny);
 }
 
 /* [[links.peers]] introduces / leaf: may `name` appear behind this link? (The peer itself is not asked: it is who the link is with.) */
@@ -1044,7 +1051,8 @@ void netsync_broadcast_rank_modes(channel_t *chan, const char *source, char sign
     }
 }
 
-/* Sets channel state from a "+modes args..." string directly (no broadcast). replace=1 clears the flags first. */
+/* Sets channel state from a "+modes args..." string directly (no broadcast). replace=1 clears the flags first; without it both sides keep
+ * the same one of two different values (as TS6 does: the greater), or each would take the other's key and limit. */
 void netsync_set_state_modes(channel_t *chan, const char *modes, const char **args, int nargs, int replace) {
     if (replace) {
         chan->modes = 0;
@@ -1061,16 +1069,63 @@ void netsync_set_state_modes(channel_t *chan, const char *modes, const char **ar
         const char *a = ai < nargs ? args[ai++] : NULL;
         if (!a) break;
         switch (*c) {
-            case 'k': snprintf(chan->key, sizeof chan->key, "%s", a); chan->modes |= CMODE_K; break;
-            case 'l': chan->limit = atoi(a); if (chan->limit > 0) chan->modes |= CMODE_L; break;
-            case 'f': channel_set_flood(chan, a); break;
-            case 'j': { int n, s; if (sscanf(a, "%d:%d", &n, &s) == 2) { chan->jt_joins = n; chan->jt_secs = s; chan->modes |= CMODE_JTHROT; } break; }
-            case 'L': snprintf(chan->redirect, sizeof chan->redirect, "%s", a); chan->modes |= CMODE_REDIRECT; break;
+            case 'k':
+                if ((chan->modes & CMODE_K) && strcmp(chan->key, a) >= 0) break;
+                snprintf(chan->key, sizeof chan->key, "%s", a); chan->modes |= CMODE_K; break;
+            case 'l':
+                if ((chan->modes & CMODE_L) && chan->limit >= atoi(a)) break;
+                chan->limit = atoi(a); if (chan->limit > 0) chan->modes |= CMODE_L; break;
+            case 'f': {
+                char have[100];
+                if (chan->modes & CMODE_FLOOD) { channel_flood_param(chan, have, sizeof have); if (strcmp(have, a) >= 0) break; }
+                channel_set_flood(chan, a); break;
+            }
+            case 'j': {
+                int n, s;
+                if (sscanf(a, "%d:%d", &n, &s) != 2) break;
+                if ((chan->modes & CMODE_JTHROT) && (chan->jt_joins > n || (chan->jt_joins == n && chan->jt_secs >= s))) break;
+                chan->jt_joins = n; chan->jt_secs = s; chan->modes |= CMODE_JTHROT; break;
+            }
+            case 'L':
+                if ((chan->modes & CMODE_REDIRECT) && strcmp(chan->redirect, a) >= 0) break;
+                snprintf(chan->redirect, sizeof chan->redirect, "%s", a); chan->modes |= CMODE_REDIRECT; break;
         }
     }
 }
 
-/* We lost a channel-TS comparison: drop our modes, lists and member ranks, telling our local members. */
+/* Tells our local members what a burst added to the channel: the modes it has now that aren't in `was` (channel_modes_string texts). */
+static void tell_gained_modes(channel_t *chan, const char *source, const char *was) {
+    char text[2][360], gained[64] = "+";
+    const char *val[2][128] = {{0}}, *args[8];
+    int n = 0;
+    snprintf(text[0], sizeof text[0], "%s", was);
+    channel_modes_string(chan, text[1], sizeof text[1]);
+    for (int i = 0; i < 2; i++) { /* letter -> its argument, "" for one without */
+        char *save = NULL, *flags = strtok_r(text[i], " ", &save);
+        for (const char *c = flags ? flags + 1 : ""; *c; c++) {
+            const char *a = strchr("klLfj", *c) ? strtok_r(NULL, " ", &save) : "";
+            val[i][*c & 127] = a ? a : "";
+        }
+    }
+    for (int c = 'A'; c <= 'z'; c++) {
+        if (!val[1][c] || (val[0][c] && strcmp(val[0][c], val[1][c]) == 0)) continue;
+        strncat(gained, ((char[]){(char)c, 0}), sizeof gained - strlen(gained) - 1);
+        if (val[1][c][0]) args[n++] = val[1][c];
+    }
+    server_tell_modes(chan, source, gained, args, n, 6);
+}
+
+/* "+bbb a b c" (or -b, +e, +I...) for `n` masks of one list, six to a line. */
+static void tell_masks(channel_t *chan, const char *source, char sign, char letter, const char *const *masks, int n) {
+    for (int i = 0; i < n; i += 6) {
+        int k = n - i < 6 ? n - i : 6;
+        char modes[8] = {sign};
+        memset(modes + 1, letter, (size_t)k);
+        server_tell_modes(chan, source, modes, masks + i, k, 6);
+    }
+}
+
+/* We lost a channel-TS comparison: drop our modes, lists, topic and member ranks, telling our local members. */
 static void reset_channel_for_ts(server_t *srv, channel_t *chan) {
     char letters[64];
     const char *args[64];
@@ -1081,7 +1136,9 @@ static void reset_channel_for_ts(server_t *srv, channel_t *chan) {
         static const char ltr[5] = {'q', 'a', 'o', 'h', 'v'};
         n = 0;
         HASH_ITER(hh, chan->members, m, tmp) {
-            if ((m->rank & bits[pass]) && n < 64) { letters[n] = ltr[pass]; args[n] = m->client->nick; n++; }
+            if (!(m->rank & bits[pass])) continue;
+            letters[n] = ltr[pass]; args[n] = m->client->nick;
+            if (++n == 64) { netsync_broadcast_rank_modes(chan, srv->self_srv->name, '-', letters, args, n); n = 0; }
         }
         if (n) netsync_broadcast_rank_modes(chan, srv->self_srv->name, '-', letters, args, n);
     }
@@ -1105,10 +1162,24 @@ static void reset_channel_for_ts(server_t *srv, channel_t *chan) {
         irc_build(line, sizeof line, NULL, 0, srv->self_srv->name, "MODE", p, 2 + np, NULL);
         server_broadcast_channel(chan, line, NULL);
     }
-    masklist_free(&chan->bans);
-    masklist_free(&chan->exceptions);
-    masklist_free(&chan->invex);
-    chan->bans.gen++; chan->exceptions.gen++; chan->invex.gen++;
+    masklist_t *lists[3] = {&chan->bans, &chan->exceptions, &chan->invex};
+    for (int li = 0; li < 3; li++) {
+        for (int i = 0; i < lists[li]->n; i += 6) {
+            const char *mk[6];
+            int k = 0;
+            for (; k < 6 && i + k < lists[li]->n; k++) mk[k] = lists[li]->masks[i + k];
+            tell_masks(chan, srv->self_srv->name, '-', "beI"[li], mk, k);
+        }
+        masklist_free(lists[li]);
+        lists[li]->gen++;
+    }
+    if (chan->topic[0]) { /* theirs, if they have one, follows as a TB: whoever made the channel again during a split doesn't choose it */
+        char line[200];
+        irc_build(line, sizeof line, NULL, 0, srv->self_srv->name, "TOPIC", (const char *[]){chan->name}, 1, "");
+        server_broadcast_channel(chan, line, NULL);
+        chan->topic[0] = chan->topic_setter[0] = '\0';
+        chan->topic_time = 0;
+    }
 }
 
 static void handle_sjoin(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
@@ -1128,6 +1199,7 @@ static void handle_sjoin(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
      * (treat it as the same age as ours, or now for a channel we don't have). */
     if (ts <= 0) ts = chan ? (long)chan->created : (long)time(NULL);
     int keep_ranks = 1;
+    char was[360] = "+"; /* what our members have been told of the modes */
     int vet = 0; /* 1: ChanServ vets every rank once the members are in (a channel new to us); 2: just the merged ones */
     if (!chan) {
         chan = server_get_or_create_channel(srv, name);
@@ -1142,11 +1214,14 @@ static void handle_sjoin(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
         netsync_set_state_modes(chan, modes, margs, nm, 1); /* may have lost +r/MLOCK: SVCNEW puts them back */
         vet = 1;
     } else if (ts == chan->created) { /* same age: merge */
+        channel_modes_string(chan, was, sizeof was);
         netsync_set_state_modes(chan, modes, margs, nm, 0);
         vet = 2;
     } else { /* ours is older: their modes are ignored and their members arrive without ranks */
         keep_ranks = 0;
     }
+    if (keep_ranks) tell_gained_modes(chan, from->name, was);
+    snprintf(lc->sjoin_lost, sizeof lc->sjoin_lost, "%s", keep_ranks ? "" : name); /* its topic loses too (handle_tb) */
 
     char letters[64];
     const char *args[64];
@@ -1165,10 +1240,16 @@ static void handle_sjoin(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
         if (!m) continue;
         server_attach_membership(u, chan);
         m->rank = keep_ranks ? rank : 0;
+        if ((chan->modes & CMODE_DELAYJOIN) && !m->rank) m->hidden = 1; /* +D holds in a burst too */
         cmd_announce_join(chan, u);
         joined[nj].c = u;
         joined[nj].rank = m->rank;
         nj++;
+    }
+    if (!nj && !channel_member_count(chan) && !(chan->modes & CMODE_PERM)) { /* nobody it lists got in (they lost a nick collision): kept, it was an
+                                                                              * empty channel for good, and the next to join it got no ops */
+        server_maybe_drop_channel(srv, chan);
+        vet = 0;
     }
     static const int bits[5] = {RANK_OWNER, RANK_ADMIN, RANK_OP, RANK_HALFOP, RANK_VOICE};
     static const char ltr[5] = {'q', 'a', 'o', 'h', 'v'};
@@ -1203,9 +1284,12 @@ static void handle_bmask(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
         masklist_t *ml = kind == 'b' ? &chan->bans : kind == 'e' ? &chan->exceptions : kind == 'I' ? &chan->invex : NULL;
         if (ml) {
             char copy[800];
+            const char *added[sizeof copy / 2];
+            int n = 0;
             snprintf(copy, sizeof copy, "%s", msg->params[3]);
             char *save = NULL;
-            for (char *m = strtok_r(copy, " ", &save); m; m = strtok_r(NULL, " ", &save)) masklist_add(ml, m);
+            for (char *m = strtok_r(copy, " ", &save); m; m = strtok_r(NULL, " ", &save)) if (masklist_add(ml, m) == 0) added[n++] = m;
+            tell_masks(chan, from->name, '+', kind, added, n);
         }
     }
     char fl[1000];
@@ -1219,7 +1303,7 @@ static void handle_tb(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (!from && msg->prefix && lc->nserver && strcmp(msg->prefix, lc->nserver->sid) == 0) from = lc->nserver;
     if (!from || msg->nparams < 4) return;
     channel_t *chan = server_find_channel(srv, msg->params[0]);
-    if (chan) {
+    if (chan && strcasecmp(lc->sjoin_lost, chan->name) != 0) { /* not from a channel younger than ours, whose SJOIN just lost */
         long ts = atol(msg->params[1]);
         /* The newer topic wins, so one changed during a netsplit survives the relink (it used to revert to the older one).
          * Same second: the text decides, so both sides still pick the same one. */
@@ -1245,6 +1329,7 @@ static void handle_join(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (!u || msg->nparams < 2) return;
     long ts = atol(msg->params[0]);
     const char *name = msg->params[1];
+    if (!irc_valid_channel(name, 50)) return;
     channel_t *chan = server_find_channel(srv, name);
     int is_new = !chan;
     if (!chan) {
@@ -1421,11 +1506,9 @@ static void handle_mode(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
         }
         outflags[of] = '\0';
         if (of > 1) {
-            char line[900];
-            const char *p[10] = {chan->name, outflags};
-            for (int i = 0; i < nout; i++) p[2 + i] = outparams[i];
-            irc_build(line, sizeof line, NULL, 0, prefix, "MODE", p, 2 + nout, NULL);
-            server_broadcast_channel(chan, line, NULL);
+            const char *p[8];
+            for (int i = 0; i < nout; i++) p[i] = outparams[i];
+            server_tell_modes(chan, prefix, outflags, p, nout, 8);
         }
     }
     char fl[900];
@@ -1745,6 +1828,7 @@ static void handle_svcrelay(server_t *srv, link_conn_t *lc, irc_message_t *msg) 
     if (irc_parse_line(buf, &m) != 0) return;
     if (!strcmp(m.command, "SVSOPER") || !strcmp(m.command, "SVSHOST")) { /* makes an oper / sets a host: only the server that runs services may say it, not just any linked server */
         netserver_t *from = src_server(srv, lc, msg->prefix);
+        if (m.command[3] == 'O' && netsync_opers_limited(srv, lc)) { scope_deny(srv, lc, NULL, "SVSOPER"); return; } /* a server whose opers are limited makes none here */
         if (!from || strcasecmp(from->name, services_home(srv)) != 0) {
             log_warn("netsync", "%s relayed by %s refused: services do not run there", m.command, from ? from->name : lc->peer_name);
             return;
@@ -1758,7 +1842,8 @@ static void handle_rename(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (!u || msg->nparams < 2) return;
     channel_t *chan = server_find_channel(srv, msg->params[0]);
     const char *reason = msg->nparams > 2 ? msg->params[msg->nparams - 1] : "No reason";
-    if (chan && !server_find_channel(srv, msg->params[1])) cmd_channel_rename_apply(srv, chan, u, msg->params[1], reason);
+    channel_t *clash = server_find_channel(srv, msg->params[1]);
+    if (chan && (!clash || (clash == chan && strcmp(chan->name, msg->params[1]) != 0) /* only its case changes */) && irc_valid_channel(msg->params[1], 50)) cmd_channel_rename_apply(srv, chan, u, msg->params[1], reason);
     char fl[500];
     irc_build(fl, sizeof fl, NULL, 0, u->uid, "RENAME", (const char *[]){msg->params[0], msg->params[1]}, 2, reason);
     flood(srv, lc, fl);
@@ -2072,21 +2157,21 @@ void netsync_chan_topic(server_t *srv, channel_t *chan, client_t *setter, const 
 
 void netsync_chan_mode(server_t *srv, channel_t *chan, client_t *setter, const char *modes, const char **args, int nargs) {
     if (!netsync_has_links(srv)) return;
-    char line[900];
+    char line[900], flags[64], sign = '+';
     const char *src = (setter && setter->uid[0]) ? setter->uid : self_sid(srv);
-    const char *p[14] = {chan->name, modes};
-    int np = 2, ai = 0;
-    char sign = '+';
-    for (const char *c = modes; *c && np < 14; c++) {
-        if (*c == '+' || *c == '-') { sign = *c; continue; }
-        int takes = strchr("kbeIohvqa", *c) != NULL || (sign == '+' && strchr("lfjL", *c) != NULL);
-        if (!takes || ai >= nargs) continue;
-        const char *a = args[ai++];
-        if (strchr("ohvqa", *c)) { client_t *t = server_find_user(srv, a); if (t && t->uid[0]) a = t->uid; } /* nicks -> UIDs on the wire */
-        p[np++] = a;
+    const char *p[2 + 8] = {chan->name, flags};
+    int ai = 0, n;
+    while (channel_mode_piece(&modes, &sign, args, nargs, &ai, 8 /* what handle_mode reads */, 600, flags, sizeof flags, p + 2, &n)) {
+        int k = 0;
+        char s = '+';
+        for (const char *c = flags; *c && k < n; c++) { /* nicks -> UIDs on the wire */
+            if (*c == '+' || *c == '-') { s = *c; continue; }
+            if (strchr("ohvqa", *c)) { client_t *t = server_find_user(srv, p[2 + k]); if (t && t->uid[0]) p[2 + k] = t->uid; }
+            if (strchr("kbeIohvqa", *c) || (s == '+' && strchr("lfjL", *c))) k++;
+        }
+        irc_build(line, sizeof line, NULL, 0, src, "MODE", p, 2 + n, NULL);
+        flood(srv, NULL, line);
     }
-    irc_build(line, sizeof line, NULL, 0, src, "MODE", p, np, NULL);
-    flood(srv, NULL, line);
 }
 
 void netsync_chan_rename(server_t *srv, channel_t *chan, client_t *cl, const char *oldname, const char *reason) {

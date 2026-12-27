@@ -147,6 +147,7 @@ void netsync_user_detach(struct server *srv, struct client *cl);
 void netsync_resume_kill(struct server *srv, struct client *target);
 /* Channel state straight from a "+modes args..." string (no broadcast; replace=1 clears first), and ":source MODE"
  * lines giving/taking ranks shown to the channel's local members. */
+int netsync_opers_limited(struct server *srv, const struct link_conn *lc);
 void netsync_set_state_modes(struct channel *chan, const char *modes, const char **args, int nargs, int replace);
 void netsync_broadcast_rank_modes(struct channel *chan, const char *source, char sign, const char letters[], const char *args[], int n);
 void netsync_wallops(struct server *srv, struct client *from, const char *verb, const char *text); /* WALLOPS / GLOBOPS */

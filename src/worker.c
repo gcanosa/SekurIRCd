@@ -105,6 +105,12 @@ void worker_drain_wake(void) {
     while (read(g_wake[0], buf, sizeof buf) > 0) {}
 }
 
+void worker_wake(void) {
+    pthread_mutex_lock(&g_rmutex); /* worker_pool_stop may be closing the pipe under a thread it doesn't join */
+    if (g_wake[1] >= 0 && write(g_wake[1], "", 1) < 0) { /* EAGAIN: pipe already full of wakeups -- fine */ }
+    pthread_mutex_unlock(&g_rmutex);
+}
+
 static void push_result(const job_result_t *r) {
     pthread_mutex_lock(&g_rmutex);
     int next = (g_result_tail + 1) % RESULT_RING;
@@ -113,7 +119,7 @@ static void push_result(const job_result_t *r) {
         g_result_tail = next;
     }
     pthread_mutex_unlock(&g_rmutex);
-    if (write(g_wake[1], "", 1) < 0) { /* EAGAIN: pipe already full of wakeups -- fine */ }
+    worker_wake();
 }
 
 int worker_poll_results(job_result_t *out, int max) {
@@ -547,7 +553,9 @@ void worker_pool_stop(void) {
     }
     g_qtail = NULL;
     g_qlen = 0;
+    pthread_mutex_lock(&g_rmutex);
     for (int i = 0; i < 2; i++) if (g_wake[i] >= 0) { close(g_wake[i]); g_wake[i] = -1; }
+    pthread_mutex_unlock(&g_rmutex);
 }
 
 int worker_submit(const job_t *job) {

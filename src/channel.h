@@ -212,5 +212,10 @@ void channel_invite_remove(channel_t *chan, const char *casefold_nick); /* calle
 /* The CMODE_* bit for a flag-only channel mode letter (n i p t s m z r P C T S V Q N R O M c D u G), or 0. */
 unsigned int channel_flag_bit(char letter);
 void channel_modes_string(channel_t *chan, char *out, size_t outsz);
+/* Takes the next piece off a mode change ("+bb-o" and its arguments): at most `maxargs` of them, in `room` bytes. *modes, *sign and *argi move
+ * on; `flags` gets the piece's own signs and letters, `out` its *nout arguments. Returns its letters, 0 = nothing left. One MODE line per piece:
+ * irc_build gives up on a line that doesn't fit, and a server reads no more than 8 arguments from one. */
+int channel_mode_piece(const char **modes, char *sign, const char *const *args, int nargs, int *argi, int maxargs, size_t room,
+                       char *flags, size_t flagsz, const char **out, int *nout);
 
 #endif /* SEKURIRCD_CHANNEL_H */

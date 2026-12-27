@@ -2045,10 +2045,10 @@ int net_run(server_t *srv) {
     if (srv->link_listen_fd >= 0) { snprintf(srv->bound_link.bind, sizeof srv->bound_link.bind, "%s", srv->cfg.links.bind); srv->bound_link.port = srv->cfg.links.port; }
     apply_v6_listeners(srv);
     apply_extra_listeners(srv, 0);
-    /* Restore first: dial_peer sends our burst before returning, so a leaf that dialed first introduced none of its
-     * restored sessions to the hub (it said "No such nick" for them until the next relink). */
+    /* Restore first: a link sends our burst as it comes up, so a leaf that dialed first introduced none of its restored
+     * sessions to the hub (it said "No such nick" for them until the next relink). */
     alwayson_restore(srv);
-    if (srv->cfg.links.autoconnect) link_dial_peers(srv, 1, NULL); /* every dial-out peer, now (later attempts back off per peer in link_leaf_tick) */
+    if (srv->cfg.links.autoconnect && link_dial_peers(srv, 1, NULL, 0)) link_dial_wait(srv, 2000); /* every dial-out peer, now (later attempts back off per peer in link_leaf_tick) */
     server_install_debug_log_hook(srv);
     if (net_ready_hook) net_ready_hook();
     time_t last_tick = time(NULL);
@@ -2182,7 +2182,7 @@ int net_run(server_t *srv) {
             }
         }
 
-        if (slot[SL_WAKE].fd < 0 || rc == 0 || woke) drain_worker_results(srv);
+        if (slot[SL_WAKE].fd < 0 || rc == 0 || woke) { drain_worker_results(srv); link_dial_collect(srv); }
 
         time_t now = time(NULL);
         if (now != last_tick) { tick(srv); last_tick = now; }

@@ -248,6 +248,12 @@ def test_cycle_link_is_refused():
         probe = n.client("a", "cyc")
         links = [l for l in probe.say("LINKS", 0.6) if " 364 " in l]
         assert len(links) == 3, links  # still exactly three servers, the loop link was dropped
+        for s in "abc": assert " lost" not in n[s].output() and "closed" not in "".join(l for l in n[s].output().splitlines() if " link: link '" in l), s  # and it cost nobody a link
+        n["b"].stop()  # the way there is gone: c takes its second uplink
+        c = n.client("c", "spare")
+        for _ in range(30):
+            if any(" 364 " in l and "a.test.net" in l for l in c.say("LINKS", 0.5)): break
+        else: raise AssertionError("c did not dial a: " + n["c"].output()[-600:])
     finally:
         n.stop()
 

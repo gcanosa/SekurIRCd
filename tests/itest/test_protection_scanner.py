@@ -91,7 +91,9 @@ def test_protect_scan_tells_the_oper_the_result():
     with server([f"http:{free_port()}"]) as s:
         o = s.client("o")
         o.say("OPER boss pw", 0.6)
-        o.send("PROTECT SCAN 127.0.0.1")
-        o.expect(r"Scanning 127\.0\.0\.1 with 1 probe")
+        for _ in range(20):  # connecting started a scan of its own; a refused connect takes 2 s on Windows
+            o.send("PROTECT SCAN 127.0.0.1")
+            if "Not scanning" not in o.expect(r"canning 127\.0\.0\.1"): break
+            time.sleep(0.5)
         o.expect(r"Scan of 127\.0\.0\.1 finished: no open proxy found")
         assert any("Usage: PROTECT" in l for l in o.say("PROTECT NOPE"))

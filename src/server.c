@@ -596,6 +596,16 @@ void server_broadcast_channel(channel_t *chan, const char *line, client_t *excep
     }
 }
 
+void server_tell_modes(channel_t *chan, const char *source, const char *modes, const char *const *args, int nargs, int maxargs) {
+    char sign = '+', flags[64], line[510];
+    const char *p[2 + 16] = {chan->name, flags};
+    size_t fixed = strlen(source) + strlen(chan->name) + strlen(modes) + 10; /* ":source MODE #chan +flags" */
+    int ai = 0, n;
+    while (channel_mode_piece(&modes, &sign, args, nargs, &ai, maxargs < 16 ? maxargs : 16, fixed < sizeof line ? sizeof line - fixed : 0,
+                              flags, sizeof flags, p + 2, &n))
+        if (irc_build(line, sizeof line, NULL, 0, source, "MODE", p, 2 + n, NULL) >= 0) server_broadcast_channel(chan, line, NULL);
+}
+
 void server_send_common_channels(server_t *srv, client_t *cl, const char *line, unsigned int cap) {
     if (!cap) /* NICK and QUIT are the uncapped ones: each channel's history gets them (others are ignored there) */
         for (chan_node_t *n = cl->channels; n; n = n->next) server_history_event(srv, n->chan, line);

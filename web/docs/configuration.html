@@ -284,6 +284,11 @@ fingerprint = "sha256:&lt;the hub's certificate&gt;"</pre>
   checked again, and a rotation shouldn't split the network): <code>/SQUIT</code> it. A hub must keep at least one entry that accepts a leaf: a rehash with none
   is refused and changes nothing. The same rule works on a leaf: remove the hub's entry and its uplink closes and isn't dialed again.</p>
 
+<h3 id="merge">a channel that exists on both sides of a new link</h3>
+<p>After a split, the older channel wins: the younger one drops its modes, bans, ops and topic and takes the older one's, so nobody gets ops or sets the topic by
+  making a channel again while its server is cut off. Two sides that kept the same channel are merged: the modes and bans of both, and where they set a different
+  key, limit, flood, join throttle or redirect, the greater one on every server. The people in the channel are told each change.</p>
+
 <h2 id="introduces">limiting which servers may appear behind a link</h2>
 <p>A linked server may announce whatever is behind it, and its peer accepts that. <code>introduces</code> on a <code>[[links.peers]]</code> entry (either side's) names the servers that may appear behind that peer, as case-insensitive globs; <code>leaf = true</code> says none may. Two hubs, each limiting the other to its own region:</p>
 <pre># on newyork.us.sekurnet.org
@@ -320,7 +325,8 @@ oper_deny  = ["override", "auspex"]   # taken off that leaf's opers, on top of t
   <code>oper_scope</code> can't cover, because a channel is shared by every server, so a limited leaf normally denies it too; <code>auspex</code> hides the
   real hosts and IPs of your users from them.</p>
 <p>What this stops is a leaf's opers and an unmodified leaf. A leaf you don't trust at all can still forge any link traffic: for that, pin its certificate
-  fingerprint (above) or don't link it. <code>oper_scope</code> and <code>oper_deny</code> belong in the hub's entry (the one without <code>host</code>); a
+  fingerprint (above) or don't link it. The entry of a limited leaf is for a server only: nothing can link with it as services, which could make anyone an oper.
+  <code>oper_scope</code> and <code>oper_deny</code> belong in the hub's entry (the one without <code>host</code>); a
   config that sets them next to <code>host</code> is refused. A leaf runs the limits from the moment it links until it hears otherwise, so a dropped link doesn&rsquo;t lift them (a restarted leaf has none until it links).</p>
 
 <h2>file permissions</h2>

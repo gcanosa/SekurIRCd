@@ -68,6 +68,7 @@ void worker_pool_start(void);
  * on the next 1-second poll timeout. Drain it before worker_poll_results. */
 int worker_wake_fd(void);
 void worker_drain_wake(void);
+void worker_wake(void); /* any thread: makes worker_wake_fd() readable (link.c's dials end this way) */
 void worker_pool_stop(void); /* joins all threads; call once, at shutdown */
 /* Queues a job. Returns 0 on success, -1 if the queue is at capacity (or the
  * allocation failed) -- the caller must then clear whatever *_pending flag it
