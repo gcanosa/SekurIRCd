@@ -121,7 +121,7 @@ def render_services(a):
     """services.toml text. Next to the ircd it links on 127.0.0.1; for a hub on another machine it links over TLS."""
     remote = a.get("svc_where", "here") != "here"
     if remote:
-        S = ["# services.toml written by tools/makeconf.py (bin/services: NickServ, ChanServ, MemoServ, GroupServ, HostServ)",
+        S = ["# services.toml written by tools/makeconf.py (bin/services: NickServ, ChanServ, MemoServ, GroupServ, HostServ, BotServ)",
              "# This daemon runs on its own machine and links to the hub over TLS: the link carries every IDENTIFY and SASL password.", "",
              "[link]", "# The hub's link listener ([links] port in its sekurircd.toml), not its client port.",
              f"host = {q(a['hub_host'])}", f"port = {a['link_port']}",
@@ -136,7 +136,7 @@ def render_services(a):
         if a.get("svc_cert"): S += ["# This daemon's own certificate: the hub pins it.", f"cert = {q(a['svc_cert'])}", f"key = {q(a['svc_key'])}"]
         S += [""]
     else:
-        S = ["# services.toml written by tools/makeconf.py (bin/services: NickServ, ChanServ, MemoServ, GroupServ, HostServ)", "",
+        S = ["# services.toml written by tools/makeconf.py (bin/services: NickServ, ChanServ, MemoServ, GroupServ, HostServ, BotServ)", "",
              "[link]", "# The ircd's link listener, not its client port.", 'host = "127.0.0.1"', f"port = {a['link_port']}",
              "# Must match the [[links.peers]] entry in sekurircd.toml, and stay plain here (this side sends it).",
              f"name = {q(a['svc_name'])}", f"password = {q(a['svc_pass'])}", ""]
@@ -150,6 +150,7 @@ def render_services(a):
         S += ["", "[memoserv]", "# Messages left for registered users who are offline (/msg MemoServ HELP).", "enabled = true", "max_memos = 30"]
         S += ["", "[groupserv]", "# Groups of accounts (!staff) for ChanServ access lists (/msg GroupServ HELP).", "enabled = true", "max_groups = 5"]
         S += ["", "[hostserv]", "# Vhosts users request (staff approve) or take from an offer (/msg HostServ HELP).", "enabled = true", "cooldown = \"1d\""]
+        S += ["", "[botserv]", "# Bots staff make and channel owners put in their channels (/msg BotServ HELP).", "enabled = true"]
     S += ["", "[storage]", "# Relative to the directory bin/services runs from.", 'path = "chanserv.json"', "backup_count = 5"]
     return "\n".join(S) + "\n"
 
@@ -288,7 +289,7 @@ def interview_services_only(a):
     if yes("Present a certificate of this daemon's own, so the hub can pin it?", False):
         a["svc_cert"] = ask("Certificate file (relative to services.toml)", "tls/services.crt")
         a["svc_key"] = ask("Key file", "tls/services.key")
-    section("services (NickServ, ChanServ, MemoServ, GroupServ, HostServ)")
+    section("services (NickServ, ChanServ, MemoServ, GroupServ, HostServ, BotServ)")
     a["svc"] = True
     services_options(a)
     a["stats"] = False
@@ -388,7 +389,7 @@ def interview():
     a["email"] = ask("Admin contact email (empty = none)", "")
     a["loglevel"] = LEVELS[pick("Log level", LEVELS, 1)]
 
-    section("services (NickServ, ChanServ, MemoServ, GroupServ, HostServ)")
+    section("services (NickServ, ChanServ, MemoServ, GroupServ, HostServ, BotServ)")
     if a["leaf"]:
         print(dim("  Skipped: a leaf uses its hub's NickServ/ChanServ (and SASL) over the link. A second services daemon\n"
                   "  would be refused by the network."))

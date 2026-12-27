@@ -1,5 +1,5 @@
 # =============================================================================
-#  SekurIRCd services -- NickServ, ChanServ, MemoServ, GroupServ, HostServ (services.toml)
+#  SekurIRCd services -- NickServ, ChanServ, MemoServ, GroupServ, HostServ, BotServ (services.toml)
 # =============================================================================
 #  One process for the whole network: accounts, SASL, nick and channel
 #  registration, memos, groups, account vhosts and network-wide opers. It links to
@@ -21,8 +21,8 @@
 #  [link], the bots' nick/user/host/realname and the database paths need a
 #  restart. A file with a mistake is refused and the running settings stay.
 #
-#  Contents: [link] [chanserv] [nickserv] [memoserv] [groupserv] [hostserv] [[opers]]
-#            [storage]
+#  Contents: [link] [chanserv] [nickserv] [memoserv] [groupserv] [hostserv]
+#            [botserv] [[opers]] [storage]
 #  Related: ../stats/stats.toml (network stats collector, optional)
 # =============================================================================
 
@@ -221,6 +221,30 @@ realname = "Channel Registration Service"
 # [optional] Offer file, relative to this file (restart to change), and its
 # rotating backups (<file>.bak1..N).
 #store_file = "hostserv.json"
+#backup_count = 5
+
+# =============================================================================
+#  [botserv] -- bots for people's channels
+# =============================================================================
+# Staff (as for HostServ) make bots and say who may use them: BOT ADD, BOT
+# ALLOW. A channel's owner ASSIGNs one: it takes ChanServ's place there, takes
+# !op, !kick, !topic..., and can kick for caps, floods or bad words. Needs
+# [nickserv] enabled and a hub as new as services (with an older one there are
+# no bots). /msg BotServ HELP. The nick "botserv" is in the default [security]
+# reserved_nicks, like "hostserv".
+[botserv]
+# [optional] false = no BotServ and no bots (restart to change). ChanServ sits
+# only where it was asked to (ChanServ JOIN), as without BotServ. Bots and
+# channel settings are kept: all is back when it is on again.
+#enabled = true
+# [optional] BotServ's identity (restart to change); host defaults to [chanserv] host.
+#nick = "BotServ"
+#user = "BotServ"
+#host = "services.sekurircd.local"
+#realname = "Channel Bot Service"
+# [optional] Bot file, relative to this file (restart to change), and its
+# rotating backups (<file>.bak1..N).
+#store_file = "botserv.json"
 #backup_count = 5
 
 # =============================================================================

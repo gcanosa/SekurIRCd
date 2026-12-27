@@ -21,8 +21,8 @@
 <div class="wrap docs-layout">
 <aside id="docs-nav" class="docs-nav"></aside>
 <main class="docs">
-<h1>Services: NickServ, ChanServ, MemoServ, GroupServ and HostServ</h1>
-<p><code>bin/services</code> is a separate process. It links to the ircd as an ordinary server peer and introduces four bots:</p>
+<h1>Services: NickServ, ChanServ, MemoServ, GroupServ, HostServ and BotServ</h1>
+<p><code>bin/services</code> is a separate process. It links to the ircd as an ordinary server peer and introduces six bots:</p>
 <ul>
   <li><strong>NickServ</strong>, the network's account service. It owns the account database; every server relays SASL (PLAIN, SCRAM-SHA-256,
     EXTERNAL), <code>REGISTER</code> and <code>PASS</code> logins to it, so all servers share one set of accounts. Without services running there are
@@ -32,6 +32,7 @@
   <li><strong>MemoServ</strong>, memos: messages left for a registered user who is offline, waiting on their account until read
     (<a href="#memoserv">below</a>).</li>
   <li><strong>HostServ</strong>, vhosts users request or take from what you offer (<a href="#hostserv">below</a>).</li>
+  <li><strong>BotServ</strong>, bots you make for people's channels (<a href="#botserv">below</a>).</li>
   <li><strong>GroupServ</strong>, groups of accounts such as <code>!staff</code> that can stand on ChanServ access lists
     (<a href="#groupserv">below</a>).</li>
 </ul>
@@ -111,7 +112,7 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 <pre>/msg NickServ REGISTER &lt;password&gt; [email]       # the account is named after your nick
 /msg NickServ IDENTIFY [account] &lt;password&gt;     # or log in with SASL while connecting
 /msg NickServ GHOST &lt;nick&gt;  |  REGAIN &lt;nick&gt;   # free your nick, on any server
-/msg NickServ SET PASSWORD &lt;old&gt; &lt;new&gt;  |  SET EMAIL &lt;address&gt;  |  SET AJOIN &lt;#chan,...&gt;|OFF  |  SET ALWAYS-ON ON|OFF  |  VHOST [&lt;host&gt;|DEFAULT|OFF]  |  VERIFY &lt;code&gt;
+/msg NickServ SET PASSWORD &lt;old&gt; &lt;new&gt;  |  SET EMAIL &lt;address&gt;  |  SET AJOIN &lt;#chan,...&gt;|OFF  |  SET GREET &lt;text&gt;|OFF  |  SET ALWAYS-ON ON|OFF  |  VHOST [&lt;host&gt;|DEFAULT|OFF]  |  VERIFY &lt;code&gt;
 /msg NickServ RESETPASS &lt;account&gt;               # mails a code to the verified address
 /msg NickServ VERIFY [account] &lt;code&gt;          # confirms the email; with require_email, activates a new account and logs you in
 /msg NickServ GROUP  |  UNGROUP &lt;nick&gt;  |  CERT ADD|DEL|INFO  |  INFO [account]  |  DROP &lt;password&gt;
@@ -183,6 +184,35 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
   other four work as before). Older leaves can use <code>/msg HostServ</code> through an upgraded hub; only the <code>/HS</code> shorthand is
   missing on them. Servers older than 1.3.6 can't show vhosts at all, so upgrade those too. Going back to older services keeps every vhost, and waiting requests are there again after the next upgrade.</p>
 
+<h2 id="botserv">BotServ</h2>
+<p>A bot with the name, ident, host and real name you choose sits in a registered channel in ChanServ's place: ops, kicks, topics and the entry
+  message come from it, and it stays when everyone leaves. Staff (as for HostServ) make bots and say who may use them; whoever owns a channel
+  (founder, or level <code>q</code>) puts one in. <code>/BS</code> is a shorthand, and <code>/msg BotServ HELP &lt;command&gt;</code> explains every
+  command.</p>
+<pre># staff
+/msg BotServ BOT ADD CoolBot cool bots/CoolBot A cool bot      # nick, ident, host, real name
+/msg BotServ BOT ALLOW CoolBot alice                           # or !group, or everyone; until then only staff can use it
+/msg BotServ BOT DENY CoolBot alice  |  BOT CHANGE CoolBot HOST bots/cool  |  BOT DEL CoolBot
+/msg BotServ SET #chan NOBOT ON                                # no bot for that channel
+# channel owners
+/msg BotServ BOTLIST  |  ASSIGN #chan CoolBot  |  UNASSIGN #chan  |  INFO #chan
+/msg BotServ SAY #chan Quiz in five minutes  |  ACT #chan waves  # level o
+/msg BotServ SET #chan FANTASY|GREET|DONTKICKOPS|DONTKICKVOICES ON|OFF  |  SET #chan BANEXPIRE 1d
+/msg BotServ KICK #chan CAPS|FLOOD|REPEAT|BADWORDS|COLORS|... ON [kicks before a ban]  |  KICK #chan CAPS OFF
+/msg BotServ BADWORDS #chan ADD darn SINGLE  |  DEL &lt;word|number&gt;  |  LIST  |  CLEAR</pre>
+<p>People on the channel's access list (level <code>v</code> and up) type commands in the channel; everyone else is ignored. Each does what the
+  ChanServ command of that name does and needs the same level:</p>
+<pre>!op bob   !voice bob   !kick bob [reason]   !ban bob [reason]   !unban bob   !topic Welcome   !invite bob   !akick add ...   !help</pre>
+<p>Kickers never act on the founder and owners, and leave ops alone unless <code>DONTKICKOPS</code> is off. With <code>GREET</code> on, the bot
+  shows the greet (<code>/msg NickServ SET GREET</code>) of people on the access list when they join. What someone makes a bot say with
+  <code>SAY</code> is in the services log with their name. In <code>services.toml</code>:</p>
+<pre>[botserv]
+#enabled = true                # needs [nickserv]; restart to change. false: no bots; they and the channels' settings are kept
+#store_file = "botserv.json"   # the bots, beside services.toml; a channel's bot and settings are with its registration</pre>
+<p>If someone takes a bot's nick while services are away, they are renamed and the bot returns; ChanServ holds the channel meanwhile. A network
+  can have 100 bots. <strong>Upgrading:</strong> upgrade the hub together with services: with an older hub BotServ stays off. Leaves can be
+  older; only the <code>/BS</code> shorthand is missing on them.</p>
+
 <h2 id="chanserv">ChanServ</h2>
 
 <h2>commands</h2>
@@ -196,6 +226,7 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 /msg ChanServ TOPIC #chan &lt;text&gt; [password]
 /msg ChanServ TOPICAPPEND|TOPICPREPEND #chan &lt;text&gt; [password]   # joined to the topic with " | "
 /msg ChanServ TOPICSWAP #chan &lt;search&gt;:&lt;replace&gt; [password]     # first match only
+/msg ChanServ BAN #chan &lt;nick|mask&gt; [reason] [password]   # ban and kick (level h)
 /msg ChanServ INFO #chan
 /msg ChanServ ACCESS #chan ADD|DEL|LIST [&lt;mask&gt; &lt;v|h|o&gt;] [password]
 /msg ChanServ AKICK #chan ADD|DEL|LIST [&lt;mask&gt;] [password]

@@ -640,6 +640,7 @@ static const char *do_register(const char *account, const char *password, const 
         snprintf(why, sizeof why, "ACCOUNT_EXISTS Account %s already exists", account);
         return why;
     }
+    if (bs_is_bot(account)) { snprintf(why, sizeof why, "BAD_ACCOUNT_NAME %s is the name of a channel bot", account); return why; }
     if (strlen(password) < 6 || strlen(password) >= 200) return "UNACCEPTABLE_PASSWORD The password must be 6-199 characters"; /* as SET PASSWORD/RESETPASS */
     if (C.max_accounts > 0 && accounts_count(&g_acc) >= C.max_accounts)
         return "TEMPORARILY_UNAVAILABLE This network has reached its account limit -- ask an operator";
@@ -903,6 +904,15 @@ static void enforce_check(nsuser_t *u) {
 
 static void rename_user(nsuser_t *u, const char *newnick) { wire("SVSNICK", (const char *[]){u->uid, newnick}, 2, NULL); }
 
+/* The nick of one of BotServ's bots, taken while services were away: the bot gets it back. */
+static void bot_nick_check(nsuser_t *u) {
+    if (!bs_nick_taken(u->nick)) return;
+    char guest[32];
+    guest_nick(guest, sizeof guest);
+    sayf(u->nick, "%s is the nick of a channel bot on this network -- you are now %s. Choose another with /nick.", u->nick, guest);
+    rename_user(u, guest);
+}
+
 /* --- user feed ------------------------------------------------------------------------------------------------------ */
 
 /* SVCUSER <uid> <nick> <user> <realhost> <ip> <account|*> <certfp|*> <server> */
@@ -916,15 +926,18 @@ static void ev_user(irc_message_t *m) {
         HASH_ADD(hh, g_by_uid, uid, strlen(u->uid), u);
     }
     int renamed = fresh || strcasecmp(u->nick, m->params[1]) != 0;
+    char was[64];
+    snprintf(was, sizeof was, "%s", u->nick);
     if (renamed && !fresh) cs_user_nick(u->nick, m->params[1]);
     if (renamed) user_set_nick(u, m->params[1]);
+    if (renamed && !fresh) bs_nick_freed(was);
     snprintf(u->user, sizeof u->user, "%s", m->params[2]);
     snprintf(u->host, sizeof u->host, "%s", m->params[3]);
     snprintf(u->ip, sizeof u->ip, "%s", m->params[4]);
     snprintf(u->account, sizeof u->account, "%s", strcmp(m->params[5], "*") ? m->params[5] : "");
     snprintf(u->certfp, sizeof u->certfp, "%s", strcmp(m->params[6], "*") ? m->params[6] : "");
     snprintf(u->server, sizeof u->server, "%s", m->params[7]);
-    if (renamed) enforce_check(u);
+    if (renamed) { enforce_check(u); bot_nick_check(u); }
     if (fresh && sasl_seen_check(u)) { ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); hs_login(u->nick, u->account); } /* SASL: no SVCACCOUNT follows */
     oper_sync(u); /* a SASL login made before registration, or a user the hub resent after a services restart */
     vhost_sync(u, 0);
@@ -944,12 +957,26 @@ int ns_event(irc_message_t *m) {
     if (!strcmp(c, "SVCUSER")) { ev_user(m); return 1; }
     if (!strcmp(c, "SVCNICK")) {
         nsuser_t *u = m->nparams >= 2 ? user_by_uid(m->params[0]) : NULL;
-        if (u) { cs_user_nick(u->nick, m->params[1]); user_set_nick(u, m->params[1]); enforce_check(u); }
+        if (u) {
+            char was[64];
+            snprintf(was, sizeof was, "%s", u->nick);
+            cs_user_nick(was, m->params[1]);
+            user_set_nick(u, m->params[1]);
+            if (strcasecmp(was, u->nick) != 0) bs_nick_freed(was);
+            enforce_check(u);
+            bot_nick_check(u);
+        }
         return 1;
     }
     if (!strcmp(c, "SVCQUIT")) {
         nsuser_t *u = m->nparams >= 1 ? user_by_uid(m->params[0]) : NULL;
-        if (u) { cs_user_quit(u->nick); user_free(u); }
+        if (u) {
+            char was[64];
+            snprintf(was, sizeof was, "%s", u->nick);
+            cs_user_quit(was);
+            user_free(u);
+            bs_nick_freed(was);
+        }
         return 1;
     }
     if (!strcmp(c, "SVCACCOUNT")) {
@@ -1309,6 +1336,21 @@ static void cmd_set_ajoin(nsuser_t *u, const char *list) {
     log_info("nickserv", "%s set the AJOIN list of %s to %s", u->nick, u->account, out);
 }
 
+/* SET GREET <text> | OFF: what a BotServ bot says when this account joins a channel with greets on (the "greet" of its record). */
+#define GREET_MAX 200
+static void cmd_set_greet(nsuser_t *u, const char *text) {
+    cJSON *rec = accounts_record(&g_acc, u->account);
+    if (!rec) return;
+    if (strlen(text) > GREET_MAX || strchr(text, '\001')) { sayf(u->nick, "A greet has at most %d characters", GREET_MAX); return; }
+    int off = strcasecmp(text, "OFF") == 0;
+    cJSON_DeleteItemFromObjectCaseSensitive(rec, "greet");
+    if (!off) cJSON_AddStringToObject(rec, "greet", text);
+    accounts_changed(&g_acc, rec);
+    if (off) say(u->nick, "Greet cleared");
+    else sayf(u->nick, "Greet set. The bot shows it when you join a channel that has greets on (BotServ SET GREET) and you on its access list: %s", text);
+    log_info("nickserv", "%s %s the greet of %s", u->nick, off ? "cleared" : "set", u->account);
+}
+
 /* SET ALWAYS-ON ON|OFF: re-sent to every connection logged in to the account, so it takes effect at once. */
 static void cmd_set_always_on(nsuser_t *u, const char *v) {
     int on = !strcasecmp(v, "ON") || !strcasecmp(v, "TRUE") || !strcmp(v, "1");
@@ -1528,6 +1570,12 @@ static const svc_help_t NS_HELP[] = {
      "OFF clears the list. Needs you logged in.\n"
      "Examples: /msg NickServ SET AJOIN #sekurnet,#help\n"
      "          /msg NickServ SET AJOIN OFF", 0},
+    {"SET GREET|GREET", "a line the channel's bot says when you join",
+     "Syntax: SET GREET <text>\n"
+     "        SET GREET OFF\n"
+     "In a channel that has a BotServ bot with greets on, the bot says it when you join, if you are on the\n"
+     "channel's access list. At most 200 characters. Without a text it shows your greet. Needs you logged in.\n"
+     "Example: /msg NickServ SET GREET Good morning, everyone!", 0},
     {"SET ALWAYS-ON|ALWAYS-ON", "stay online while disconnected",
      "Syntax: SET ALWAYS-ON [ON|OFF]\n"
      "ON keeps your nick online and in your channels when you disconnect; reconnect with SASL to pick it up\n"
@@ -1730,6 +1778,11 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!b) say(u->nick, "Syntax: SET AJOIN <#channel[,#channel...]> | SET AJOIN OFF");
         else cmd_set_ajoin(u, strcasecmp(b, "OFF") == 0 ? b : svc_skip_words(text, 2)); /* "#a #b" as well as "#a,#b" */
+    } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "GREET") == 0) {
+        const char *now = u->account[0] ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(accounts_record(&g_acc, u->account), "greet")) : NULL;
+        if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
+        else if (!b) sayf(u->nick, "%s%s. Syntax: SET GREET <text>, or SET GREET OFF", now ? "Your greet: " : "You have no greet", now ? now : "");
+        else cmd_set_greet(u, svc_skip_words(text, 2));
     } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "ALWAYS-ON") == 0) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!b) sayf(u->nick, "Always-on is %s. Syntax: SET ALWAYS-ON ON|OFF", accounts_always_on(&g_acc, u->account) && C.always_on ? "on" : "off");
@@ -1771,7 +1824,7 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!a || accounts_group_del(&g_acc, u->account, a) != 0) say(u->nick, a ? "That is not a nick in your group (INFO lists them)" : "Syntax: UNGROUP <nick> (a nick in your group)");
         else say(u->nick, "Nick removed from your account");
-    } else if (strcasecmp(cmd, "SET") == 0) say(u->nick, "Syntax: SET PASSWORD|EMAIL|AJOIN|ALWAYS-ON <value> -- HELP SET explains each");
+    } else if (strcasecmp(cmd, "SET") == 0) say(u->nick, "Syntax: SET PASSWORD|EMAIL|AJOIN|GREET|ALWAYS-ON <value> -- HELP SET explains each");
     else say(u->nick, "Unknown command -- /msg NickServ HELP");
     OPENSSL_cleanse(buf, sizeof buf);
     return 1;

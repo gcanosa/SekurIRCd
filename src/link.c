@@ -842,13 +842,15 @@ void link_reap(server_t *srv) {
 }
 
 /* The bot a services line acts as: the one its ":nick!user@host" prefix names, else the first one introduced. */
+static int link_bot_index(const link_conn_t *lc, const char *prefix) {
+    size_t n = prefix ? strcspn(prefix, "!") : 0;
+    for (int b = 0; n && b < lc->n_bots; b++)
+        if (strlen(lc->bots[b]->nick) == n && strncasecmp(lc->bots[b]->nick, prefix, n) == 0) return b;
+    return -1;
+}
 static client_t *link_bot(link_conn_t *lc, const char *prefix) {
-    if (prefix) {
-        size_t n = strcspn(prefix, "!");
-        for (int b = 0; b < lc->n_bots; b++)
-            if (strlen(lc->bots[b]->nick) == n && strncasecmp(lc->bots[b]->nick, prefix, n) == 0) return lc->bots[b];
-    }
-    return lc->service;
+    int b = link_bot_index(lc, prefix);
+    return b >= 0 ? lc->bots[b] : lc->service;
 }
 
 static void send_svc_user(server_t *srv, link_conn_t *lc, client_t *u, int ev) {
@@ -989,8 +991,8 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
                 return refuse_link(srv, lc, "it linked as a services daemon, but its [[links.peers]] entry limits its opers (oper_scope, oper_deny)",
                                    "ERROR :This entry is for a server with limited opers, not for services");
             char resp[300];
-            const char *rp[] = {srv->cfg.server.name, "1"};
-            irc_build(resp, sizeof resp, NULL, 0, NULL, "SERVER", rp, 2, "sekurircd-c link");
+            const char *rp[] = {srv->cfg.server.name, "1", "BOTSERV"}; /* what services may use: bots that speak in channels and QUIT, up to LINK_MAX_BOTS */
+            irc_build(resp, sizeof resp, NULL, 0, NULL, "SERVER", rp, 3, "sekurircd-c link");
             link_forward_line(lc, resp);
             log_info("link", "link '%s' authenticated", name);
             char snote[200];
@@ -1028,6 +1030,9 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
         if (have) {
             log_warn("link", "link '%s' introduced nick '%s' which already exists %s -- ignored",
                       lc->peer_name, nick, have->remote ? "on the network" : "locally");
+            char inuse[200]; /* BotServ: the bot isn't on the network, so its channels stay with ChanServ until the nick is free */
+            irc_build(inuse, sizeof inuse, NULL, 0, NULL, "433", (const char *[]){"*", nick}, 2, "Nickname is already in use");
+            link_forward_line(lc, inuse);
             return 0;
         }
         client_t *svc = client_new(-1, srv);
@@ -1035,6 +1040,7 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
         svc->link_conn = lc;
         svc->is_service = 1;
         svc->ident_confirmed = 1; /* a service's user part is its own, never "~"-marked */
+        if (msg.nparams > 4 && strcmp(msg.params[3], "+B") == 0) svc->umodes |= UMODE_B; /* a BotServ bot: its messages carry the bot tag */
         svc->caps |= CAP_ACCOUNT_TAG; /* PRIVMSGs forwarded to the service carry the sender's account (@account=...) */
         svc->nick_ts = lc->n_bots ? lc->bots[0]->nick_ts : (long)time(NULL); /* one daemon, one TS: collisions keep or drop it whole */
         svc->registered = 1;
@@ -1067,9 +1073,27 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
     if (strcasecmp(msg.command, "PING") == 0) { link_forward_line(lc, "PONG"); return 0; }
     if (strcasecmp(msg.command, "PONG") == 0) return 0;
 
+    if (strcasecmp(msg.command, "QUIT") == 0) { /* one bot goes (BotServ BOT DEL/CHANGE); the first one goes with the link */
+        int b = link_bot_index(lc, msg.prefix);
+        if (b <= 0) return 0;
+        client_t *bot = lc->bots[b];
+        memmove(&lc->bots[b], &lc->bots[b + 1], (size_t)(lc->n_bots - b - 1) * sizeof lc->bots[0]);
+        lc->n_bots--;
+        log_info("link", "link '%s' removed service nick '%s'", lc->peer_name, bot->nick);
+        server_remove_client(srv, bot, msg.nparams ? msg.params[msg.nparams - 1] : "Removed");
+        return 0;
+    }
     if (strcasecmp(msg.command, "PRIVMSG") == 0 || strcasecmp(msg.command, "NOTICE") == 0) {
         if (msg.nparams < 2) return 0;
         const char *target = msg.params[0];
+        if (target[0] == '#') { /* a BotServ bot talks in its channel, as any client there would: modes, history, other servers */
+            int b = link_bot_index(lc, msg.prefix);
+            channel_t *chan = b >= 0 ? server_find_channel(srv, target) : NULL;
+            if (!chan || !channel_find_member(chan, lc->bots[b])) return 0;
+            if (msg.command[0] == 'P' || msg.command[0] == 'p') cmd_privmsg(srv, lc->bots[b], &msg);
+            else cmd_notice(srv, lc->bots[b], &msg);
+            return 0;
+        }
         client_t *dst = server_find_user(srv, target);
         client_t *svc = link_bot(lc, msg.prefix);
         if (dst && dst->remote && !dst->is_service && svc) { /* a user on another server: relay as the service's own message */
@@ -1146,10 +1170,10 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
             char prefix[320];
             client_prefix(svc, prefix, sizeof prefix);
             char partline[300];
-            const char *p[] = {chan->name};
-            irc_build(partline, sizeof partline, NULL, 0, prefix, "PART", p, 1, "Guard disabled");
+            const char *p[] = {chan->name}, *why = msg.nparams > 1 ? msg.params[msg.nparams - 1] : "Guard disabled";
+            irc_build(partline, sizeof partline, NULL, 0, prefix, "PART", p, 1, why);
             server_broadcast_channel(chan, partline, NULL);
-            netsync_chan_part(srv, chan, svc, "Guard disabled");
+            netsync_chan_part(srv, chan, svc, why);
             channel_remove_member(chan, svc);
             server_detach_membership(svc, chan);
             server_maybe_drop_channel(srv, chan);

@@ -768,7 +768,7 @@
 
   // The tab for a private line to or from peer. Only a person's PRIVMSG may open one: without an open tab, services' lines go to
   // the status tab and a person's notice to the tab on screen (an old one, from history, to the status tab).
-  var SERVICE = /^[a-z]+serv$/i; // NickServ, ChanServ, MemoServ, GroupServ, HostServ
+  var SERVICE = /^[a-z]+serv$/i; // NickServ, ChanServ, MemoServ, GroupServ, HostServ, BotServ
   function place(peer, notice, old) {
     return bufs[key(peer)] ? peer : SERVICE.test(peer) ? "*" : !notice ? peer : old ? "*" : active;
   }
@@ -1304,7 +1304,7 @@
       "/mode +modes, /invite nick, /list [mask], /away text, /ctcp nick version|time|ping, /ignore nick, /unignore nick, /quit. " +
       "Settings (the sliders button): /sound, /joins, /typing, /notify, /avatars on|off. " + (hasAv() ? "/avatar https://... sets your picture, /avatar off removes it. " : "") + "Pasting several lines asks first; /stop cancels one in progress. " +
       "Channel ops: /op /deop /voice /devoice /halfop /dehalfop nick, /kick nick reason, /ban nick|mask (alone: list the bans), /unban nick|mask, /kickban nick reason. " +
-      "Accounts: /ns, /cs, /ms, /gs and /hs talk to NickServ, ChanServ, MemoServ, GroupServ and HostServ, /identify password, /msg NickServ REGISTER password. " +
+      "Accounts: /ns, /cs, /ms, /gs, /hs and /bs talk to NickServ, ChanServ, MemoServ, GroupServ, HostServ and BotServ, /identify password, /msg NickServ REGISTER password. " +
       "Anything else goes to the server as typed (/who, /motd, /help topic ...). Right click a nick (tap on phones) for more. Tab completes nicknames, Up/Down recall what you sent.", "evt");
     if (cmd === "avatar") {
       if (!a[0]) return say(active, savedAv() ? "Your avatar is " + savedAv() : "You have no avatar set. /avatar https://... sets one.", "evt");
@@ -1344,7 +1344,7 @@
       if (!a[0]) return say(active, "Usage: /kick [#channel] nick [reason]", "err");
       return send("KICK " + ch + " " + a[0] + " :" + (a.slice(1).join(" ") || "Kicked"));
     }
-    var svc = { ns: "NickServ", cs: "ChanServ", ms: "MemoServ", gs: "GroupServ", hs: "HostServ" }[cmd.replace(/^([a-z])[a-z]+serv$/, "$1s")];
+    var svc = { ns: "NickServ", cs: "ChanServ", ms: "MemoServ", gs: "GroupServ", hs: "HostServ", bs: "BotServ" }[cmd.replace(/^([a-z])[a-z]+serv$/, "$1s")];
     if (svc) return rest ? command("/msg " + svc + " " + rest) : say(active, "Usage: /" + cmd + " command, e.g. /" + cmd + " help", "err"); // as /msg does: on to the tab where the answer comes
     if (cmd === "identify") return rest ? command("/msg NickServ IDENTIFY " + rest) : say(active, "Usage: /identify [account] password", "err");
     if (cmd === "whois") {

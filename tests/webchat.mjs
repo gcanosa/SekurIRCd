@@ -89,6 +89,7 @@ try {
   await sends("/msg olive,alice hi", "PRIVMSG olive :hi\nPRIVMSG alice :hi");
   await sends("/ns help", "PRIVMSG NickServ :help");
   await sends("/hs help", "PRIVMSG HostServ :help");
+  await sends("/bs help", "PRIVMSG BotServ :help");
   check("no tab for @#lab or for a list of names", !/@#lab|,/.test(await al.tabs()), await al.tabs());
   check("/names shows the names", (await al.lines("#lab")).some(l => /^Users in #lab: .*olive/.test(l)), (await al.lines("#lab")).slice(-4));
 

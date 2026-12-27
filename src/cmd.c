@@ -94,6 +94,8 @@ static const cmd_entry_t DISPATCH[] = {
     {"GROUPSERV", cmd_service_alias, 1, 1, 0},
     {"HS", cmd_service_alias, 1, 1, 0},
     {"HOSTSERV", cmd_service_alias, 1, 1, 0},
+    {"BS", cmd_service_alias, 1, 1, 0},
+    {"BOTSERV", cmd_service_alias, 1, 1, 0},
 
     {"JOIN", cmd_join, 1, 1, 0},
     {"PART", cmd_part, 1, 1, 0},

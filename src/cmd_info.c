@@ -286,11 +286,15 @@ static const help_entry_t HELP_TABLE[] = {
     {"HS", {"HS <command> [args...]",
             "Shorthand for /msg HostServ <command> (also HOSTSERV): vhosts. Users: REQUEST, CANCEL, OFFERLIST, TAKE, ON, OFF, LIST, DROP. "
             "Network staff: WAITING, ACTIVATE, REJECT, OFFER, UNOFFER, SET, DEL, LIST <pattern>. /HS HELP <command> explains each."}},
+    {"BS", {"BS <command> [args...]",
+            "Shorthand for /msg BotServ <command> (also BOTSERV): a bot in your registered channel, which takes !op, !kick, !topic and more there. "
+            "Users: BOTLIST, ASSIGN, UNASSIGN, SAY, ACT, INFO, SET, KICK, BADWORDS. Network staff: BOT ADD|CHANGE|DEL|ALLOW|DENY. "
+            "/BS HELP <command> explains each."}},
     {"NS", {"NS <command> [args...]",
             "Shorthand for /msg NickServ <command> (also NICKSERV); CS and CHANSERV do the same for ChanServ, MS and MEMOSERV for MemoServ "
             "(memos: messages left for a registered user who is offline -- /MS HELP), GS and GROUPSERV for GroupServ "
             "(groups of accounts, e.g. !staff, usable in ChanServ access lists -- /GS HELP), HS and HOSTSERV for HostServ "
-            "(vhosts: request one or take an offered one -- /HS HELP). "
+            "(vhosts: request one or take an offered one -- /HS HELP), BS and BOTSERV for BotServ (bots for your channel -- /BS HELP). "
             "/NS HELP lists the NickServ commands: REGISTER, IDENTIFY, GHOST, REGAIN, RESETPASS, GROUP, SET, DROP and more."}},
     {"AUTHENTICATE", {"AUTHENTICATE PLAIN|SCRAM-SHA-256|EXTERNAL",
                        "SASL login to an existing account -- normally sent by your client automatically "
@@ -317,7 +321,7 @@ static const char *GENERAL_HELP[] = {
     "WHO WHOIS WHOWAS AWAY SETNAME MODE OPER INVITE KNOCK LIST LINKS MAP KICK",
     "KILL MONITOR WATCH SILENCE USERHOST ISON WALLOPS ADMIN LUSERS STATS VERSION",
     "TIME INFO MOTD RULES OPERMOTD REHASH VHOST CHGHOST SETHOST CHGIDENT SETIDENT CHGNAME",
-    "SAJOIN SAPART SAMODE CONNECT SQUIT TRACE SERVLIST SQUERY REGISTER AUTHENTICATE CERT NS CS MS GS HS.",
+    "SAJOIN SAPART SAMODE CONNECT SQUIT TRACE SERVLIST SQUERY REGISTER AUTHENTICATE CERT NS CS MS GS HS BS.",
     "Type /HELP <command> for that command's usage and parameters.",
 };
 
@@ -329,7 +333,7 @@ void cmd_help(server_t *srv, client_t *cl, irc_message_t *msg) {
     if (strcmp(topic, "*") != 0) {
         /* names without an entry of their own: the services' shorthands are all in NS, UNQLINE is in QLINE and so on */
         static const char *const ALIAS[][2] = {{"NICKSERV", "NS"}, {"CS", "NS"}, {"CHANSERV", "NS"}, {"MS", "NS"}, {"MEMOSERV", "NS"}, {"GS", "NS"},
-            {"GROUPSERV", "NS"}, {"HOSTSERV", "HS"}, {"UNSHUN", "SHUN"}, {"UNELINE", "ELINE"}, {"UNQLINE", "QLINE"}, {"UNRESV", "RESV"}, {"UNXLINE", "XLINE"}};
+            {"GROUPSERV", "NS"}, {"HOSTSERV", "HS"}, {"BOTSERV", "BS"}, {"UNSHUN", "SHUN"}, {"UNELINE", "ELINE"}, {"UNQLINE", "QLINE"}, {"UNRESV", "RESV"}, {"UNXLINE", "XLINE"}};
         for (size_t i = 0; i < sizeof ALIAS / sizeof ALIAS[0]; i++) if (strcasecmp(topic, ALIAS[i][0]) == 0) { topic = ALIAS[i][1]; break; }
         for (size_t i = 0; i < sizeof HELP_TABLE / sizeof HELP_TABLE[0]; i++) {
             if (strcasecmp(HELP_TABLE[i].cmd, topic) != 0) continue;

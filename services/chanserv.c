@@ -1,6 +1,6 @@
 /* SekurIRCd services: one process hosting ChanServ (this file: the link, config, main loop and the channel service),
- * NickServ (nickserv.c, the account service), MemoServ (memoserv.c, memos) and GroupServ (groupserv.c, groups of
- * accounts). Built as bin/services.
+ * NickServ (nickserv.c, the account service), MemoServ (memoserv.c, memos), GroupServ (groupserv.c, groups of
+ * accounts), HostServ (hostserv.c, vhosts) and BotServ (botserv.c, channel bots). Built as bin/services.
  *
  * ChanServ -- channel-registration service.
  *
@@ -188,7 +188,7 @@ static int load_app_config(const char *path, app_cfg_t *cfg, char *errbuf, size_
     resolve_against_dir(path, cfg->storage_path, cfg->storage_path, sizeof cfg->storage_path);
 
     if (ns_config(raw, path, errbuf, errbufsz) != 0 || ms_config(raw, errbuf, errbufsz) != 0 || gs_config(raw, path, errbuf, errbufsz) != 0 ||
-        hs_config(raw, path, errbuf, errbufsz) != 0) {
+        hs_config(raw, path, errbuf, errbufsz) != 0 || bs_config(raw, path, errbuf, errbufsz) != 0) {
         toml_free(res);
         return -1;
     }
@@ -406,6 +406,7 @@ static const char *rec_str(cJSON *rec, const char *key);
 static void rec_set_str(cJSON *rec, const char *key, const char *val);
 
 int cs_account_dropped(const char *account) {
+    bs_account_dropped(account); /* no bot is ALLOWed to it any more */
     gs_account_dropped(account); /* out of its groups too (every drop path comes through here) */
     int changed = 0;
     cJSON *rec;
@@ -570,8 +571,10 @@ static char g_sbuf[SBUF_SZ];
 static size_t g_sbuf_len = 0;
 static time_t g_last_activity = 0;
 
+static void flush_sbuf(void);
 static void queue_line(const char *line) {
     size_t len = strlen(line);
+    if (g_fd >= 0 && g_sbuf_len + len + 2 >= sizeof g_sbuf) flush_sbuf(); /* a session's first burst: every bot and every channel */
     if (g_sbuf_len + len + 2 >= sizeof g_sbuf) return; /* sendq overflow: drop */
     memcpy(g_sbuf + g_sbuf_len, line, len);
     g_sbuf_len += len;
@@ -622,34 +625,58 @@ static void flush_sbuf(void) {
     }
 }
 
+/* --- who speaks for a channel ---
+ * One service sits in a channel: its BotServ bot (record field "bot") when it has one, else ChanServ if GUARD is on. Every line
+ * about the channel goes out under that name (Anope's WhoSends), and what either of them does is "ours". */
+static int sits(cJSON *rec) { return rec_bool(rec, "guard") || (rec_str(rec, "bot")[0] && bs_enabled()); }
+static void cs_prefix(char *out, size_t outsz) { irc_prefix_for(out, outsz, g_cfg.nick, g_cfg.user, g_cfg.host); }
+static void actor_prefix(const char *chan, char *out, size_t outsz) {
+    cJSON *rec = store_get(chan);
+    if (!rec || !bs_prefix(rec_str(rec, "bot"), out, outsz)) cs_prefix(out, outsz);
+}
+static int is_ours(cJSON *rec, const char *nick) {
+    return strcasecmp(nick, g_cfg.nick) == 0 || (rec && bs_enabled() && strcasecmp(nick, rec_str(rec, "bot")) == 0);
+}
+
+/* The channel whose fantasy command (BotServ: "!op bob" typed in it) is being handled, "" = a /msg. Its answers come from the
+ * channel's bot, and the last word is never tried as the channel password. */
+static char g_fantasy[128];
+
+static void notice_as(const char *prefix, const char *to_nick, const char *text) {
+    char line[700];
+    irc_build(line, sizeof line, NULL, 0, prefix, "NOTICE", (const char *[]){to_nick}, 1, text);
+    queue_line(line);
+}
+/* What everyone in the channel sees happen needs no notice to whoever typed the fantasy command there. */
+static void reply_seen(const char *to_nick, const char *text) { if (!g_fantasy[0]) reply(to_nick, text); }
+
 static void reply(const char *to_nick, const char *text) {
     char prefix[320];
-    irc_prefix_for(prefix, sizeof prefix, g_cfg.nick, g_cfg.user, g_cfg.host);
-    char line[700];
-    const char *p[] = {to_nick};
-    irc_build(line, sizeof line, NULL, 0, prefix, "NOTICE", p, 1, text);
-    queue_line(line);
+    if (g_fantasy[0]) actor_prefix(g_fantasy, prefix, sizeof prefix); else cs_prefix(prefix, sizeof prefix);
+    notice_as(prefix, to_nick, text);
 }
 
 static void wire_join(const char *chan) {
     char prefix[320];
-    irc_prefix_for(prefix, sizeof prefix, g_cfg.nick, g_cfg.user, g_cfg.host);
+    actor_prefix(chan, prefix, sizeof prefix);
     char line[300];
     const char *p[] = {chan};
     irc_build(line, sizeof line, NULL, 0, prefix, "JOIN", p, 1, NULL);
     queue_line(line);
 }
+static void wire_part_as(const char *prefix, const char *chan, const char *reason) {
+    char line[500];
+    irc_build(line, sizeof line, NULL, 0, prefix, "PART", (const char *[]){chan}, 1, reason);
+    queue_line(line);
+}
 static void wire_part(const char *chan) {
     char prefix[320];
-    irc_prefix_for(prefix, sizeof prefix, g_cfg.nick, g_cfg.user, g_cfg.host);
-    char line[300];
-    const char *p[] = {chan};
-    irc_build(line, sizeof line, NULL, 0, prefix, "PART", p, 1, NULL);
-    queue_line(line);
+    actor_prefix(chan, prefix, sizeof prefix);
+    wire_part_as(prefix, chan, NULL);
 }
 static void wire_mode(const char *chan, const char *modestring, const char *arg) {
     char prefix[320];
-    irc_prefix_for(prefix, sizeof prefix, g_cfg.nick, g_cfg.user, g_cfg.host);
+    actor_prefix(chan, prefix, sizeof prefix);
     char line[400];
     const char *p[3] = {chan, modestring, arg};
     irc_build(line, sizeof line, NULL, 0, prefix, "MODE", p, arg ? 3 : 2, NULL);
@@ -658,14 +685,14 @@ static void wire_mode(const char *chan, const char *modestring, const char *arg)
 /* One MODE line with several arguments ("+kl key 5"); `args` is the space-separated argument string (or NULL). */
 static void wire_mode_args(const char *chan, const char *modestring, const char *args) {
     char prefix[320];
-    irc_prefix_for(prefix, sizeof prefix, g_cfg.nick, g_cfg.user, g_cfg.host);
+    actor_prefix(chan, prefix, sizeof prefix);
     char line[700];
     snprintf(line, sizeof line, ":%s MODE %s %s%s%s", prefix, chan, modestring, args && args[0] ? " " : "", args ? args : "");
     queue_line(line);
 }
 static void wire_topic(const char *chan, const char *topic) {
     char prefix[320];
-    irc_prefix_for(prefix, sizeof prefix, g_cfg.nick, g_cfg.user, g_cfg.host);
+    actor_prefix(chan, prefix, sizeof prefix);
     char line[600];
     const char *p[] = {chan};
     irc_build(line, sizeof line, NULL, 0, prefix, "TOPIC", p, 1, topic);
@@ -673,7 +700,7 @@ static void wire_topic(const char *chan, const char *topic) {
 }
 static void wire_kick(const char *chan, const char *target, const char *reason) {
     char prefix[320];
-    irc_prefix_for(prefix, sizeof prefix, g_cfg.nick, g_cfg.user, g_cfg.host);
+    actor_prefix(chan, prefix, sizeof prefix);
     char line[500];
     const char *p[] = {chan, target};
     irc_build(line, sizeof line, NULL, 0, prefix, "KICK", p, 2, reason);
@@ -710,15 +737,17 @@ static void wire_svcmembers_sync(const char *chan) {
     queue_line(line);
 }
 static void wire_invite(const char *chan, const char *nick) {
-    char line[300];
+    char line[600], prefix[320];
     const char *p[] = {chan, nick};
-    irc_build(line, sizeof line, NULL, 0, NULL, "INVITE", p, 2, NULL);
+    actor_prefix(chan, prefix, sizeof prefix);
+    irc_build(line, sizeof line, NULL, 0, prefix, "INVITE", p, 2, NULL);
     queue_line(line);
 }
 static void wire_unban(const char *chan, const char *nick) {
-    char line[300];
+    char line[600], prefix[320];
     const char *p[] = {chan, nick};
-    irc_build(line, sizeof line, NULL, 0, NULL, "UNBAN", p, 2, NULL);
+    actor_prefix(chan, prefix, sizeof prefix);
+    irc_build(line, sizeof line, NULL, 0, prefix, "UNBAN", p, 2, NULL);
     queue_line(line);
 }
 
@@ -1043,6 +1072,7 @@ static char nick_level(cJSON *rec, const char *nick, const char *account) {
     }
     return best;
 }
+static int need_more(const char *from_nick, char got, char need, const char *chan);
 static char sender_level(cJSON *rec, const char *from_nick) { return nick_level(rec, from_nick, g_from_account); }
 
 /* Protection: KICK, and taking a rank away, can't hit someone whose access is at or above yours (the founder, at F,
@@ -1070,6 +1100,12 @@ static cJSON *authorize(const char *from_nick, const char *chan, char *tail, cha
     while (*tail && tail[strlen(tail) - 1] == ' ') tail[strlen(tail) - 1] = '\0';
     char *sp = strrchr(tail, ' '), *word = sp ? sp + 1 : tail;
     char lvl = sender_level(rec, from_nick);
+    if (g_fantasy[0]) { /* everyone in the channel read this line: its last word is text, never the password */
+        if (lvl_rank(lvl) < lvl_rank(need)) { need_more(from_nick, lvl, need, chan); return NULL; }
+        touch_last_used(rec);
+        if (got) *got = lvl;
+        return rec;
+    }
     if (lvl_rank(lvl) >= lvl_rank(need)) {
         const char *hash = rec_str(rec, "pw_hash");
         /* The last word may be the password (raising this command to founder) or just text. A miss isn't reported,
@@ -1218,7 +1254,7 @@ static void expire_sweep(void) {
         char chan[128];
         snprintf(chan, sizeof chan, "%s", name[0] ? name : dead[i]);
         wire_mode(chan, "-r", NULL);
-        if (rec_bool(r, "guard")) wire_part(chan);
+        if (sits(r)) wire_part(chan);
         clear_identified_chan(chan);
     granted_clear_chan(chan);
         store_del(dead[i]);
@@ -1234,7 +1270,7 @@ static void cmd_drop(const char *from_nick, char *args) {
     cJSON *rec = authorize(from_nick, chan, save, 'F', NULL);
     if (!rec) return;
     wire_mode(chan, "-r", NULL);
-    if (rec_bool(rec, "guard")) wire_part(chan);
+    if (sits(rec)) wire_part(chan);
     char cf[128];
     irc_casefold(cf, sizeof cf, chan);
     store_del(cf);
@@ -1245,6 +1281,69 @@ static void cmd_drop(const char *from_nick, char *args) {
     log_info("chanserv", "%s dropped %s", from_nick, chan);
 }
 
+/* Whoever sits in the channel comes in -- making it, if it was empty: then it needs its +r and MLOCK too. */
+static void take_seat(cJSON *rec, const char *chan) {
+    wire_join(chan);
+    wire_mode(chan, "+r", NULL);
+    apply_mlock(rec, chan);
+}
+
+/* --- BotServ's side of a channel (botserv.c) --- */
+cJSON *cs_chan(const char *chan) { return store_get(chan); }
+void cs_changed(void) { store_save(); }
+char cs_level(cJSON *rec, const char *nick, const char *account) { return nick_level(rec, nick, account); }
+int cs_level_rank(char level) { return lvl_rank(level); }
+void cs_touch(cJSON *rec) { touch_last_used(rec); }
+
+void cs_bot_assign(cJSON *rec, const char *bot) {
+    const char *chan = rec_str(rec, "name");
+    char was[320], now[320], why[120];
+    int sat = sits(rec);
+    actor_prefix(chan, was, sizeof was);
+    if (bot[0]) rec_set_str(rec, "bot", bot); else cJSON_DeleteItemFromObjectCaseSensitive(rec, "bot");
+    store_save();
+    actor_prefix(chan, now, sizeof now);
+    int same = strcasecmp(was, now) == 0;
+    if (sits(rec) && !(sat && same)) take_seat(rec, chan); /* the new one first, so the channel never empties in between */
+    if (!sat || (same && sits(rec))) return;
+    if (sits(rec)) snprintf(why, sizeof why, "%.*s takes over", (int)strcspn(now, "!"), now); else snprintf(why, sizeof why, "Unassigned");
+    wire_part_as(was, chan, why);
+}
+
+int cs_bot_chans(const char *bot, char *out, size_t outsz) {
+    int n = 0;
+    size_t l = 0;
+    cJSON *rec;
+    if (outsz) out[0] = '\0';
+    cJSON_ArrayForEach(rec, g_store) {
+        if (!cJSON_IsObject(rec) || strcasecmp(rec_str(rec, "bot"), bot) != 0) continue;
+        n++;
+        const char *name = rec_str(rec, "name");
+        if (l + strlen(name) + 2 < outsz) l += (size_t)snprintf(out + l, outsz - l, "%s%s", l ? " " : "", name);
+    }
+    return n;
+}
+
+void cs_bot_replace(const char *bot, const char *with) {
+    char old[64];
+    snprintf(old, sizeof old, "%s", bot); /* the caller's may be the record that changes */
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_store)
+        if (cJSON_IsObject(rec) && strcasecmp(rec_str(rec, "bot"), old) == 0) cs_bot_assign(rec, with);
+}
+
+/* The bot came onto the network, or is about to leave it: its channels change hands with ChanServ. */
+void cs_bot_moved(const char *bot, int up) {
+    char prefix[320];
+    cs_prefix(prefix, sizeof prefix);
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_store) {
+        if (!cJSON_IsObject(rec) || strcasecmp(rec_str(rec, "bot"), bot) != 0) continue;
+        take_seat(rec, rec_str(rec, "name"));
+        if (up) wire_part_as(prefix, rec_str(rec, "name"), "The channel's bot is back");
+    }
+}
+
 static void cmd_guard_join(const char *from_nick, char *args) {
     char *save = NULL;
     char *chan = strtok_r(args, " ", &save);
@@ -1253,8 +1352,12 @@ static void cmd_guard_join(const char *from_nick, char *args) {
     if (!rec) return;
     rec_set_bool(rec, "guard", 1);
     store_save();
-    wire_join(chan);
-    reply(from_nick, "ChanServ will now stay joined (rejoining after a restart) -- PART to undo.");
+    take_seat(rec, chan);
+    if (rec_str(rec, "bot")[0] && bs_enabled()) {
+        char m[250];
+        snprintf(m, sizeof m, "%s is this channel's bot and already stays in it -- ChanServ takes its place if you UNASSIGN it (BotServ).", rec_str(rec, "bot"));
+        reply(from_nick, m);
+    } else reply(from_nick, "ChanServ will now stay joined (rejoining after a restart) -- PART to undo.");
 }
 
 static void cmd_guard_part(const char *from_nick, char *args) {
@@ -1263,9 +1366,18 @@ static void cmd_guard_part(const char *from_nick, char *args) {
     if (!chan) { reply(from_nick, "Syntax: PART <#channel> [password]"); return; }
     cJSON *rec = authorize(from_nick, chan, save, 'q', NULL);
     if (!rec) return;
+    if (rec_str(rec, "bot")[0] && bs_enabled()) {
+        char m[250];
+        rec_set_bool(rec, "guard", 0);
+        store_save();
+        snprintf(m, sizeof m, "ChanServ won't come back when %s, this channel's bot, is unassigned. To make %s leave: /msg BotServ UNASSIGN %s",
+                 rec_str(rec, "bot"), rec_str(rec, "bot"), chan);
+        reply(from_nick, m);
+        return;
+    }
+    wire_part(chan);
     rec_set_bool(rec, "guard", 0);
     store_save();
-    wire_part(chan);
     reply(from_nick, "ChanServ has left the channel.");
 }
 
@@ -1398,6 +1510,7 @@ static void cmd_info(const char *from_nick, char *args) {
     snprintf(msg, sizeof msg, "%s: registered %s, GUARD %s, TOPICLOCK %s", chan, tbuf,
              rec_bool(rec, "guard") ? "on" : "off", rec_bool(rec, "topiclock") ? "on" : "off");
     reply(from_nick, msg);
+    if (rec_str(rec, "bot")[0] && bs_enabled()) { snprintf(msg, sizeof msg, "  Bot: %s", rec_str(rec, "bot")); reply(from_nick, msg); }
     if (rec_str(rec, "desc")[0]) { snprintf(msg, sizeof msg, "  Description: %s", rec_str(rec, "desc")); reply(from_nick, msg); }
     if (rec_str(rec, "url")[0]) { snprintf(msg, sizeof msg, "  URL: %s", rec_str(rec, "url")); reply(from_nick, msg); }
     if (rec_str(rec, "founder")[0]) { snprintf(msg, sizeof msg, "  Founder account: %s", rec_str(rec, "founder")); reply(from_nick, msg); }
@@ -1781,14 +1894,19 @@ static void cmd_list_channels(const char *from_nick, char *args) {
 }
 
 /* KICK and the rank commands ask the hub whether the target is in the channel (SVCMEMBERS <chan> <nick>) and act on its
- * answer, so "Kicked bob" is only said when bob was there. `mode` "" = a kick.
- * ponytail: 8 slots, the oldest is overwritten; an unanswered request ages out after 30s (as g_topic_pend) */
-static struct { char chan[128], nick[64], target[64], mode[4], reason[300]; time_t at; } g_member_pend[8];
-static int g_member_pend_next;
+ * answer, so "Kicked bob" is only said when bob was there. `mode` "" = a kick, "b" = a ban and a kick. BotServ's kickers come
+ * this way too, with nobody to answer (nick "") and the ranks they leave alone (`spare`: CS_SPARE_*).
+ * ponytail: 32 slots, the oldest is overwritten; an unanswered request ages out after 30s (as g_topic_pend) */
+#define MEMBER_PEND 32
+static struct { char chan[128], nick[64], target[64], mode[4], reason[300]; int spare, fantasy; time_t at; } g_member_pend[MEMBER_PEND];
+static unsigned g_member_pend_next;
 
 static void act_on_member(const char *from_nick, const char *chan, const char *target, const char *mode, const char *reason) {
     if (strcasecmp(target, g_cfg.nick) == 0) { reply(from_nick, "That's me, and I look after this channel -- PART makes me leave it."); return; }
-    int k = g_member_pend_next++ % 8;
+    if (is_ours(store_get(chan), target)) { reply(from_nick, "That's this channel's bot -- /msg BotServ UNASSIGN makes it leave."); return; }
+    unsigned k = g_member_pend_next++ % MEMBER_PEND;
+    g_member_pend[k].spare = 0;
+    g_member_pend[k].fantasy = g_fantasy[0] != '\0';
     snprintf(g_member_pend[k].chan, sizeof g_member_pend[k].chan, "%s", chan);
     snprintf(g_member_pend[k].nick, sizeof g_member_pend[k].nick, "%s", from_nick);
     snprintf(g_member_pend[k].target, sizeof g_member_pend[k].target, "%s", target);
@@ -1798,21 +1916,53 @@ static void act_on_member(const char *from_nick, const char *chan, const char *t
     wire_svcmember_one(chan, g_member_pend[k].target);
 }
 
+void cs_bot_kick(const char *chan, const char *nick, int ban, int spare, const char *reason) {
+    if (is_ours(store_get(chan), nick)) return;
+    unsigned k = g_member_pend_next % MEMBER_PEND; /* the slot act_on_member takes */
+    act_on_member("", chan, nick, ban ? "b" : "", reason);
+    g_member_pend[k].spare = spare;
+}
+
+/* +b on a host, for BANEXPIRE's time when the channel's bot has one (a ~t: ban, which the server lifts itself). */
+static void ban_host(cJSON *rec, const char *chan, const char *host) {
+    char mask[300];
+    cJSON *bs = rec_str(rec, "bot")[0] ? cJSON_GetObjectItemCaseSensitive(rec, "bs") : NULL;
+    long secs = bs ? (long)rec_num(bs, "banexpire") : 0;
+    if (secs > 0) snprintf(mask, sizeof mask, "~t:%ld:*!*@%s", (secs + 59) / 60, host);
+    else snprintf(mask, sizeof mask, "*!*@%s", host);
+    wire_mode(chan, "+b", mask);
+}
+
 /* SVCMEMBER for a waiting command: 1 = it was one, now done. Two parameters = the target isn't in the channel. */
 static int member_pending_done(const irc_message_t *msg) {
     if (msg->nparams < 2) return 0;
-    for (int i = 0; i < 8; i++) {
-        int k = (g_member_pend_next + i) % 8; /* oldest first */
+    for (unsigned i = 0; i < MEMBER_PEND; i++) {
+        unsigned k = (g_member_pend_next + i) % MEMBER_PEND; /* oldest first */
         if (!g_member_pend[k].at) continue;
         if (time(NULL) - g_member_pend[k].at > 30) { g_member_pend[k].at = 0; continue; }
         if (strcasecmp(g_member_pend[k].chan, msg->params[0]) != 0 || strcasecmp(g_member_pend[k].target, msg->params[1]) != 0) continue;
         g_member_pend[k].at = 0;
-        const char *chan = g_member_pend[k].chan, *nick = msg->params[1], *mode = g_member_pend[k].mode;
-        char m[300];
-        if (msg->nparams < 7) snprintf(m, sizeof m, "%s is not on %s", nick, chan);
-        else if (mode[0]) { wire_mode(chan, mode, nick); snprintf(m, sizeof m, "%s: %s %s", chan, mode, nick); }
-        else { wire_kick(chan, nick, g_member_pend[k].reason); snprintf(m, sizeof m, "Kicked %s from %s", nick, chan); }
-        reply(g_member_pend[k].nick, m);
+        const char *chan = g_member_pend[k].chan, *nick = msg->params[1], *mode = g_member_pend[k].mode, *who = g_member_pend[k].nick;
+        cJSON *rec = store_get(chan);
+        char m[400];
+        if (!rec) return 1; /* dropped meanwhile */
+        if (g_member_pend[k].fantasy) snprintf(g_fantasy, sizeof g_fantasy, "%s", chan); /* answered as it was asked: by the bot */
+        if (msg->nparams < 7) {
+            snprintf(m, sizeof m, "%s is not on %s%s", nick, chan, mode[0] == 'b' ? " -- to keep someone out who isn't there, BAN a mask (*!*@host) or AKICK them" : "");
+            if (who[0]) reply(who, m);
+        } else if (((g_member_pend[k].spare & CS_SPARE_OPS) && strpbrk(msg->params[6], "qaoh")) ||
+                   ((g_member_pend[k].spare & CS_SPARE_VOICES) && strchr(msg->params[6], 'v'))) { /* a kicker leaves them alone */
+        } else {
+            if (mode[0] == 'b') {
+                const char *host = msg->nparams >= 9 ? msg->params[8] : msg->params[3]; /* the host others see */
+                ban_host(rec, chan, host);
+                snprintf(m, sizeof m, "Banned %s (*!*@%s) from %s", nick, host, chan);
+            } else if (mode[0]) { wire_mode(chan, mode, nick); snprintf(m, sizeof m, "%s: %s %s", chan, mode, nick); }
+            else snprintf(m, sizeof m, "Kicked %s from %s", nick, chan);
+            if (!mode[0] || mode[0] == 'b') wire_kick(chan, nick, g_member_pend[k].reason);
+            if (who[0]) reply_seen(who, m);
+        }
+        g_fantasy[0] = '\0';
         return 1;
     }
     return 0;
@@ -1884,12 +2034,40 @@ static void cmd_svc_kick(const char *from_nick, char *args) {
     act_on_member(from_nick, chan, target, "", reason[0] ? reason : "Kicked");
 }
 
+/* BAN <#channel> <nick|mask> [reason] [password]: someone in the channel is banned by the host everyone sees, and kicked; a
+ * mask (it has a '!', '@', '*', '.' ... no nick can hold) is only set. */
+static void cmd_svc_ban(const char *from_nick, char *args) {
+    char *save = NULL;
+    char *chan = strtok_r(args, " ", &save);
+    char *target = strtok_r(NULL, " ", &save);
+    if (!chan || !target) { reply(from_nick, "Syntax: BAN <#channel> <nick|mask> [reason] [password]"); return; }
+    char got = 0;
+    cJSON *rec = authorize(from_nick, chan, save, 'h', &got);
+    if (!rec) return;
+    if (strpbrk(target, "!@*?.:/=~")) {
+        char mask[300], ban[300], m[400];
+        if (strlen(target) > 200 || target[0] == '!' || target[0] == '~' || normalize_mask(target, mask, sizeof mask) != 0) {
+            reply(from_nick, "That isn't a mask I can ban: use *!*@host, user@host, a host with a dot, or =account.");
+            return;
+        }
+        if (mask[0] == '=') snprintf(ban, sizeof ban, "a:%s", mask + 1); else snprintf(ban, sizeof ban, "%s", mask);
+        wire_mode(chan, "+b", ban);
+        snprintf(m, sizeof m, "Banned %s from %s (a mask bans, it doesn't kick who is already in)", ban, chan);
+        reply_seen(from_nick, m);
+        return;
+    }
+    if (protected_target(from_nick, rec, got, target)) return;
+    char reason[300];
+    snprintf(reason, sizeof reason, "%s", save && *save ? save : "Banned");
+    act_on_member(from_nick, chan, target, "b", reason);
+}
+
 /* TOPIC sets the topic outright. TOPICAPPEND/TOPICPREPEND/TOPICSWAP build on the live topic, which ChanServ only
  * tracks under TOPICLOCK, so they ask the hub (SVCTOPIC <chan>) and finish in topic_pending_done when it answers. */
 enum { TOP_SET, TOP_APPEND, TOP_PREPEND, TOP_SWAP };
 #define CS_TOPICLEN 307 /* the ircd's TOPICLEN (TOPIC_MAX_LEN) */
 /* ponytail: 8 slots, the oldest is overwritten; an unanswered request ages out after 30s */
-static struct { char chan[128], nick[64], text[300]; int op; time_t at; } g_topic_pend[8];
+static struct { char chan[128], nick[64], text[300]; int op, fantasy; time_t at; } g_topic_pend[8];
 static int g_topic_pend_next;
 
 static void cmd_svc_topic(const char *from_nick, char *args, const char *verb, int op) {
@@ -1907,7 +2085,7 @@ static void cmd_svc_topic(const char *from_nick, char *args, const char *verb, i
     if (op == TOP_SET) {
         wire_topic(chan, topic);
         char msg[300]; snprintf(msg, sizeof msg, topic[0] ? "Topic set on %s" : "Topic cleared on %s", chan);
-        reply(from_nick, msg);
+        reply_seen(from_nick, msg);
         return;
     }
     int k = g_topic_pend_next++ % 8;
@@ -1915,6 +2093,7 @@ static void cmd_svc_topic(const char *from_nick, char *args, const char *verb, i
     snprintf(g_topic_pend[k].nick, sizeof g_topic_pend[k].nick, "%s", from_nick);
     snprintf(g_topic_pend[k].text, sizeof g_topic_pend[k].text, "%s", topic);
     g_topic_pend[k].op = op;
+    g_topic_pend[k].fantasy = g_fantasy[0] != '\0';
     g_topic_pend[k].at = time(NULL);
     char line[300];
     irc_build(line, sizeof line, NULL, 0, NULL, "SVCTOPIC", (const char *[]){chan}, 1, NULL);
@@ -1927,12 +2106,13 @@ static void topic_pending_done(const irc_message_t *msg) {
     char want[128], have[128];
     irc_casefold(want, sizeof want, msg->params[0]);
     time_t now = time(NULL);
-    for (int k = 0; k < 8; k++) {
+    for (int k = 0; k < 8; k++, g_fantasy[0] = '\0') {
         if (!g_topic_pend[k].at) continue;
         if (now - g_topic_pend[k].at > 30) { g_topic_pend[k].at = 0; continue; }
         irc_casefold(have, sizeof have, g_topic_pend[k].chan);
         if (strcmp(want, have) != 0) continue;
         g_topic_pend[k].at = 0;
+        if (g_topic_pend[k].fantasy) snprintf(g_fantasy, sizeof g_fantasy, "%s", g_topic_pend[k].chan);
         const char *nick = g_topic_pend[k].nick, *text = g_topic_pend[k].text;
         char out[700], note[400];
         if (msg->nparams < 2) {
@@ -1967,7 +2147,7 @@ static void topic_pending_done(const irc_message_t *msg) {
         }
         wire_topic(msg->params[0], out);
         snprintf(note, sizeof note, "Topic set on %s", msg->params[0]);
-        reply(nick, note);
+        reply_seen(nick, note);
     }
 }
 
@@ -2045,12 +2225,12 @@ static const svc_help_t CS_HELP[] = {
      "Logged in to NickServ (or SASL)? No password needed: the founder account can do everything, and an\n"
      "=account ACCESS entry can do what its level allows:\n"
      "  v  VOICE/DEVOICE yourself, INVITE/UNBAN yourself, ACCESS LIST, AKICK LIST\n"
-     "  h  + KICK, TOPIC/TOPICAPPEND/TOPICPREPEND/TOPICSWAP, HALFOP yourself, VOICE/INVITE/UNBAN others\n"
+     "  h  + KICK, BAN, TOPIC/TOPICAPPEND/TOPICPREPEND/TOPICSWAP, HALFOP yourself, VOICE/INVITE/UNBAN others\n"
      "  o  + OP/DEOP, HALFOP others, AKICK ADD/DEL\n"
      "  a  + TOPICLOCK, ACCESS ADD/DEL (below your level), ADMIN yourself\n"
      "  q  + SET (not FOUNDER), JOIN/PART, OWNER yourself, ADMIN others\n"
      "  founder  DROP, SETPASS, SET FOUNDER, SUCCESSOR, OWNER others\n"
-     "KICK and taking a rank away never work on someone at or above your own level (the founder can act on anyone).\n"
+     "KICK, BAN and taking a rank away never work on someone at or above your own level (the founder can act on anyone).\n"
      "The channel password still works for everything; IDENTIFY with it counts as founder until you quit.", 0},
     {"REGISTER", "register a channel you op",
      "Syntax: REGISTER #channel <password>\n"
@@ -2075,7 +2255,8 @@ static const svc_help_t CS_HELP[] = {
     {"JOIN", "ChanServ joins and keeps the channel alive",
      "Syntax: JOIN #channel [password]\n"
      "ChanServ joins and stays, so the channel never empties out and is never destroyed (modes, bans and topic\n"
-     "survive). ENTRYMSG is only sent while ChanServ is in the channel. Needs level q.\n"
+     "survive). ENTRYMSG is only sent while ChanServ is in the channel. Needs level q. A bot assigned with\n"
+     "BotServ stays in its place.\n"
      "Example: /msg ChanServ JOIN #mychan", 0},
     {"PART", "ChanServ leaves (undoes JOIN)",
      "Syntax: PART #channel [password]\n"
@@ -2182,6 +2363,13 @@ static const svc_help_t CS_HELP[] = {
      "Syntax: KICK #channel <nick> [reason] [password]\n"
      "Kicks nick, who must be below your level. Needs level h. To keep someone out for good, AKICK them.\n"
      "Example: /msg ChanServ KICK #mychan troll stop flooding", 0},
+    {"BAN", "ban someone and kick them",
+     "Syntax: BAN #channel <nick|mask> [reason] [password]\n"
+     "Bans a nick that is in the channel by the host everyone sees, and kicks it; they must be below your level.\n"
+     "A mask (*!*@host, user@host, =account) is only banned, for someone who isn't there now. UNBAN lifts it;\n"
+     "AKICK also remembers it when the channel empties. Needs level h.\n"
+     "Examples: /msg ChanServ BAN #mychan troll enough now\n"
+     "          /msg ChanServ BAN #mychan *!*@*.example.com", 0},
     {"TOPIC", "set the topic",
      "Syntax: TOPIC #channel <text> [password]\n"
      "Sets the topic through ChanServ, even when you have no ops; without <text> it is cleared. Needs level h.\n"
@@ -2269,12 +2457,44 @@ static void dispatch_privmsg(const char *from_nick, const char *from_prefix, con
     else if (strcasecmp(verb, "INVITE") == 0) cmd_svc_invite(from_nick, rest);
     else if (strcasecmp(verb, "UNBAN") == 0) cmd_svc_unban(from_nick, rest);
     else if (strcasecmp(verb, "KICK") == 0) cmd_svc_kick(from_nick, rest);
+    else if (strcasecmp(verb, "BAN") == 0) cmd_svc_ban(from_nick, rest);
     else if (strcasecmp(verb, "TOPIC") == 0) cmd_svc_topic(from_nick, rest, "TOPIC", TOP_SET);
     else if (strcasecmp(verb, "TOPICAPPEND") == 0) cmd_svc_topic(from_nick, rest, "TOPICAPPEND", TOP_APPEND);
     else if (strcasecmp(verb, "TOPICPREPEND") == 0) cmd_svc_topic(from_nick, rest, "TOPICPREPEND", TOP_PREPEND);
     else if (strcasecmp(verb, "TOPICSWAP") == 0) cmd_svc_topic(from_nick, rest, "TOPICSWAP", TOP_SWAP);
     else if (strcasecmp(verb, "HELP") == 0) cmd_help(from_nick, rest);
     else reply(from_nick, "Unknown command. Try HELP.");
+}
+
+/* BotServ fantasy: "!op bob" typed in the channel runs OP #channel bob, for people on its access list (botserv.c checked that).
+ * The commands left out change who owns the channel, or take a password. */
+static const struct { const char *word, *verb; } FANTASY[] = {
+    {"op", "OP"}, {"deop", "DEOP"}, {"voice", "VOICE"}, {"devoice", "DEVOICE"}, {"halfop", "HALFOP"}, {"dehalfop", "DEHALFOP"},
+    {"admin", "ADMIN"}, {"deadmin", "DEADMIN"}, {"owner", "OWNER"}, {"deowner", "DEOWNER"}, {"kick", "KICK"}, {"k", "KICK"},
+    {"ban", "BAN"}, {"b", "BAN"}, {"kickban", "BAN"}, {"kb", "BAN"}, {"unban", "UNBAN"}, {"invite", "INVITE"}, {"topic", "TOPIC"},
+    {"topicappend", "TOPICAPPEND"}, {"topicprepend", "TOPICPREPEND"}, {"topicswap", "TOPICSWAP"}, {"akick", "AKICK"},
+    {"access", "ACCESS"}, {"info", "INFO"}, {"help", "HELP"},
+};
+void cs_fantasy(const char *chan, const char *nick, const char *account, const char *text) {
+    size_t n = strcspn(text, " ");
+    const char *rest = text + n, *verb = NULL;
+    while (*rest == ' ') rest++;
+    for (size_t i = 0; i < sizeof FANTASY / sizeof *FANTASY; i++)
+        if (strlen(FANTASY[i].word) == n && strncasecmp(text, FANTASY[i].word, n) == 0) verb = FANTASY[i].verb;
+    if (!verb) return; /* another bot's command, or just an exclamation */
+    snprintf(g_fantasy, sizeof g_fantasy, "%s", chan);
+    snprintf(g_from_account, sizeof g_from_account, "%s", account);
+    if (strcmp(verb, "HELP") == 0) {
+        reply(nick, "Commands here, as far as your access goes: !op !deop !voice !devoice !halfop !dehalfop !admin !deadmin !owner !deowner");
+        reply(nick, "  !kick !ban (nick or mask) !unban !invite !topic !topicappend !topicprepend !topicswap !akick !access !info");
+        reply(nick, "Without a nick they are about you. /msg ChanServ HELP <command> explains each, HELP LEVELS who may use it.");
+    } else if (strcmp(verb, "TOPIC") == 0 && !*rest) reply(nick, "Syntax: !topic <text>"); /* TOPIC alone clears it: too easy to do here */
+    else {
+        char line[600];
+        snprintf(line, sizeof line, "%s %s %s", verb, chan, rest);
+        dispatch_privmsg(nick, "", line);
+    }
+    g_from_account[0] = g_fantasy[0] = '\0';
 }
 
 /* --- SVCJOIN: someone joined a channel ChanServ is sitting in (GUARD) --
@@ -2313,7 +2533,12 @@ static void handle_svcjoin(irc_message_t *msg) {
         return;
     }
     const char *entrymsg = rec_str(rec, "entrymsg");
-    if (entrymsg[0]) reply(nick, entrymsg);
+    if (entrymsg[0]) {
+        char prefix[320];
+        actor_prefix(chan, prefix, sizeof prefix);
+        notice_as(prefix, nick, entrymsg);
+    }
+    if (is_founder || level[0]) bs_joined(rec, chan, nick, account);
 
     if (is_founder) {
         mark_identified(chan, nick);
@@ -2377,7 +2602,7 @@ static void handle_svcnew(irc_message_t *msg) {
     if (!rec) return;
     /* SVCNEW <chan> [<TS> <hint>] -- an older hub sends the name alone: treat it as new, as it always was */
     judge_incarnation(rec, chan, msg->nparams >= 3 ? atol(msg->params[1]) : 0, msg->nparams >= 3 ? msg->params[2][0] == '1' : 1, 0);
-    if (rec_bool(rec, "guard")) wire_join(chan);
+    if (sits(rec)) wire_join(chan);
     wire_mode(chan, "+r", NULL);
     apply_mlock(rec, chan);
     /* A channel that arrived from another server can bring unranked members along with it (no SVCJOIN for them if it
@@ -2401,7 +2626,7 @@ static void enforce_member(irc_message_t *msg, int takeover) {
     const char *account = msg->params[4], *ranks = msg->params[6];
     int ident_confirmed = msg->params[5][0] == '1';
     cJSON *rec = store_get(chan);
-    if (!rec || strcasecmp(nick, g_cfg.nick) == 0) return;
+    if (!rec || is_ours(rec, nick)) return;
     char ban[300];
     if (akick_matches(rec, nick, user, host, account, ident_confirmed, ban, sizeof ban)) {
         wire_mode(chan, "+b", ban);
@@ -2576,6 +2801,7 @@ static int write_all(const char *s) {
     return 0;
 }
 
+static int g_hub_bots; /* the hub takes BotServ's bots (src/link.h) */
 static int do_handshake(void) {
     char line[512];
     snprintf(line, sizeof line, "PASS %s", g_cfg.link_password);
@@ -2590,6 +2816,8 @@ static int do_handshake(void) {
     irc_message_t msg;
     if (irc_parse_line(resp, &msg) != 0 || strcasecmp(msg.command, "SERVER") != 0) return -1;
     log_info("chanserv", "linked to hub '%s'", msg.nparams > 0 ? msg.params[0] : "?");
+    g_hub_bots = 0;
+    for (int i = 1; i < msg.nparams; i++) g_hub_bots |= strcmp(msg.params[i], "BOTSERV") == 0;
 
     const char *np[] = {g_cfg.nick, g_cfg.user, g_cfg.host};
     irc_build(line, sizeof line, NULL, 0, NULL, "NICK", np, 3, g_cfg.realname);
@@ -2614,7 +2842,7 @@ static void guard_join_all(void) {
         const char *chan = rec_str(entry, "name");
         if (!chan[0]) chan = entry->string ? entry->string : ""; /* fall back to the store key */
         if (!chan[0]) continue;
-        if (rec_bool(entry, "guard")) {
+        if (sits(entry)) {
             wire_join(chan);
             /* TOPICLOCK: same reasoning as +r/MLOCK below -- the ircd's live
              * topic is memory-only too, so a restart/recreate loses it. Only
@@ -2689,9 +2917,8 @@ static void process_line(char *line) {
     /* KICK of ChanServ itself (the ircd refuses it from users; another service or a desync could still do it): come
      * straight back, or every GUARD protection silently stops for that channel. */
     if (strcasecmp(msg.command, "KICK") == 0) {
-        if (msg.nparams < 2 || strcasecmp(msg.params[1], g_cfg.nick) != 0) return;
-        cJSON *rec = store_get(msg.params[0]);
-        if (rec && rec_bool(rec, "guard")) wire_join(msg.params[0]);
+        cJSON *rec = msg.nparams < 2 ? NULL : store_get(msg.params[0]);
+        if (rec && is_ours(rec, msg.params[1]) && sits(rec)) wire_join(msg.params[0]);
         return;
     }
 
@@ -2706,7 +2933,7 @@ static void process_line(char *line) {
         char setter[64] = "";
         if (msg.prefix) nick_from_prefix(msg.prefix, setter, sizeof setter);
         const char *locked = rec_str(rec, "topic");
-        if (strcasecmp(setter, g_cfg.nick) == 0 || !locked[0]) {
+        if (is_ours(rec, setter) || !locked[0]) {
             if (strcmp(locked, topic) != 0) { rec_set_str(rec, "topic", topic); store_save(); }
         } else if (strcmp(locked, topic) != 0) {
             wire_topic(msg.params[0], locked);
@@ -2722,7 +2949,7 @@ static void process_line(char *line) {
         if (!rec) return;
         char setter[64] = "";
         if (msg.prefix) nick_from_prefix(msg.prefix, setter, sizeof setter);
-        int by_us = strcasecmp(setter, g_cfg.nick) == 0;
+        int by_us = is_ours(rec, setter);
         const char *on = rec_str(rec, "mlock"), *off = rec_str(rec, "mlock_off");
         int secureops = rec_bool(rec, "secureops");
         char fix_on[16] = "", fix_off[16] = "", fix_args[200] = "", fix_off_args[40] = "";
@@ -2737,7 +2964,7 @@ static void process_line(char *line) {
                 /* SECUREOPS: ops only for the access list (at a level covering the rank) and the founder. The MODE
                  * only names a nick, so ask the hub who that really is; handle_svcmember decides. A server's MODE is
                  * a netsplit merge, which the hub already sent as SVCSYNC. */
-                if (sign == '+' && secureops && arg && strchr("qaoh", *c) && strcasecmp(arg, g_cfg.nick) != 0 &&
+                if (sign == '+' && secureops && arg && strchr("qaoh", *c) && !is_ours(rec, arg) &&
                     msg.prefix && strchr(msg.prefix, '!'))
                     wire_svcmember_one(msg.params[0], arg);
                 continue;
@@ -2768,15 +2995,25 @@ static void process_line(char *line) {
         return;
     }
 
-    if (strcasecmp(msg.command, "PRIVMSG") == 0) {
+    if (strcasecmp(msg.command, "433") == 0) { if (msg.nparams >= 2) bs_refused(msg.params[1]); return; } /* a bot's nick was taken */
+    int is_notice = strcasecmp(msg.command, "NOTICE") == 0;
+    if (is_notice || strcasecmp(msg.command, "PRIVMSG") == 0) {
         if (msg.nparams < 2 || !msg.prefix) return;
         char from_nick[64];
         nick_from_prefix(msg.prefix, from_nick, sizeof from_nick);
+        if (msg.params[0][0] == '#') { /* said in a channel we sit in: its bot's kickers and fantasy commands */
+            const char *account = "";
+            for (int i = 0; i < msg.ntags; i++) if (strcmp(msg.tags[i].key, "account") == 0) account = msg.tags[i].val;
+            bs_chan_msg(msg.params[0], msg.prefix, from_nick, account, msg.params[msg.nparams - 1], is_notice);
+            return;
+        }
+        if (is_notice) return;
         if (ns_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
         if (ms_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
         if (gs_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
         if (hs_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
-        if (strcasecmp(msg.params[0], g_cfg.nick) != 0) return; /* not addressed to us (e.g. channel chatter while GUARD-joined) */
+        if (bs_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
+        if (strcasecmp(msg.params[0], g_cfg.nick) != 0) return; /* not addressed to us */
         g_from_account[0] = '\0';
         for (int i = 0; i < msg.ntags; i++)
             if (strcmp(msg.tags[i].key, "account") == 0) snprintf(g_from_account, sizeof g_from_account, "%s", msg.tags[i].val);
@@ -2852,7 +3089,8 @@ static int run_session(void) {
     ns_session_start();
     ms_session_start();
     gs_session_start();
-    hs_session_start(); /* last: a hub that takes only four bots ignores this one */
+    hs_session_start();
+    bs_session_start(g_hub_bots); /* before guard_join_all: the bots join their channels there */
     st_session_start();
     guard_join_all();
 
@@ -2897,6 +3135,7 @@ static int run_session(void) {
         ns_tick();
         gs_tick();
         hs_tick();
+        bs_tick();
         st_tick();
         if (g_pending_register.active && difftime(time(NULL), g_pending_register.sent_at) > 5) {
             g_pending_register.active = 0;
@@ -2956,7 +3195,7 @@ static void daemonize(void) {
  * bots are introduced when it starts, and the databases are loaded at start (a new path would leave the loaded data
  * behind or overwrite another file). */
 static void services_rehash(void) {
-    void *ns_old = ns_save(), *ms_old = ms_save(), *gs_old = gs_save(), *hs_old = hs_save();
+    void *ns_old = ns_save(), *ms_old = ms_save(), *gs_old = gs_save(), *hs_old = hs_save(), *bs_old = bs_save();
     app_cfg_t n;
     char err[256], kept[400] = "";
     if (load_app_config(g_config_path, &n, err, sizeof err) != 0) {
@@ -2964,6 +3203,7 @@ static void services_rehash(void) {
         ms_restore(ms_old);
         gs_restore(gs_old);
         hs_restore(hs_old);
+        bs_restore(bs_old);
         log_error("services", "rehash failed: %s -- still running the previous config", err);
         return;
     }
@@ -2982,6 +3222,7 @@ static void services_rehash(void) {
     ms_rehashed(ms_old, kept, sizeof kept);
     gs_rehashed(gs_old, kept, sizeof kept);
     hs_rehashed(hs_old, kept, sizeof kept);
+    bs_rehashed(bs_old, kept, sizeof kept);
     g_cfg = n;
     if (kept[0]) log_warn("services", "rehashed %s; these stay as they were until a restart: %s", g_config_path, kept);
     else log_info("services", "rehashed %s", g_config_path);
@@ -3139,6 +3380,12 @@ int main(int argc, char **argv) {
         if (pidfile[0]) unlink(pidfile);
         return 1;
     }
+    if (bs_start(errbuf, sizeof errbuf) != 0) {
+        log_error("botserv", "%s", errbuf);
+        fprintf(stderr, "services:  %s\n", errbuf);
+        if (pidfile[0]) unlink(pidfile);
+        return 1;
+    }
     log_info("services", "starting (v%s), ChanServ storage=%s", SERVICES_VERSION, g_cfg.storage_path);
     st_config(config_path);
     st_started();
@@ -3176,6 +3423,7 @@ int main(int argc, char **argv) {
     log_info("services", "shutting down");
     st_stopping();
     store_flush();
+    bs_shutdown();
     hs_shutdown();
     gs_shutdown();
     ns_shutdown();

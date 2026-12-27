@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-#define SERVICES_VERSION "1.6.0"
+#define SERVICES_VERSION "1.7.0"
 
 /* chanserv.c: queue one line for the hub. */
 void svc_queue_line(const char *line);
@@ -99,6 +99,25 @@ void cs_group_changed(const char *group);
 /* GroupServ LISTCHANS: cb(channel, level) for each registered channel with an ACCESS entry for `group`. */
 void cs_group_chans(const char *group, void (*cb)(const char *chan, const char *level, void *ctx), void *ctx);
 
+/* chanserv.c, for BotServ. A channel's record (NULL = not registered) holds "bot" (its bot's name) and "bs" (BotServ's settings
+ * for it), so DROP, expiry and the backups cover them. cs_changed() persists an edit. */
+cJSON *cs_chan(const char *chan);
+void cs_changed(void);
+void cs_touch(cJSON *rec);                                             /* "still in use", for expire_days */
+char cs_level(cJSON *rec, const char *nick, const char *account);      /* v h o a q F (founder), 0 = none */
+int cs_level_rank(char level);                                         /* 0..6, to compare them */
+/* The channel's bot becomes `bot` ("" = none): it joins, then the old one or ChanServ leaves (or ChanServ comes back, if JOIN is on). */
+void cs_bot_assign(cJSON *rec, const char *bot);
+void cs_bot_replace(const char *bot, const char *with);                /* cs_bot_assign on every channel that has `bot` */
+int cs_bot_chans(const char *bot, char *out, size_t outsz);            /* how many; out = their names, as many as fit (outsz may be 0) */
+void cs_bot_moved(const char *bot, int up);                            /* bs_prefix() changed its answer: its channels go to whoever can sit there now */
+/* A kicker: `nick` out of the channel (and banned), unless the hub says it holds a rank to spare. */
+#define CS_SPARE_OPS 1
+#define CS_SPARE_VOICES 2
+void cs_bot_kick(const char *chan, const char *nick, int ban, int spare, const char *reason);
+/* "op bob" typed as "!op bob" in the channel by someone on its access list. Ignored if it is no command of ours. */
+void cs_fantasy(const char *chan, const char *nick, const char *account, const char *text);
+
 /* groupserv.c ------------------------------------------------------------------------------------------------ */
 /* Groups of accounts ("!staff"): one entry in ChanServ ACCESS (or MemoServ SEND) for all of them. */
 #define GS_ROLE_MEMBER 1
@@ -136,6 +155,28 @@ void hs_login(const char *nick, const char *account); /* staff: "N vhost request
 void hs_group_dropped(const char *group);             /* its !group offers go with it */
 void hs_tick(void);                                   /* expire offers, flush */
 void hs_shutdown(void);
+
+/* botserv.c --------------------------------------------------------------------------------------------------- */
+int bs_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz); /* [botserv] */
+void *bs_save(void);
+void bs_restore(void *old);
+void bs_rehashed(void *old, char *kept, size_t keptsz);
+int bs_start(char *err, size_t errsz); /* load botserv.json (the bots); -1 + err if it exists but can't be read */
+int bs_enabled(void);
+void bs_session_start(int hub_ok);     /* introduce BotServ and every bot, if the hub is new enough for them */
+int bs_privmsg(const char *target, const char *from_nick, const char *text); /* 1 if `target` is BotServ or one of its bots */
+/* A line said in a channel ChanServ or a bot sits in: kickers, then fantasy commands. */
+void bs_chan_msg(const char *chan, const char *prefix, const char *nick, const char *account, const char *text, int is_notice);
+void bs_joined(cJSON *rec, const char *chan, const char *nick, const char *account); /* someone on the access list joined: their greet */
+int bs_prefix(const char *bot, char *out, size_t outsz); /* nick!user@host of a bot that is on the network now, else 0 */
+int bs_is_bot(const char *nick);                         /* the name belongs to one of the bots (or to BotServ) */
+void bs_refused(const char *nick);                       /* the hub didn't take the bot: somebody has the nick */
+int bs_nick_taken(const char *nick);                     /* a user has this nick now: 1 if it is a bot's (they get renamed) */
+void bs_nick_freed(const char *nick);                    /* and now nobody has: that bot comes back */
+void bs_account_dropped(const char *account);
+void bs_group_dropped(const char *group);
+void bs_tick(void);
+void bs_shutdown(void);
 
 /* tlslink.c -- TLS on the link to the hub ([link] tls = true), so services can run on another machine than the hub. */
 struct ssl_st;

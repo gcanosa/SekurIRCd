@@ -167,6 +167,7 @@ static void drop_group(const char *name) {
     snprintf(keep, sizeof keep, "%s", name);
     cs_group_dropped(keep);
     hs_group_dropped(keep);
+    bs_group_dropped(keep);
     accounts_drop(&g_gs, keep);
 }
 

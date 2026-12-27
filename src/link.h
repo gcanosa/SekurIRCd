@@ -6,14 +6,17 @@
  *
  * Handshake: dialer sends "PASS <secret>", (CAPAB), "SERVER <name> <proto> :<desc>"; the acceptor verifies the peer
  * against [[links.peers]] (name + password/password_hash, allowed_ips) and replies in kind, then bursts.
+ * A services daemon is answered "SERVER <name> 1 BOTSERV :<desc>": the word says this hub takes BotServ's bots.
  * A service link then speaks:
- *   NICK <nick> <user> <host> :<realname>   -- introduce a service pseudo-client (up to LINK_MAX_BOTS; a later line
- *                                              acts as the bot its ":nick!user@host" prefix names, else the first)
+ *   NICK <nick> <user> <host> [+B] :<realname> -- introduce a service pseudo-client (up to LINK_MAX_BOTS; a later line
+ *                                              acts as the bot its ":nick!user@host" prefix names, else the first).
+ *                                              +B marks a BotServ bot as a bot to clients
+ *   :<bot> QUIT :<reason>                   -- take one of them away again (never the first)
  *   SVCWATCH USERS                          -- subscribe to the user feed (link_svc_user)
  *   SVCSTATS [<since>]                      -- a network snapshot (SVCSTATNET/SVCSTATSRV.../SVCSTATEND) and, from then on,
  *                                              link/split/ban events (SVCSTATEV) and every server's stats line (SVCSTATLINE)
  *   SVSLOGIN/SVSOPER/SVSHOST/SVSJOIN/SVSNICK/KILL/SVCSASL/SVCREGRESULT <id> ...  -- account services (cmd_reg.c's svc_command)
- *   PRIVMSG/NOTICE <target> :<text>         -- literal IRC lines, relayed verbatim
+ *   PRIVMSG/NOTICE <target> :<text>         -- literal IRC lines, relayed verbatim (to a #channel: only as a bot that is in it)
  *   PING / PONG                             -- keepalive
  * A pseudo-client (client_t with fd == -1) forwards client_send() over its link_conn's socket (see client.c).
  */
@@ -31,7 +34,7 @@ struct client;
 struct channel;
 
 #define LINK_BUF 8192
-#define LINK_MAX_BOTS 8
+#define LINK_MAX_BOTS 128 /* the six services and BotServ's custom bots (botserv.c keeps to BS_MAX_BOTS) */
 #define LINK_SENDQ_MAX (16u * 1024 * 1024) /* a peer this far behind is dead or desynced: drop the link, it relinks and rebursts */
 
 typedef struct link_conn {
