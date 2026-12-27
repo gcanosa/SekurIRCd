@@ -1243,14 +1243,19 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
             return 0;
         }
         channel_t *chan = server_find_channel(srv, msg.params[0]);
-        if (!chan) return 0;
         const char *who = msg.nparams >= 2 && strcmp(msg.params[1], "*") != 0 ? msg.params[1] : NULL;
         if (who) {
             client_t *u = server_find_user(srv, who);
-            member_t *m = u && !u->is_service ? channel_find_member(chan, u) : NULL;
+            member_t *m = chan && u && !u->is_service ? channel_find_member(chan, u) : NULL;
             if (m) send_member_line(lc, "SVCMEMBER", chan, u, m->rank, "0");
+            else { /* "SVCMEMBER <chan> <nick>" alone: not in there */
+                char no[300];
+                irc_build(no, sizeof no, NULL, 0, NULL, "SVCMEMBER", (const char *[]){msg.params[0], who}, 2, NULL);
+                link_forward_line(lc, no);
+            }
             return 0;
         }
+        if (!chan) return 0;
         int sync = msg.nparams >= 3 && strcasecmp(msg.params[2], "SYNC") == 0;
         int fresh = sync && chan->created >= srv->svc_gone_at && (!srv->svc_back_at || chan->created <= srv->svc_back_at);
         char tline[600], flag[32];
@@ -1270,7 +1275,7 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
     return 0;
 }
 
-/* <cmd> <chan> <nick> <user> <realhost> <account|*> <ident 0|1> <ranks qaohv, or "-" for none> [<flag>]. SVCSYNC (ranked
+/* <cmd> <chan> <nick> <user> <realhost> <account|*> <ident 0|1> <ranks qaohv, or "-" for none> [<flag> <shown host>]. SVCSYNC (ranked
  * members only, for ChanServ to vet; flag "merge" = a same-TS netsplit merge) and SVCMEMBER (answering SVCMEMBERS;
  * flag "1" = the channel was created while ChanServ was away) share this shape. */
 static void send_member_line(link_conn_t *lc, const char *cmd, channel_t *chan, client_t *u, int rank, const char *flag) {
@@ -1282,8 +1287,8 @@ static void send_member_line(link_conn_t *lc, const char *cmd, channel_t *chan, 
     if (rank & RANK_VOICE) strcat(ranks, "v");
     if (!ranks[0]) strcpy(ranks, "-");
     char line[500];
-    const char *p[] = {chan->name, u->nick, u->user, u->realhost, u->account[0] ? u->account : "*", u->ident_confirmed ? "1" : "0", ranks, flag};
-    irc_build(line, sizeof line, NULL, 0, NULL, cmd, p, flag ? 8 : 7, NULL);
+    const char *p[] = {chan->name, u->nick, u->user, u->realhost, u->account[0] ? u->account : "*", u->ident_confirmed ? "1" : "0", ranks, flag, u->host};
+    irc_build(line, sizeof line, NULL, 0, NULL, cmd, p, flag ? 9 : 7, NULL);
     link_forward_line(lc, line);
 }
 
@@ -1337,8 +1342,8 @@ void link_notify_channel_join(channel_t *chan, client_t *joiner) {
          * and silently mismatches every ident-confirmed user. */
         const char *p[] = {chan->name, joiner->nick, joiner->user, joiner->realhost,
                             joiner->account[0] ? joiner->account : "*",
-                            joiner->ident_confirmed ? "1" : "0"};
-        irc_build(line, sizeof line, NULL, 0, NULL, "SVCJOIN", p, 6, NULL);
+                            joiner->ident_confirmed ? "1" : "0", joiner->host /* what a ban may show */};
+        irc_build(line, sizeof line, NULL, 0, NULL, "SVCJOIN", p, 7, NULL);
         link_forward_line(lc, line);
     }
 }

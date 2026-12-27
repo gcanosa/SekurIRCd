@@ -101,3 +101,19 @@ def test_group_nick_identifies_and_is_enforced():
         assert s2.saw(r"identified for main", 3)
         time.sleep(6.5)
         assert not s2.saw(r"NICK :Guest", 0.3)
+
+
+def test_nickserv_refuses_what_it_would_cut():
+    """Words after a password were dropped without a word: the account got a password its owner didn't know."""
+    with Server(cfg={"accounts": {"enabled": True, "store_file": "acc.json"}}) as s:
+        c = s.client("dee")
+        assert any("Nothing was registered" in l for l in ns(c, "REGISTER correct horse battery", 1.0))
+        assert any("not registered" in l.lower() or "no such" in l.lower() for l in ns(c, "INFO dee"))
+        assert any("registered" in l.lower() for l in ns(c, "REGISTER correcthorse", 1.5))
+        assert any("nothing was changed" in l for l in ns(c, "SET PASSWORD correcthorse two words"))
+        assert any("Syntax: SET PASSWORD|EMAIL" in l for l in ns(c, "SET"))
+        assert any("#a,#b,#c" in l for l in ns(c, "SET AJOIN #a #b, #c"))
+        assert any("not a nick in your group" in l for l in ns(c, "UNGROUP zzz"))
+        assert any("No certificate" in l for l in ns(c, "CERT DEL"))
+        ns(c, "LOGOUT")
+        assert any("identified for dee" in l for l in ns(c, "IDENTIFY dee correcthorse", 1.5))

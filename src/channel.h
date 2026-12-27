@@ -198,6 +198,7 @@ void channel_flood_param(const channel_t *chan, char *out, size_t outsz);
 int channel_mask_expired(const masklist_t *ml, int i, time_t now);
 int channel_ban_forward(channel_t *chan, const char *nick, const char *user, const char *host, const char *realhost,
                         const char *ip, const char *account, int ident_confirmed, char *out, size_t outsz); /* ~f:#chan: hit */ /* a ~t:<mins>: entry past its time */
+int channel_extban_known(const char *mask); /* 0: "~x:..." of a type this server lacks, which would match nobody */
 void channel_normalize_mask(const char *in, char *out, size_t outsz); /* "1.2.3.4" -> "*!*@1.2.3.4", Unreal named extbans -> letters */
 int masklist_del(masklist_t *ml, const char *mask); /* 0 removed, -1 not found */
 

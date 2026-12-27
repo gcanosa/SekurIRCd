@@ -44,6 +44,7 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text);
 int ns_event(irc_message_t *msg);
 /* The services account `nick` is logged in to, or NULL (unknown nick / not logged in). */
 const char *ns_account_of(const char *nick);
+int ns_online(const char *nick); /* 1 also when NickServ is off: then nobody here knows */
 void ns_tick(void);    /* once a second: enforcement deadlines, SASL timeouts, store flush */
 void ns_shutdown(void); /* flush and free */
 int ns_account_count(void); /* registered accounts, -1 with NickServ off */

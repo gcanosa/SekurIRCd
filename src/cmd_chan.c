@@ -362,7 +362,7 @@ void cmd_join(server_t *srv, client_t *cl, irc_message_t *msg) {
 void cmd_part(server_t *srv, client_t *cl, irc_message_t *msg) {
     char chanlist[600];
     snprintf(chanlist, sizeof chanlist, "%s", msg->params[0]);
-    const char *reason = msg->nparams > 1 ? msg->params[msg->nparams - 1] : NULL;
+    const char *reason = msg->nparams > 1 ? irc_join_params(msg, 1) : NULL;
     if (reason && spam_check_text(srv, cl, SPAM_T_PART, reason)) reason = NULL;
 
     char *save = NULL;
@@ -370,7 +370,8 @@ void cmd_part(server_t *srv, client_t *cl, irc_message_t *msg) {
     while (tok) {
         channel_t *chan = server_find_channel(srv, tok);
         member_t *m = chan ? channel_find_member(chan, cl) : NULL;
-        if (!chan || !m) {
+        if (!chan) err_no_such_channel(cl, tok);
+        else if (!m) {
             const char *p[] = {tok};
             client_reply(cl, N_NOTONCHANNEL, p, 1, "You're not on that channel");
         } else {
@@ -399,7 +400,7 @@ void cmd_part(server_t *srv, client_t *cl, irc_message_t *msg) {
  * bans and topic. Clients that negotiated the cap get a RENAME; the rest see themselves part and rejoin. */
 void cmd_rename(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *oldname = msg->params[0], *newname = msg->params[1];
-    const char *reason = msg->nparams > 2 ? msg->params[msg->nparams - 1] : "No reason";
+    const char *reason = msg->nparams > 2 ? irc_join_params(msg, 2) : "No reason";
     channel_t *chan = server_find_channel(srv, oldname);
     if (!chan) { err_no_such_channel(cl, oldname); return; }
     member_t *me = channel_find_member(chan, cl);
@@ -577,7 +578,7 @@ void cmd_topic(server_t *srv, client_t *cl, irc_message_t *msg) {
         err_not_channel_op(cl, chan->name);
         return;
     }
-    const char *newtopic = msg->params[msg->nparams - 1];
+    const char *newtopic = irc_join_params(msg, 1);
     if (spam_check_text(srv, cl, SPAM_T_TOPIC, newtopic)) return;
     snprintf(chan->topic, (size_t)srv->cfg.limits.topic_length + 1, "%s", newtopic); /* TOPICLEN (<= TOPIC_MAX_LEN): longer would overflow the broadcast line */
     client_prefix(cl, chan->topic_setter, sizeof chan->topic_setter);
@@ -986,7 +987,7 @@ void cmd_kick(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *target_nick = msg->params[1];
     /* cut to KICKLEN bytes, backing off to a character boundary */
     char reason_buf[KICK_MAX_REASON + 1];
-    const char *raw = msg->nparams > 2 ? msg->params[msg->nparams - 1] : cl->nick;
+    const char *raw = msg->nparams > 2 ? irc_join_params(msg, 2) : cl->nick;
     size_t rl = strlen(raw);
     if (rl > (size_t)srv->cfg.limits.kick_length) {
         rl = (size_t)srv->cfg.limits.kick_length;
@@ -1008,7 +1009,8 @@ void cmd_kick(server_t *srv, client_t *cl, irc_message_t *msg) {
     if ((chan->modes & CMODE_NOKICK) && !OPER_CAN(cl, OPER_PRIV_OVERRIDE)) { err_not_channel_op(cl, chan->name); return; }
 
     client_t *target = server_find_user(srv, target_nick);
-    member_t *tm = target ? channel_find_member(chan, target) : NULL;
+    if (!target) { err_no_such_nick(cl, target_nick); return; }
+    member_t *tm = channel_find_member(chan, target);
     if (!tm) {
         const char *p[] = {target_nick, chan->name};
         client_reply(cl, N_USERNOTINCHANNEL, p, 2, "They aren't on that channel");
@@ -1056,6 +1058,7 @@ static void cmd_mode_user(server_t *srv, client_t *cl, irc_message_t *msg, const
     char cf[NICKLEN];
     irc_casefold(cf, sizeof cf, target);
     if (strcmp(cf, cl->casefold_nick) != 0) {
+        if (!server_find_user(srv, target)) { err_no_such_nick(cl, target); return; }
         client_reply(cl, N_USERSDONTMATCH, NULL, 0, "Cannot change mode for other users");
         return;
     }
@@ -1073,6 +1076,7 @@ static void cmd_mode_user(server_t *srv, client_t *cl, irc_message_t *msg, const
     char applied[32] = "";
     size_t ap = 0;
     char cursign = 0;
+    int unknown = 0;
     /* each accepted letter appends at most 2 bytes (sign + letter) */
     for (const char *p = msg->params[1]; *p && ap + 3 <= sizeof applied; p++) {
         char c = *p;
@@ -1098,7 +1102,7 @@ static void cmd_mode_user(server_t *srv, client_t *cl, irc_message_t *msg, const
         else if (c == 'B') bit = UMODE_B;
         else if (c == 'g') bit = UMODE_G;
         else if (c == 'H') { if (cl->umodes & UMODE_O) bit = UMODE_H; else continue; }
-        else continue;
+        else { unknown = 1; continue; }
         if ((sign == '+') == ((cl->umodes & bit) != 0)) continue; /* already so: not echoed */
         if (sign == '+') cl->umodes |= bit; else cl->umodes &= ~bit;
         if (c == 'o' && sign == '-') { /* de-opered: drop the oper-only modes too */
@@ -1112,6 +1116,7 @@ static void cmd_mode_user(server_t *srv, client_t *cl, irc_message_t *msg, const
         applied[ap++] = c;
     }
     applied[ap] = '\0';
+    if (unknown) client_reply(cl, N_UMODEUNKNOWNFLAG, NULL, 0, "Unknown MODE flag");
     if (!ap) return;
 
     char prefix[320];
@@ -1145,6 +1150,18 @@ static int parse_rate(const char *s, int *n, int *secs) {
     return 1;
 }
 
+/* A channel mode left unset because of its parameter ("" = none given). */
+static void bad_mode_param(client_t *cl, channel_t *chan, char letter, const char *arg, const char *why) {
+    const char *p[] = {chan->name, (char[]){letter, '\0'}, arg[0] && arg[0] != ':' && !strchr(arg, ' ') ? arg : "*"};
+    client_reply(cl, N_INVALIDMODEPARAM, p, 3, why);
+}
+
+/* A key must survive as one middle parameter of MODE/JOIN, and JOIN splits its keys at commas. */
+static int valid_key(const char *k) {
+    return k[0] && k[0] != ':' && strlen(k) < CHAN_KEYLEN && !strpbrk(k, " ,");
+}
+
+static void reply_masklist(client_t *cl, channel_t *chan, char letter);
 
 void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
                              const char *modestring, const char **args, int nargs, int is_full_op) {
@@ -1155,6 +1172,8 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
     char cursign = 0;
     char outparams[16][256];
     int n_outparams = 0;
+    char listed[4] = ""; /* the b/e/I lists already shown */
+    int missing = 0;
 
     for (const char *pch = modestring; *pch; pch++) {
         /* Bounds check FIRST: several branches below end in `continue`, so a
@@ -1228,9 +1247,13 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
             continue;
         }
 
+        if (argi >= nargs && (strchr("ohvqa", c) || (sign == '+' && strchr("klfjL", c)))) {
+            if (!missing++) bad_mode_param(cl, chan, c, "", "You must give a parameter for this mode"); /* once, however many letters */
+            continue;
+        }
+
         if (c == 'L') { /* redirect target */
             if (sign == '+') {
-                if (argi >= nargs) continue;
                 const char *target = args[argi++];
                 char tcf[CHAN_NAMELEN], ccf[CHAN_NAMELEN];
                 irc_casefold(tcf, sizeof tcf, target);
@@ -1254,13 +1277,12 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
         } else if (c == 'f' || c == 'j') {
             int is_f = c == 'f';
             if (sign == '+') {
-                if (argi >= nargs) continue;
                 int n, secs;
                 if (is_f) {
-                    if (channel_set_flood(chan, args[argi]) != 0) { argi++; continue; } /* malformed: consume, ignore */
+                    if (channel_set_flood(chan, args[argi]) != 0) { bad_mode_param(cl, chan, c, args[argi++], "Invalid flood limit, use <lines>:<seconds>"); continue; }
                     channel_flood_param(chan, outparams[n_outparams], sizeof outparams[0]);
                 } else {
-                    if (!parse_rate(args[argi], &n, &secs)) { argi++; continue; }
+                    if (!parse_rate(args[argi], &n, &secs)) { bad_mode_param(cl, chan, c, args[argi++], "Invalid join limit, use <joins>:<seconds>"); continue; }
                     chan->modes |= CMODE_JTHROT; chan->jt_joins = n; chan->jt_secs = secs; chan->jt_count = 0; chan->jt_start = 0;
                     snprintf(outparams[n_outparams], sizeof outparams[0], "%d:%d", n, secs);
                 }
@@ -1277,8 +1299,7 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
             }
         } else if (c == 'k') {
             if (sign == '+') {
-                if (argi >= nargs) continue;
-                if (strchr(args[argi], ' ')) { argi++; continue; } /* a spaced key desyncs every client's parser -- still consume the arg */
+                if (!valid_key(args[argi])) { bad_mode_param(cl, chan, c, args[argi++], "Invalid channel key"); continue; }
                 snprintf(chan->key, sizeof chan->key, "%s", args[argi]);
                 chan->modes |= CMODE_K;
                 if (cursign != sign) { outflags[of++] = sign; cursign = sign; }
@@ -1292,13 +1313,13 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
                 chan->key[0] = '\0';
                 if (cursign != sign) { outflags[of++] = sign; cursign = sign; }
                 outflags[of++] = 'k';
+                snprintf(outparams[n_outparams++], sizeof outparams[0], "*"); /* k always takes one (CHANMODES type B): without it "-ko nick" reads as key "nick" */
             }
         } else if (c == 'l') {
             if (sign == '+') {
-                if (argi >= nargs) continue;
                 char *endp;
                 long lim = strtol(args[argi], &endp, 10);
-                if (endp == args[argi] || *endp || lim < 1 || lim > INT_MAX) { argi++; continue; } /* not a positive number: consume, ignore */
+                if (endp == args[argi] || *endp || lim < 1 || lim > INT_MAX) { bad_mode_param(cl, chan, c, args[argi++], "Invalid user limit"); continue; }
                 chan->limit = (int)lim;
                 chan->modes |= CMODE_L;
                 if (cursign != sign) { outflags[of++] = sign; cursign = sign; }
@@ -1313,7 +1334,6 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
                 outflags[of++] = 'l';
             }
         } else if (c == 'o' || c == 'h' || c == 'v' || c == 'q' || c == 'a') {
-            if (argi >= nargs) continue;
             client_t *target = server_find_user(srv, args[argi]);
             member_t *tm = target ? channel_find_member(chan, target) : NULL;
             if (!target) { err_no_such_nick(cl, args[argi]); argi++; continue; }
@@ -1355,8 +1375,12 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
             snprintf(outparams[n_outparams++], sizeof outparams[0], "%s", target->nick);
             argi++;
         } else if (c == 'b' || c == 'e' || c == 'I') {
-            if (argi >= nargs) continue;
-            if (strchr(args[argi], ' ')) { argi++; continue; } /* see the +k note above -- still consume the arg */
+            if (argi >= nargs) { /* no mask: show the list, once */
+                if (!strchr(listed, c)) { reply_masklist(cl, chan, c); listed[strlen(listed)] = c; }
+                continue;
+            }
+            if (strchr(args[argi], ' ')) { argi++; continue; } /* a spaced mask desyncs every client's parser -- still consume the arg */
+            if (sign == '+' && !channel_extban_known(args[argi])) { bad_mode_param(cl, chan, c, args[argi++], "Unknown extended ban type"); continue; }
             char normmask[256];
             channel_normalize_mask(args[argi], normmask, sizeof normmask);
             const char *mask = normmask;

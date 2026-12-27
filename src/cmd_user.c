@@ -344,7 +344,7 @@ static int pm_target_ok(client_t *cl, client_t *dst, const char *textbuf, int is
                 if (now - dst->last_cid_notice >= 60) {
                     dst->last_cid_notice = now;
                     char who[320];
-                    snprintf(who, sizeof who, "%s!%s@%s", cl->nick, cl->user, cl->host);
+                    client_prefix(cl, who, sizeof who);
                     const char *pw[] = {who};
                     client_reply(dst, N_UMODEGMSG, pw, 1, "is messaging you, and you are umode +g.");
                     sender_reply(cl, N_TARGNOTIFY, pe, 1, "has been informed that you messaged them.");
@@ -431,7 +431,7 @@ static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char
         /* IRCv3 message-tags: TAGMSG is only meaningful from a client that negotiated it, and without any
          * relayable (+) tag there is nothing to send. */
         if (!(cl->caps & CAP_MESSAGE_TAGS) || x.nct == 0) return;
-    } else if (msg->nparams < 2) {
+    } else if (msg->nparams < 2 || !msg->params[1][0]) {
         if (!is_notice) client_reply(cl, N_NOTEXTTOSEND, NULL, 0, "No text to send");
         return;
     }
@@ -517,7 +517,7 @@ static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char
         if (chan->bans.n > 0)
             channel_ban_state(chan, m, cl->nick, cl->user, cl->host, cl->realhost, cl->ip, cl->account, cl->ident_confirmed,
                               &is_banned, &is_quieted);
-        if (!(m && (m->rank & RANK_OP)) && !OPER_CAN(cl, OPER_PRIV_OVERRIDE) && is_banned) {
+        if (!privileged && is_banned) { /* voice and up talk through a ban, as everywhere */
             if (!is_notice) { const char *pe[] = {target}; client_reply(cl, N_CANNOTSENDTOCHAN, pe, 1, "Cannot send to channel (+b)"); }
             return;
         }
@@ -711,8 +711,12 @@ static void send_msg_targets(server_t *srv, client_t *cl, irc_message_t *msg, co
     }
 }
 
-void cmd_privmsg(server_t *srv, client_t *cl, irc_message_t *msg) { if (!ml_collect(srv, cl, msg, "PRIVMSG")) send_msg_targets(srv, cl, msg, "PRIVMSG", 0); }
-void cmd_notice(server_t *srv, client_t *cl, irc_message_t *msg) { if (!ml_collect(srv, cl, msg, "NOTICE")) send_msg_targets(srv, cl, msg, "NOTICE", 1); }
+static void send_or_collect(server_t *srv, client_t *cl, irc_message_t *msg, const char *verb, int is_notice) {
+    if (msg->nparams > 2) irc_join_params(msg, 1); /* "PRIVMSG bob two words" */
+    if (!ml_collect(srv, cl, msg, verb)) send_msg_targets(srv, cl, msg, verb, is_notice);
+}
+void cmd_privmsg(server_t *srv, client_t *cl, irc_message_t *msg) { send_or_collect(srv, cl, msg, "PRIVMSG", 0); }
+void cmd_notice(server_t *srv, client_t *cl, irc_message_t *msg) { send_or_collect(srv, cl, msg, "NOTICE", 1); }
 
 /* BATCH +ref draft/multiline <target>  ...  BATCH -ref */
 void cmd_batch(server_t *srv, client_t *cl, irc_message_t *msg) {
@@ -882,6 +886,12 @@ void cmd_whois(server_t *srv, client_t *cl, irc_message_t *msg) {
 
 static void who_rank_flags(int rank, int multi, char *out) { channel_rank_prefix(rank, multi, out); }
 
+/* Servers between the asker's and `u`'s (not while [privacy] hides which one they are on). */
+static int who_hops(client_t *cl, client_t *u) {
+    if (cl->srv->cfg.privacy.hide_server_name[0] && !(cl->umodes & UMODE_O)) return 0;
+    return u->nserver ? u->nserver->hop : 0;
+}
+
 /* WHOX (ISUPPORT WHOX) field value for one letter -- matches commands.py's
  * _whox_value. `chan` is NULL for a bare-nick WHO with no channel context. */
 static const char *whox_value(char letter, client_t *u, channel_t *chan, client_t *cl,
@@ -902,7 +912,7 @@ static const char *whox_value(char letter, client_t *u, channel_t *chan, client_
         snprintf(scratch, scratchsz, "%s%s%s%s", u->is_away ? "G" : "H", visible_oper(u, cl) ? "*" : "", (u->umodes & UMODE_B) ? "B" : "", rankch);
         return scratch;
     }
-    case 'd': return "0";
+    case 'd': snprintf(scratch, scratchsz, "%d", who_hops(cl, u)); return scratch;
     case 'o': return "0"; /* oplevel: not tracked */
     case 'l': { /* idle lives on the user's own server; +I hides it as in WHOIS */
         if (u->remote || ((u->umodes & UMODE_HIDEIDLE) && u != cl && !OPER_CAN(cl, OPER_PRIV_AUSPEX))) return "0";
@@ -940,7 +950,7 @@ static void send_who_classic(client_t *cl, client_t *u, channel_t *chan, int mul
     snprintf(flags, sizeof flags, "%s%s%s%s", u->is_away ? "G" : "H", visible_oper(u, cl) ? "*" : "", (u->umodes & UMODE_B) ? "B" : "", rankch);
     const char *p[] = {chan ? chan->name : "*", client_ident(u), u->host, netsync_server_name_shown(cl->srv, cl, u), u->nick, flags};
     char trailing[600];
-    snprintf(trailing, sizeof trailing, "0 %s", u->realname);
+    snprintf(trailing, sizeof trailing, "%d %s", who_hops(cl, u), u->realname);
     client_reply(cl, N_WHOREPLY, p, 6, trailing);
 }
 
@@ -1006,12 +1016,7 @@ void cmd_who(server_t *srv, client_t *cl, irc_message_t *msg) {
 
     if (target[0] == '#' || target[0] == '&') {
         channel_t *chan = server_find_channel(srv, target);
-        if (!chan) {
-            const char *p[] = {target};
-            client_reply(cl, N_NOSUCHCHANNEL, p, 1, "No such channel");
-            return;
-        }
-        if ((chan->modes & (CMODE_S | CMODE_P)) && !channel_find_member(chan, cl)) {
+        if (!chan || ((chan->modes & (CMODE_S | CMODE_P)) && !channel_find_member(chan, cl))) { /* the same answer: a secret channel must not stand out */
             const char *pe[] = {target};
             client_reply(cl, N_ENDOFWHO, pe, 1, "End of /WHO list.");
             return;
@@ -1070,6 +1075,7 @@ void cmd_away_changed(server_t *srv, client_t *cl) {
 }
 
 void cmd_away(server_t *srv, client_t *cl, irc_message_t *msg) {
+    if (msg->nparams > 1) irc_join_params(msg, 0);
     if (!cl->registered) { /* draft/pre-away: set the status quietly before registration finishes */
         if (!(cl->caps & CAP_PRE_AWAY)) { err_not_registered(cl); return; }
         if (msg->nparams < 1 || msg->params[0][0] == '\0' || strcmp(msg->params[0], "*") == 0) { cl->is_away = 0; cl->away[0] = '\0'; }
@@ -1113,6 +1119,8 @@ void cmd_whowas(server_t *srv, client_t *cl, irc_message_t *msg) {
 }
 
 void cmd_setname(server_t *srv, client_t *cl, irc_message_t *msg) {
+    irc_join_params(msg, 0);
+    if (!msg->params[0][0]) { err_need_more_params(cl, "SETNAME"); return; }
     if (strlen(msg->params[0]) > SETNAME_MAX) { /* IRCv3 setname: refuse rather than cut it short */
         if (cl->caps & CAP_STANDARD_REPLIES) {
             char line[500];
@@ -1338,7 +1346,7 @@ static void watch_impl(server_t *srv, client_t *cl, irc_message_t *msg) {
                 cl->n_watch++;
                 server_watch_index_add(srv, 1, cl, cf);
             }
-            client_t *u = server_find_user(srv, tok + 1);
+            client_t *u = find_registered(srv, tok + 1);
             char timebuf[32];
             if (u) {
                 snprintf(timebuf, sizeof timebuf, "%ld", (long)u->signon_time);
@@ -1353,33 +1361,41 @@ static void watch_impl(server_t *srv, client_t *cl, irc_message_t *msg) {
             for (int i = 0; i < cl->n_watch; i++) server_watch_index_del(srv, 1, cl, cl->watch[i]);
             cl->n_watch = 0;
         } else if (strcasecmp(tok, "L") == 0) {
-            for (int i = 0; i < cl->n_watch; i++) {
-                client_t *u = server_find_user(srv, cl->watch[i]);
+            for (int i = 0; i < cl->n_watch; i++) { /* "l": who is online; "L": everyone */
+                client_t *u = find_registered(srv, cl->watch[i]);
                 char timebuf[32];
                 if (u) {
                     snprintf(timebuf, sizeof timebuf, "%ld", (long)u->signon_time);
                     const char *p[] = {u->nick, client_ident(u), u->host, timebuf};
                     client_reply(cl, N_NOWON, p, 4, "is online");
-                } else {
+                } else if (tok[0] == 'L') {
                     const char *p[] = {cl->watch[i], "*", "*", "0"};
                     client_reply(cl, N_NOWOFF, p, 4, "is offline");
                 }
             }
-            client_reply(cl, N_ENDOFWATCHLIST, NULL, 0, "End of WATCH L");
+            client_reply(cl, N_ENDOFWATCHLIST, NULL, 0, tok[0] == 'L' ? "End of WATCH L" : "End of WATCH l");
         } else if (strcasecmp(tok, "S") == 0) {
-            char nbuf[8]; snprintf(nbuf, sizeof nbuf, "%d", cl->n_watch);
-            char msgbuf[64]; snprintf(msgbuf, sizeof msgbuf, "You have %d and are on %d WATCH entries", cl->n_watch, cl->n_watch);
+            char msgbuf[64]; snprintf(msgbuf, sizeof msgbuf, "You have %d and are on %d WATCH entries", cl->n_watch, server_watch_index_count(srv, cl->casefold_nick));
             client_reply(cl, N_WATCHSTAT, NULL, 0, msgbuf);
+            char names[420] = "";
             for (int i = 0; i < cl->n_watch; i++) {
-                client_t *u = server_find_user(srv, cl->watch[i]);
-                if (!u) continue;
-                char timebuf[32]; snprintf(timebuf, sizeof timebuf, "%ld", (long)u->signon_time);
-                const char *p[] = {u->nick, client_ident(u), u->host, timebuf};
-                client_reply(cl, N_NOWON, p, 4, "is online");
+                size_t l = strlen(names);
+                if (l && l + 1 + strlen(cl->watch[i]) > 400) { client_reply(cl, N_WATCHLIST, NULL, 0, names); l = 0; }
+                snprintf(names + l, sizeof names - l, "%s%s", l ? " " : "", cl->watch[i]);
             }
+            if (names[0]) client_reply(cl, N_WATCHLIST, NULL, 0, names);
             client_reply(cl, N_ENDOFWATCHLIST, NULL, 0, "End of WATCH S");
         }
     }
+}
+
+/* "SILENCE +mask" back to the client: what was really added or removed, as ircu and UnrealIRCd confirm it. */
+static void silence_echo(client_t *cl, char sign, const char *mask) {
+    char prefix[320], arg[260], line[620];
+    client_prefix(cl, prefix, sizeof prefix);
+    snprintf(arg, sizeof arg, "%c%s", sign, mask);
+    irc_build(line, sizeof line, NULL, 0, prefix, "SILENCE", NULL, 0, arg);
+    client_send(cl, line);
 }
 
 void cmd_silence(server_t *srv, client_t *cl, irc_message_t *msg) {
@@ -1398,18 +1414,26 @@ void cmd_silence(server_t *srv, client_t *cl, irc_message_t *msg) {
                 if (strcasecmp(cl->silence[j], entry + 1) == 0) {
                     memmove(cl->silence[j], cl->silence[j + 1], (size_t)(cl->n_silence - j - 1) * sizeof cl->silence[0]);
                     cl->n_silence--;
+                    silence_echo(cl, '-', entry + 1);
                     break;
                 }
             }
-        } else if (cl->n_silence < srv->cfg.limits.silence_entries) {
+        } else {
             const char *mask = entry[0] == '+' ? entry + 1 : entry;
+            int dup = !mask[0];
+            for (int j = 0; j < cl->n_silence && !dup; j++) dup = strcasecmp(cl->silence[j], mask) == 0;
+            if (dup) continue;
+            if (cl->n_silence >= srv->cfg.limits.silence_entries) {
+                client_reply(cl, N_SILELISTFULL, (const char *[]){mask}, 1, "Your silence list is full");
+                continue;
+            }
             char (*nl)[256] = client_list_grow(cl->silence, cl->n_silence, sizeof *nl);
             if (!nl) continue;
             cl->silence = nl;
             snprintf(cl->silence[cl->n_silence], sizeof cl->silence[0], "%s", mask);
             cl->n_silence++;
+            silence_echo(cl, '+', mask);
         }
-        /* else: silently refuse past the cap, same as +b/+e/+I past CHAN_MAX_MASKLIST */
     }
     cl->silence = client_list_idle(cl->silence, cl->n_silence);
 }
@@ -1427,7 +1451,7 @@ void cmd_glob(server_t *srv, client_t *cl, irc_message_t *msg) {
         snprintf(flags, sizeof flags, "%s%s%s", u->is_away ? "G" : "H", visible_oper(u, cl) ? "*" : "", (u->umodes & UMODE_B) ? "B" : "");
         const char *p[] = {"*", client_ident(u), u->host, netsync_server_name_shown(srv, cl, u), u->nick, flags};
         char trailing[600];
-        snprintf(trailing, sizeof trailing, "0 %s", u->realname);
+        snprintf(trailing, sizeof trailing, "%d %s", who_hops(cl, u), u->realname);
         client_reply(cl, N_WHOREPLY, p, 6, trailing);
     }
     const char *pe[] = {msg->params[0]};
@@ -1850,7 +1874,7 @@ void cmd_apply_redact(server_t *srv, client_t *from, channel_t *chan, client_t *
  * it from view; history forgets it for everyone. Messages outside history can't be checked, so they can't be redacted. */
 void cmd_redact(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *target = msg->params[0], *msgid = msg->params[1];
-    const char *reason = msg->nparams > 2 ? msg->params[msg->nparams - 1] : NULL;
+    const char *reason = msg->nparams > 2 ? irc_join_params(msg, 2) : NULL;
     char key[160];
     channel_t *chan = NULL;
     client_t *dst = NULL;

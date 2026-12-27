@@ -268,6 +268,7 @@ size_t irc_time_tag_insert(const char *line, char *tag, size_t tagsz, size_t *at
 #define N_ENDOFEXCEPTLIST  "349"
 
 #define N_SILELIST         "271"
+#define N_SILELISTFULL     "511"
 #define N_ENDOFSILELIST    "272"
 
 #define N_INFO             "371"
@@ -322,6 +323,7 @@ size_t irc_time_tag_insert(const char *line, char *tag, size_t tagsz, size_t *at
 #define N_WATCHSTAT        "603"
 #define N_NOWON            "604"
 #define N_NOWOFF           "605"
+#define N_WATCHLIST        "606"
 #define N_ENDOFWATCHLIST   "607"
 
 #define N_UNKNOWNERROR     "400"
@@ -363,6 +365,8 @@ size_t irc_time_tag_insert(const char *line, char *tag, size_t tagsz, size_t *at
 
 #define N_CHANNELISFULL    "471"
 #define N_UNKNOWNMODE      "472"
+#define N_UMODEUNKNOWNFLAG "501"
+#define N_INVALIDMODEPARAM "696"
 #define N_INVITEONLYCHAN   "473"
 #define N_BANNED           "474"
 #define N_NOCHANNELKEY     "475"

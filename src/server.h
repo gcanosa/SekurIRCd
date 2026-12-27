@@ -356,6 +356,7 @@ void server_monitor_extend(server_t *srv, client_t *cl, const char *line, unsign
  * reaches its watchers directly instead of scanning every connection. `legacy` picks the /WATCH index over MONITOR's. Kept in
  * step with client_t's monitor/watch lists by cmd_user.c; _drop removes every entry of a client (idempotent), _free is shutdown. */
 void server_watch_index_add(server_t *srv, int legacy, client_t *cl, const char *cf);
+int server_watch_index_count(server_t *srv, const char *cf); /* clients with this nick on their WATCH list */
 void server_watch_index_del(server_t *srv, int legacy, client_t *cl, const char *cf);
 void server_watch_index_drop(server_t *srv, client_t *cl);
 void server_watch_index_free(server_t *srv);

@@ -244,6 +244,26 @@ int channel_is_invited(channel_t *chan, const char *invite_key, const char *nick
  * actually matches (a mask with no '!' or '@' is otherwise compared against the nick alone) and -b finds it again:
  * "1.2.3.4" or "2001:db8::/32" -> "*!*@...", "bob" -> "bob!*@*", "u@h" -> "*!u@h", "n!u" -> "n!u@*". UnrealIRCd 6
  * named extbans (~account: ~quiet: ~q: ~realname: ~channel: ~c:) become our letters; other extbans are kept as given. */
+/* "~bo@host": the '~' of an ident nobody confirmed, not an extban. */
+static int is_tilde_ident(const char *m) {
+    const char *at = strchr(m, '@');
+    return m[0] == '~' && at && !memchr(m, ':', (size_t)(at - m));
+}
+
+int channel_extban_known(const char *mask) {
+    char norm[256];
+    channel_normalize_mask(mask, norm, sizeof norm);
+    for (const char *m = norm; *m == '~';) {
+        if (strcasecmp(m, "~z") == 0) return 1;
+        if (!m[1] || m[2] != ':' || !strchr("amnrjtfARJMNTFS", m[1])) return 0;
+        if (!strchr("mntfMNTF", m[1])) return 1;
+        const char *in = strchr("tfTF", m[1]) ? strchr(m + 3, ':') : m + 2; /* these hold another mask */
+        if (!in) return 0;
+        m = in + 1;
+    }
+    return 1;
+}
+
 void channel_normalize_mask(const char *in, char *out, size_t outsz) {
     static const struct { const char *from, *to; } X[] = {
         {"account:", "a:"}, {"quiet:", "m:"}, {"q:", "m:"}, {"realname:", "r:"}, {"channel:", "j:"}, {"c:", "j:"}, {"nickchange:", "n:"}, {"certfp:", "S:"}, {"time:", "t:"}, {"forward:", "f:"}};
@@ -278,7 +298,7 @@ void channel_normalize_mask(const char *in, char *out, size_t outsz) {
         snprintf(out, outsz, "%.*s%c:%s", (int)(e - in), in, e[0], inner);
         return;
     }
-    if (in[0] == '~' || (e[0] && e[1] == ':' && strchr("arjAJR", e[0])) || strcasecmp(e, "z") == 0) {
+    if ((in[0] == '~' && !is_tilde_ident(in)) || (e[0] && e[1] == ':' && strchr("arjAJR", e[0])) || strcasecmp(e, "z") == 0) {
         snprintf(out, outsz, "%s", in); /* another extban, or a legacy bare one (a:, r:, j:, z) */
         return;
     }

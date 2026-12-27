@@ -151,6 +151,7 @@ def test_account_levels_need_no_password():
         assert any("log in to NickServ" in l for l in cs(anon, "JOIN #cs"))
         # admin can manage levels below its own only
         a = account_client(s, "adm", "admacct")
+        account_client(s, "zee", "zz").send("QUIT")
         cs(f, "ACCESS #cs ADD =admacct a")
         assert any("below your own" in l for l in cs(a, "ACCESS #cs ADD =zz a"))
         assert any("now has o access" in l for l in cs(a, "ACCESS #cs ADD =zz o"))
@@ -217,3 +218,58 @@ def test_host_change_keeps_channel_identify():
         assert any("ident is now" in l for l in boss.say("CHGIDENT gst fresh", 0.6))
         r = cs(g, "SET #cs DESC after", 1.0)
         assert not any("assword" in l for l in r), r
+
+
+def test_answers_say_what_really_happened():
+    """OP/KICK/INVITE of someone who isn't there said it was done, ChanServ could be deopped, and a setting took an
+    account nobody had registered (whoever took the name later got the channel)."""
+    s = net()
+    s.cfg["security"] = {**s.cfg.get("security", {}), "host_masking": True}
+    with s, ChanServ(s, s.link_port, password=PW) as c:
+        f = setup(s, c)
+        bob = account_client(s, "bob", "bobacct")
+        assert any("nosuch is not on #cs" in l for l in cs(f, "OP #cs nosuch"))
+        assert any("bob is not on #cs" in l for l in cs(f, "KICK #cs bob"))
+        assert any("nosuch is not online" in l for l in cs(f, "INVITE #cs nosuch"))
+        for cmd in ("DEOP #cs ChanServ", "KICK #cs ChanServ"):
+            assert any("That's me" in l for l in cs(f, cmd)), cmd
+        assert "@ChanServ" in " ".join(f.say("NAMES #cs"))
+        bob.say("JOIN #cs")
+        assert any("+v bob" in l for l in cs(f, "VOICE #cs bob"))
+        assert any(" MODE #cs +v bob" in l for l in bob.drain(0.3))
+        for cmd in ("SET #cs FOUNDER ghosty", "ACCESS #cs ADD =ghosty o", "AKICK #cs ADD =ghosty", "SUCCESSOR #cs SET =ghosty"):
+            assert any("no account called ghosty" in l for l in cs(f, cmd)), cmd
+        for cmd in ("ACCESS #cs ADD bob o", "AKICK #cs ADD bob"):
+            assert any("needs a host" in l and "=name" in l for l in cs(f, cmd)), cmd
+        # a founder by account needs no old password: "two words" is not old + new
+        assert any("Not changed" in l for l in cs(f, "SETPASS #cs two words"))
+        time.sleep(3)
+        assert any("Password changed" in l for l in cs(f, "SETPASS #cs chanpass1 chanpass2", 1.2))
+        # RESTRICTED bans the host everyone sees, never the real one behind the cloak
+        cs(f, "SET #cs RESTRICTED ON", 1.2)
+        ban = " ".join(l for l in f.say("MODE #cs b") if " 367 " in l)
+        shown = next(l for l in f.say("WHOIS bob") if " 311 " in l).split()[5]
+        assert f"*!*@{shown}" in ban and "127.0.0.1" not in ban and "localhost" not in ban, (shown, ban)
+
+
+def test_access_lists_are_for_those_on_them():
+    """ACCESS LIST, AKICK LIST and the successor in INFO need level v (as Anope and Atheme), the password, or a services admin."""
+    s = net()
+    s.cfg["accounts"]["admins"] = ["rootacct"]
+    with s, ChanServ(s, s.link_port, password=PW) as c:
+        f = setup(s, c)
+        v, out, suc, root = (account_client(s, n, n + "acct") for n in ("vic", "out", "suc", "root"))
+        cs(f, "ACCESS #cs ADD =vicacct v")
+        cs(f, "AKICK #cs ADD *!*@203.0.113.*")
+        cs(f, "SUCCESSOR #cs SET =sucacct")
+        for who in (f, v, root):
+            assert any("=vicacct -- v" in l for l in cs(who, "ACCESS #cs LIST"))
+            assert any("203.0.113" in l for l in cs(who, "AKICK #cs LIST"))
+            assert any("Successor: =sucacct" in l for l in cs(who, "INFO #cs"))
+        assert any("Successor: =sucacct" in l for l in cs(suc, "INFO #cs"))
+        for who, cmd in ((out, "ACCESS #cs LIST"), (out, "AKICK #cs LIST"), (suc, "ACCESS #cs LIST")):
+            r = cs(who, cmd)
+            assert any("need voice (v) access" in l for l in r) and not any("vicacct" in l or "203.0.113" in l for l in r), r
+        r = cs(out, "INFO #cs")
+        assert any("Founder account: founder1" in l for l in r) and not any("Successor" in l for l in r), r
+        assert any("=vicacct -- v" in l for l in cs(out, "ACCESS #cs LIST chanpass1", 1.3))

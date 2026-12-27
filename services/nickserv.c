@@ -289,6 +289,8 @@ const char *ns_account_of(const char *nick) {
 
 account_store_t *ns_accounts(void) { return C.enabled ? &g_acc : NULL; }
 
+int ns_online(const char *nick) { return !C.enabled || user_by_nick(nick) != NULL; }
+
 const char *ns_nick_of_uid(const char *uid) {
     nsuser_t *u = user_by_uid(uid);
     return u ? u->nick : NULL;
@@ -1229,6 +1231,7 @@ static void cmd_cert(nsuser_t *u, const char *sub) {
         accounts_set_fingerprint(&g_acc, u->account, u->certfp);
         sayf(u->nick, "Certificate fingerprint %s bound to %s -- SASL EXTERNAL will now log this certificate in", u->certfp, u->account);
     } else if (sub && strcasecmp(sub, "DEL") == 0) {
+        if (!accounts_fingerprint(&g_acc, u->account)) { say(u->nick, "No certificate fingerprint is on file for this account"); return; }
         accounts_set_fingerprint(&g_acc, u->account, NULL);
         say(u->nick, "Certificate fingerprint removed -- SASL EXTERNAL is now disabled for this account");
     } else if (sub && strcasecmp(sub, "INFO") == 0) {
@@ -1294,7 +1297,7 @@ static void cmd_set_ajoin(nsuser_t *u, const char *list) {
     snprintf(buf, sizeof buf, "%s", list);
     int n = 0;
     char *save = NULL;
-    for (char *ch = strtok_r(buf, ",", &save); ch; ch = strtok_r(NULL, ",", &save)) {
+    for (char *ch = strtok_r(buf, ", ", &save); ch; ch = strtok_r(NULL, ", ", &save)) {
         if (!irc_valid_channel(ch, 50)) { sayf(u->nick, "Not a valid channel name: %s", ch); return; }
         if (++n > AJOIN_MAX) { sayf(u->nick, "At most %d auto-join channels", AJOIN_MAX); return; }
         if (strlen(out) + strlen(ch) + 2 > sizeof out) { say(u->nick, "That channel list is too long"); return; }
@@ -1643,12 +1646,15 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
     snprintf(buf, sizeof buf, "%s", text);
     char *save = NULL, *cmd = strtok_r(buf, " ", &save);
     char *a = cmd ? strtok_r(NULL, " ", &save) : NULL, *b = cmd ? strtok_r(NULL, " ", &save) : NULL;
-    char *c3 = cmd ? strtok_r(NULL, " ", &save) : NULL;
-    if (!cmd || strcasecmp(cmd, "HELP") == 0) cmd_help(u, cmd ? text + strcspn(text, " ") : "");
+    char *c3 = cmd ? strtok_r(NULL, " ", &save) : NULL, *extra = c3 ? strtok_r(NULL, " ", &save) : NULL;
+    int setpw = cmd && ((strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "PASSWORD") == 0) || strcasecmp(cmd, "RESETPASS") == 0 || strcasecmp(cmd, "SASET") == 0);
+    if (setpw && extra) say(u->nick, "A password can't contain spaces -- nothing was changed"); /* the rest would be dropped without a word */
+    else if (!cmd || strcasecmp(cmd, "HELP") == 0) cmd_help(u, cmd ? text + strcspn(text, " ") : "");
     else if (strcasecmp(cmd, "REGISTER") == 0) {
         if (!a) say(u->nick, C.require_email ? "Syntax: REGISTER <password> <email>" : "Syntax: REGISTER <password> [email]");
         else if (u->account[0]) say(u->nick, "You are already logged in to an account");
         else if (C.require_email && (!b || !valid_email(b))) say(u->nick, "This network needs an email address to register: REGISTER <password> <email>");
+        else if (c3 || (b && !valid_email(b))) say(u->nick, "Nothing was registered: a password can't contain spaces, and what follows it must be a valid email address");
         else {
             const char *why = do_register(u->nick, a, u->ip);
             if (why) say(u->nick, strchr(why, ' ') + 1);
@@ -1723,7 +1729,7 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
     } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "AJOIN") == 0) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!b) say(u->nick, "Syntax: SET AJOIN <#channel[,#channel...]> | SET AJOIN OFF");
-        else cmd_set_ajoin(u, b);
+        else cmd_set_ajoin(u, strcasecmp(b, "OFF") == 0 ? b : svc_skip_words(text, 2)); /* "#a #b" as well as "#a,#b" */
     } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "ALWAYS-ON") == 0) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!b) sayf(u->nick, "Always-on is %s. Syntax: SET ALWAYS-ON ON|OFF", accounts_always_on(&g_acc, u->account) && C.always_on ? "on" : "off");
@@ -1763,9 +1769,10 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         else sayf(u->nick, "%s is now part of account %s", u->nick, u->account);
     } else if (strcasecmp(cmd, "UNGROUP") == 0) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
-        else if (!a || accounts_group_del(&g_acc, u->account, a) != 0) say(u->nick, "Syntax: UNGROUP <nick> (a nick in your group)");
+        else if (!a || accounts_group_del(&g_acc, u->account, a) != 0) say(u->nick, a ? "That is not a nick in your group (INFO lists them)" : "Syntax: UNGROUP <nick> (a nick in your group)");
         else say(u->nick, "Nick removed from your account");
-    } else say(u->nick, "Unknown command -- /msg NickServ HELP");
+    } else if (strcasecmp(cmd, "SET") == 0) say(u->nick, "Syntax: SET PASSWORD|EMAIL|AJOIN|ALWAYS-ON <value> -- HELP SET explains each");
+    else say(u->nick, "Unknown command -- /msg NickServ HELP");
     OPENSSL_cleanse(buf, sizeof buf);
     return 1;
 }

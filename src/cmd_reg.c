@@ -117,11 +117,18 @@ void cmd_nick(server_t *srv, client_t *cl, irc_message_t *msg) {
                 client_reply(cl, N_CANTCHANGENICK, p, 1, "Can not change nickname while on channel (+N)");
                 return;
             }
-            if (chan->bans.n && !(me && me->rank)) { /* ~n: ban, voice and up are exempt (as in UnrealIRCd) */
+            if (chan->bans.n && !(me && me->rank)) { /* voice and up are exempt (as in UnrealIRCd) */
                 ban_extra_t bx = {cl->realname, (cl->umodes & UMODE_Z) != 0, cl};
                 channel_set_ban_extra(&bx);
                 int hit = channel_is_nickbanned(chan, cl->nick, cl->user, cl->host, cl->realhost, cl->ip, cl->account, cl->ident_confirmed);
+                int banned = 0, quieted = 0; /* a new nick would slip out of a ban on the old one */
+                if (!hit) channel_ban_state(chan, me, cl->nick, cl->user, cl->host, cl->realhost, cl->ip, cl->account, cl->ident_confirmed, &banned, &quieted);
                 channel_set_ban_extra(NULL);
+                if (banned || quieted) {
+                    const char *p[] = {chan->name};
+                    client_reply(cl, N_CANTCHANGENICK, p, 1, "Can not change nickname while banned on channel");
+                    return;
+                }
                 if (hit) {
                     const char *p[] = {chan->name};
                     client_reply(cl, N_CANTCHANGENICK, p, 1, "Can not change nickname while banned from changing it (~n)");
@@ -138,6 +145,7 @@ void cmd_nick(server_t *srv, client_t *cl, irc_message_t *msg) {
 
     client_send(cl, line);
     server_send_common_channels(srv, cl, line, 0);
+    server_whowas_record(srv, cl->nick, client_ident(cl), cl->host, cl->realname);
     server_monitor_notify(srv, cl, 0); /* MONITOR: old nick went offline, new one online below */
     server_watch_notify(srv, cl, 0);
 
@@ -165,7 +173,7 @@ void cmd_user(server_t *srv, client_t *cl, irc_message_t *msg) {
     }
     user[ul] = '\0';
     if (!ul) snprintf(user, sizeof user, "user");
-    const char *realname = msg->params[msg->nparams - 1];
+    const char *realname = msg->nparams > 3 ? irc_join_params(msg, 3) : msg->params[msg->nparams - 1];
     /* An identd that already answered is authoritative -- confirmed ident
      * overrides whatever the client itself claims in USER, same convention
      * every ircd follows. */
@@ -456,7 +464,7 @@ void cmd_isupport(server_t *srv, client_t *cl, irc_message_t *msg) {
 }
 
 void cmd_ping(server_t *srv, client_t *cl, irc_message_t *msg) {
-    const char *token = msg->nparams > 0 ? msg->params[msg->nparams - 1] : srv->cfg.server.name;
+    const char *token = msg->nparams > 0 ? msg->params[0] : srv->cfg.server.name; /* a second one names the server asked */
     char line[400];
     const char *p[] = {srv->cfg.server.name};
     irc_build(line, sizeof line, NULL, 0, srv->cfg.server.name, "PONG", p, 1, token);
@@ -471,7 +479,7 @@ void cmd_pong(server_t *srv, client_t *cl, irc_message_t *msg) {
 }
 
 void cmd_quit(server_t *srv, client_t *cl, irc_message_t *msg) {
-    const char *reason = msg->nparams > 0 ? msg->params[msg->nparams - 1] : "Client Quit";
+    const char *reason = msg->nparams > 0 ? irc_join_params(msg, 0) : "Client Quit";
     int spammy = spam_check_text(srv, cl, SPAM_T_QUIT, reason);
     if (cl->quitting) return; /* a spam rule already disconnected them with its own reason */
     if (spammy) reason = "Client Quit";
@@ -634,7 +642,8 @@ void cmd_authenticate(server_t *srv, client_t *cl, irc_message_t *msg) {
  * it the way it waits for an in-flight SASL login. */
 void cmd_pass(server_t *srv, client_t *cl, irc_message_t *msg) {
     (void)srv;
-    if (cl->registered || msg->nparams < 1) return;
+    if (cl->registered) { client_reply(cl, N_ALREADYREGISTERED, NULL, 0, "You may not reregister"); return; }
+    if (msg->nparams < 1) return;
     client_auth_set(cl, AUTHTMP_PASS, msg->params[msg->nparams - 1]);
 }
 

@@ -12,8 +12,10 @@
 /* "VERSION <server>" (TIME, ADMIN, MOTD, INFO too) naming another server on the network: that server answers. */
 static int asked_elsewhere(server_t *srv, client_t *cl, irc_message_t *msg) {
     if (msg->nparams < 1 || cl->remote) return 0;
+    if (irc_glob_match(msg->params[0], srv->cfg.server.name)) return 0;
     netserver_t *s = netsync_find_name(srv, msg->params[0]);
-    if (!s || s == srv->self_srv) return 0;
+    if (!s) { client_reply(cl, N_NOSUCHSERVER, (const char *[]){msg->params[0]}, 1, "No such server"); return 1; }
+    if (s == srv->self_srv) return 0;
     netsync_rquery(srv, cl, s, msg->command, NULL, 0);
     return 1;
 }
@@ -241,8 +243,8 @@ static const help_entry_t HELP_TABLE[] = {
     {"ISON", {"ISON <nick> [nick...]", "Check which of the given nicks are currently online."}},
     {"MONITOR", {"MONITOR + nick[,nick...] | - nick[,...] | C | L | S",
                  "IRCv3 efficient online/offline watch list -- the modern alternative to polling ISON."}},
-    {"WATCH", {"WATCH +nick | -nick | C | L | S [...]",
-               "Legacy pre-MONITOR watch list (one +/-nick or C/L/S per argument). Prefer MONITOR."}},
+    {"WATCH", {"WATCH +nick | -nick | C | l | L | S [...]",
+               "Legacy pre-MONITOR watch list (one +/-nick or letter per argument): l lists who is online, L everyone, S counts, C clears. Prefer MONITOR."}},
     {"SPAMFILTER", {"SPAMFILTER [LIST] | ADD <targets> <block|warn|kill|zline|hide|shun> <duration|-> <reason_with_underscores> <regex> | DEL <n>",
                     "Server-oper only: manage the [spam] regex content filters (targets: p c n N a q P t)."}},
     {"PROTECT", {"PROTECT [SCAN <ipv4>]",
@@ -351,7 +353,7 @@ void cmd_squery(server_t *srv, client_t *cl, irc_message_t *msg) {
         return;
     }
     char textbuf[420];
-    snprintf(textbuf, sizeof textbuf, "%.*s", srv->cfg.messages.max_message_length, msg->params[1]);
+    snprintf(textbuf, sizeof textbuf, "%.*s", srv->cfg.messages.max_message_length, irc_join_params(msg, 1));
     if (target->remote) { netsync_message(srv, cl, "PRIVMSG", target->nick, target, textbuf, NULL, 0); return; } /* services linked elsewhere */
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);

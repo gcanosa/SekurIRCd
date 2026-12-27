@@ -1448,6 +1448,12 @@ void server_watch_index_add(server_t *srv, int legacy, client_t *cl, const char 
     e->w[e->n++] = cl;
 }
 
+int server_watch_index_count(server_t *srv, const char *cf) { /* how many have this nick in their WATCH list */
+    struct watch_entry *e;
+    HASH_FIND_STR(srv->watch_idx, cf, e);
+    return e ? e->n : 0;
+}
+
 void server_watch_index_del(server_t *srv, int legacy, client_t *cl, const char *cf) {
     struct watch_entry **head = watch_head(srv, legacy), *e;
     HASH_FIND_STR(*head, cf, e);

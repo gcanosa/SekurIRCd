@@ -441,6 +441,7 @@ int force_nick_change(server_t *srv, client_t *target, const char *newnick) {
     irc_build(line, sizeof line, NULL, 0, prefix, "NICK", NULL, 0, newnick);
     client_send(target, line);
     server_send_common_channels(srv, target, line, 0);
+    server_whowas_record(srv, target->nick, client_ident(target), target->host, target->realname);
     server_monitor_notify(srv, target, 0);
     server_watch_notify(srv, target, 0);
     HASH_DEL(srv->users, target);

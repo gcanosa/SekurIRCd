@@ -482,6 +482,7 @@ static int normalize_mask(const char *mask, char *out, size_t outsz) {
     const char *at = strchr(mask, '@');
     const char *host = at ? at + 1 : mask; /* bare-host form: the whole mask IS the host */
     if (!host[0] || strcmp(host, "*") == 0) return -1;
+    if (!at && !strpbrk(mask, ".:/*?")) return -1; /* "bob" is a nick, not a host: *!*@bob would match nobody */
     if (strchr(mask, '!')) { snprintf(out, outsz, "%s", mask); return 0; }
     if (at) { snprintf(out, outsz, "*!%s", mask); return 0; }
     snprintf(out, outsz, "*!*@%s", mask);
@@ -495,6 +496,20 @@ static int access_level_rank(const char *level) {
     if (strcmp(level, "a") == 0) return 3; /* admin (+a, &) */
     if (strcmp(level, "q") == 0) return 4; /* owner (+q, ~) */
     return -1;
+}
+
+/* An account named in a channel setting must exist: whoever registered the free name next would get what it grants.
+ * A grouped nick becomes its account, the name logins carry. -1 = refused (and told). */
+static void reply(const char *to_nick, const char *text);
+static int resolve_account(const char *from_nick, char *name, size_t sz) {
+    account_store_t *st = ns_accounts();
+    if (!st) return 0; /* no NickServ here to ask */
+    const char *own = accounts_owner_of_nick(st, name);
+    char m[200];
+    if (!own) { snprintf(m, sizeof m, "There is no account called %.60s", name); reply(from_nick, m); return -1; }
+    snprintf(m, sizeof m, "%s", own);
+    snprintf(name, sz, "%s", m);
+    return 0;
 }
 
 /* True if an ACCESS/AKICK entry (hostmask, or "=account") matches this join. */
@@ -1072,7 +1087,7 @@ static cJSON *authorize(const char *from_nick, const char *chan, char *tail, cha
         if (got) *got = lvl;
         return rec;
     }
-    char m[300];
+    char m[300], bad[340];
     if (lvl) snprintf(m, sizeof m, "You need %s access on %s for that (yours is %s), or add the channel password.",
                       lvl_name(need), chan, lvl_name(lvl));
     else snprintf(m, sizeof m, "You need %s access on %s for that: log in to NickServ with an account on its access list "
@@ -1083,10 +1098,17 @@ static cJSON *authorize(const char *from_nick, const char *chan, char *tail, cha
     *word = '\0';
     if (sp) *sp = '\0';
     /* on the access list, the last word was more likely text than a password guess: say why, but it still counts as a failed try */
-    if (!check_password(from_nick, chan, password, lvl ? m : NULL)) { OPENSSL_cleanse(password, sizeof password); return NULL; }
+    snprintf(bad, sizeof bad, "Password incorrect. %s", m);
+    if (!check_password(from_nick, chan, password, lvl ? m : bad)) { OPENSSL_cleanse(password, sizeof password); return NULL; }
     OPENSSL_cleanse(password, sizeof password);
     if (got) *got = 'F';
     return rec;
+}
+
+/* ACCESS LIST, AKICK LIST: for those on the access list (v and up), as Anope and Atheme do, and for services admins:
+ * the lists name the accounts worth attacking, and a hostmask entry holds an address. 0 = refused (and told). */
+static int may_list(const char *from_nick, const char *chan, char *tail) {
+    return ns_is_admin_account(g_from_account) || authorize(from_nick, chan, tail, 'v', NULL) != NULL;
 }
 
 /* Level needed to give/take mode `letter` on someone else (on yourself it is the letter itself). */
@@ -1106,6 +1128,7 @@ static void cmd_register(const char *from_nick, char *args) {
     char *chan = strtok_r(args, " ", &save);
     char *password = strtok_r(NULL, " ", &save);
     if (!chan || !password) { reply(from_nick, "Syntax: REGISTER <#channel> <password>"); return; }
+    if (strtok_r(NULL, " ", &save)) { reply(from_nick, "A password can't contain spaces -- nothing was registered."); return; }
     if (!irc_valid_channel(chan, 50)) { reply(from_nick, "That doesn't look like a valid channel name."); return; }
     if (store_get(chan)) { reply(from_nick, "That channel is already registered."); return; }
     if (g_pending_register.active) { reply(from_nick, "Busy processing another REGISTER -- try again shortly."); return; }
@@ -1256,8 +1279,13 @@ static void cmd_setpass(const char *from_nick, char *args) {
         reply(from_nick, "Syntax: SETPASS <#channel> [old-password] <new-password>");
         return;
     }
+    if (strtok_r(NULL, " ", &save)) { reply(from_nick, "A password can't contain spaces -- it was not changed."); return; }
     cJSON *rec = authorize(from_nick, chan, old_password, 'F', NULL);
     if (!rec) return;
+    if (old_password && old_password[0]) { /* the founder's account needs none, but authorize() blanks a correct one: "SETPASS #c two words" set "words" */
+        reply(from_nick, "Not changed: the first word is not the old password (a new one can't contain spaces). Leave the old one out: SETPASS <#channel> <new-password>");
+        return;
+    }
     char hash[256];
     if (crypto_hash_password(new_password, hash, sizeof hash) != 0) { reply(from_nick, "Internal error -- try again."); return; }
     rec_set_str(rec, "pw_hash", hash);
@@ -1383,7 +1411,9 @@ static void cmd_info(const char *from_nick, char *args) {
         if (off[0]) snprintf(ml + strlen(ml), sizeof ml - strlen(ml), "-%s", off);
         if (ml[0]) { snprintf(msg, sizeof msg, "  MLOCK: %s", ml); reply(from_nick, msg); }
     }
-    if (rec_str(rec, "successor")[0]) { snprintf(msg, sizeof msg, "  Successor: %s", rec_str(rec, "successor")); reply(from_nick, msg); }
+    const char *suc = rec_str(rec, "successor");
+    int is_suc = suc[0] == '=' && g_from_account[0] && strcasecmp(suc + 1, g_from_account) == 0;
+    if (suc[0] && (is_suc || sender_level(rec, from_nick) || ns_is_admin_account(g_from_account))) { snprintf(msg, sizeof msg, "  Successor: %s", suc); reply(from_nick, msg); }
 }
 
 static void cmd_access(const char *from_nick, char *args) {
@@ -1395,6 +1425,7 @@ static void cmd_access(const char *from_nick, char *args) {
     if (!rec) { reply(from_nick, "That channel isn't registered."); return; }
 
     if (strcasecmp(sub, "LIST") == 0) {
+        if (!may_list(from_nick, chan, save)) return;
         cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access");
         if (!access || !cJSON_GetArraySize(access)) { reply(from_nick, "No access entries for that channel."); return; }
         char header[200]; snprintf(header, sizeof header, "Access list for %s:", chan);
@@ -1416,11 +1447,12 @@ static void cmd_access(const char *from_nick, char *args) {
         if (!authorize(from_nick, chan, save, 'a', &got)) return;
         if (lvl_rank(levelbuf[0]) >= lvl_rank(got)) { reply(from_nick, "You can only give access levels below your own."); return; }
         char norm[300];
-        if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host (a nick alone never grants access) -- see HELP ACCESS"); return; }
+        if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host (a nick alone never grants access): =name is an account, *!*@host an address -- see HELP ACCESS"); return; }
         if (norm[0] == '!') {
             if (!gs_enabled() || !gs_exists(norm)) { reply(from_nick, "No such group -- groups are made with /msg GroupServ REGISTER !name"); return; }
             snprintf(norm, sizeof norm, "%s", gs_display_name(norm));
         }
+        if (norm[0] == '=' && resolve_account(from_nick, norm + 1, sizeof norm - 1) != 0) return;
         cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access");
         if (!access) { access = cJSON_CreateObject(); cJSON_AddItemToObject(rec, "access", access); }
         cJSON *prev = cJSON_GetObjectItem(access, norm);
@@ -1473,6 +1505,7 @@ static void cmd_akick(const char *from_nick, char *args) {
     if (!rec) { reply(from_nick, "That channel isn't registered."); return; }
 
     if (strcasecmp(sub, "LIST") == 0) {
+        if (!may_list(from_nick, chan, save)) return;
         cJSON *akick = cJSON_GetObjectItemCaseSensitive(rec, "akick");
         if (!akick || !cJSON_GetArraySize(akick)) { reply(from_nick, "No AKICK entries for that channel."); return; }
         char header[200]; snprintf(header, sizeof header, "AKICK list for %s:", chan);
@@ -1488,8 +1521,9 @@ static void cmd_akick(const char *from_nick, char *args) {
         if (!mask) { reply(from_nick, "Syntax: AKICK <#channel> ADD <mask> [password]"); return; }
         if (!authorize(from_nick, chan, save, 'o', NULL)) return;
         char norm[300];
-        if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host -- see HELP AKICK"); return; }
+        if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host: =name is an account, *!*@host an address -- see HELP AKICK"); return; }
         if (norm[0] == '!') { reply(from_nick, "A group can't be AKICKed -- AKICK its members' accounts (=account) instead"); return; }
+        if (norm[0] == '=' && resolve_account(from_nick, norm + 1, sizeof norm - 1) != 0) return;
         cJSON *akick = cJSON_GetObjectItemCaseSensitive(rec, "akick");
         if (!akick) { akick = cJSON_CreateArray(); cJSON_AddItemToObject(rec, "akick", akick); }
         cJSON *dup;
@@ -1539,8 +1573,9 @@ static void cmd_successor(const char *from_nick, const char *prefix, char *args)
         if (!mask) { reply(from_nick, "Syntax: SUCCESSOR <#channel> SET <mask> [password]"); return; }
         if (!authorize(from_nick, chan, save, 'F', NULL)) return;
         char norm[300];
-        if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host -- see HELP SUCCESSOR"); return; }
+        if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host: =name is an account, *!*@host an address -- see HELP SUCCESSOR"); return; }
         if (norm[0] == '!') { reply(from_nick, "The successor must be one person: an =account or a hostmask, not a group"); return; }
+        if (norm[0] == '=' && resolve_account(from_nick, norm + 1, sizeof norm - 1) != 0) return;
         rec_set_str(rec, "successor", norm);
         store_save();
         char msg[300]; snprintf(msg, sizeof msg, "%s may now CLAIM %s if nobody is IDENTIFY'd for it", norm, chan);
@@ -1548,6 +1583,7 @@ static void cmd_successor(const char *from_nick, const char *prefix, char *args)
     } else if (strcasecmp(sub, "CLAIM") == 0) {
         char *new_password = strtok_r(NULL, " ", &save);
         if (!new_password || !new_password[0]) { reply(from_nick, "Syntax: SUCCESSOR <#channel> CLAIM <new-password>"); return; }
+        if (strtok_r(NULL, " ", &save)) { reply(from_nick, "A password can't contain spaces -- nothing was claimed."); return; }
         const char *successor = rec_str(rec, "successor");
         if (!successor[0]) { reply(from_nick, "That channel has no designated successor."); return; }
         if (any_identified(chan)) {
@@ -1634,7 +1670,7 @@ static int mlock_parse(const char *value, char *on, size_t onsz, char *off, size
         if (!arg) { snprintf(err, errsz, "+%c needs a parameter", *c); return 0; }
         int ok = 1;
         switch (*c) {
-            case 'k': ok = strlen(arg) < 60; break;
+            case 'k': ok = strlen(arg) < 60 && arg[0] != ':' && !strchr(arg, ','); break; /* the ircd refuses the rest */
             case 'l': { char *e; long n = strtol(arg, &e, 10); ok = !*e && n >= 1 && n <= 1000000; break; }
             case 'f': case 'j': { int a, b; char x; ok = sscanf(arg, "%d:%d%c", &a, &b, &x) == 2 && a >= 1 && a <= 100 && b >= 1 && b <= 600;
                 if (*c == 'f' && arg[0] == '[') ok = strlen(arg) < 96 && strstr(arg, "]:") != NULL; /* UnrealIRCd form: the ircd checks the rest */
@@ -1678,6 +1714,7 @@ static void cmd_set(const char *from_nick, char *args) {
         reply(from_nick, "FOUNDER must be an account name (or - to clear it)");
         return;
     }
+    if (strcmp(optlower, "founder") == 0 && value[0] && strcmp(value, "-") != 0 && resolve_account(from_nick, value, sizeof value) != 0) return;
     char msg[350];
     if (strcmp(optlower, "mlock") == 0) {
         rec_set_str(rec, "mlock", on);
@@ -1743,6 +1780,44 @@ static void cmd_list_channels(const char *from_nick, char *args) {
     reply(from_nick, m);
 }
 
+/* KICK and the rank commands ask the hub whether the target is in the channel (SVCMEMBERS <chan> <nick>) and act on its
+ * answer, so "Kicked bob" is only said when bob was there. `mode` "" = a kick.
+ * ponytail: 8 slots, the oldest is overwritten; an unanswered request ages out after 30s (as g_topic_pend) */
+static struct { char chan[128], nick[64], target[64], mode[4], reason[300]; time_t at; } g_member_pend[8];
+static int g_member_pend_next;
+
+static void act_on_member(const char *from_nick, const char *chan, const char *target, const char *mode, const char *reason) {
+    if (strcasecmp(target, g_cfg.nick) == 0) { reply(from_nick, "That's me, and I look after this channel -- PART makes me leave it."); return; }
+    int k = g_member_pend_next++ % 8;
+    snprintf(g_member_pend[k].chan, sizeof g_member_pend[k].chan, "%s", chan);
+    snprintf(g_member_pend[k].nick, sizeof g_member_pend[k].nick, "%s", from_nick);
+    snprintf(g_member_pend[k].target, sizeof g_member_pend[k].target, "%s", target);
+    snprintf(g_member_pend[k].mode, sizeof g_member_pend[k].mode, "%s", mode);
+    snprintf(g_member_pend[k].reason, sizeof g_member_pend[k].reason, "%s", reason);
+    g_member_pend[k].at = time(NULL);
+    wire_svcmember_one(chan, g_member_pend[k].target);
+}
+
+/* SVCMEMBER for a waiting command: 1 = it was one, now done. Two parameters = the target isn't in the channel. */
+static int member_pending_done(const irc_message_t *msg) {
+    if (msg->nparams < 2) return 0;
+    for (int i = 0; i < 8; i++) {
+        int k = (g_member_pend_next + i) % 8; /* oldest first */
+        if (!g_member_pend[k].at) continue;
+        if (time(NULL) - g_member_pend[k].at > 30) { g_member_pend[k].at = 0; continue; }
+        if (strcasecmp(g_member_pend[k].chan, msg->params[0]) != 0 || strcasecmp(g_member_pend[k].target, msg->params[1]) != 0) continue;
+        g_member_pend[k].at = 0;
+        const char *chan = g_member_pend[k].chan, *nick = msg->params[1], *mode = g_member_pend[k].mode;
+        char m[300];
+        if (msg->nparams < 7) snprintf(m, sizeof m, "%s is not on %s", nick, chan);
+        else if (mode[0]) { wire_mode(chan, mode, nick); snprintf(m, sizeof m, "%s: %s %s", chan, mode, nick); }
+        else { wire_kick(chan, nick, g_member_pend[k].reason); snprintf(m, sizeof m, "Kicked %s from %s", nick, chan); }
+        reply(g_member_pend[k].nick, m);
+        return 1;
+    }
+    return 0;
+}
+
 /* OP/DEOP/VOICE/DEVOICE/HALFOP/DEHALFOP <#channel> [nick] <password> --
  * nick defaults to the caller. Password-gated like every other command
  * here (same as SETPASS/ACCESS/etc); there's no ACCESS-level shortcut,
@@ -1762,10 +1837,7 @@ static void cmd_chanmode_one(const char *from_nick, char *args, const char *name
     if (strcasecmp(target, from_nick) != 0 && need_more(from_nick, got, other_need(letter), chan)) return;
     if (sign == '-' && protected_target(from_nick, rec, got, target)) return;
     char modestring[3] = {sign, letter, '\0'};
-    wire_mode(chan, modestring, target);
-    char msg[200];
-    snprintf(msg, sizeof msg, "%s: %c%c %s", chan, sign, letter, target);
-    reply(from_nick, msg);
+    act_on_member(from_nick, chan, target, modestring, "");
 }
 
 static void cmd_svc_invite(const char *from_nick, char *args) {
@@ -1776,8 +1848,10 @@ static void cmd_svc_invite(const char *from_nick, char *args) {
     if (!authorize(from_nick, chan, save, 'v', &got)) return;
     const char *target = save && *save ? strtok_r(NULL, " ", &save) : from_nick;
     if (strcasecmp(target, from_nick) != 0 && need_more(from_nick, got, 'h', chan)) return;
+    char msg[200];
+    if (!ns_online(target)) { snprintf(msg, sizeof msg, "%.60s is not online", target); reply(from_nick, msg); return; }
     wire_invite(chan, target);
-    char msg[200]; snprintf(msg, sizeof msg, "Invited %s to %s", target, chan);
+    snprintf(msg, sizeof msg, "Invited %s to %s", target, chan);
     reply(from_nick, msg);
 }
 
@@ -1789,8 +1863,10 @@ static void cmd_svc_unban(const char *from_nick, char *args) {
     if (!authorize(from_nick, chan, save, 'v', &got)) return;
     const char *target = save && *save ? strtok_r(NULL, " ", &save) : from_nick;
     if (strcasecmp(target, from_nick) != 0 && need_more(from_nick, got, 'h', chan)) return;
+    char msg[200];
+    if (!ns_online(target)) { snprintf(msg, sizeof msg, "%.60s is not online, so there is no address to match bans with", target); reply(from_nick, msg); return; }
     wire_unban(chan, target);
-    char msg[200]; snprintf(msg, sizeof msg, "Removed any ban matching %s on %s", target, chan);
+    snprintf(msg, sizeof msg, "Removed any ban matching %s on %s", target, chan);
     reply(from_nick, msg);
 }
 
@@ -1805,9 +1881,7 @@ static void cmd_svc_kick(const char *from_nick, char *args) {
     if (!rec || protected_target(from_nick, rec, got, target)) return;
     char reason[300];
     snprintf(reason, sizeof reason, "%s", save ? save : "");
-    wire_kick(chan, target, reason[0] ? reason : "Kicked");
-    char msg[300]; snprintf(msg, sizeof msg, "Kicked %s from %s", target, chan);
-    reply(from_nick, msg);
+    act_on_member(from_nick, chan, target, "", reason[0] ? reason : "Kicked");
 }
 
 /* TOPIC sets the topic outright. TOPICAPPEND/TOPICPREPEND/TOPICSWAP build on the live topic, which ChanServ only
@@ -1832,7 +1906,7 @@ static void cmd_svc_topic(const char *from_nick, char *args, const char *verb, i
     }
     if (op == TOP_SET) {
         wire_topic(chan, topic);
-        char msg[300]; snprintf(msg, sizeof msg, "Topic set on %s", chan);
+        char msg[300]; snprintf(msg, sizeof msg, topic[0] ? "Topic set on %s" : "Topic cleared on %s", chan);
         reply(from_nick, msg);
         return;
     }
@@ -1970,7 +2044,7 @@ static const svc_help_t CS_HELP[] = {
     {"LEVELS|ACCESS LEVELS", "what each access level (v h o a q) may do",
      "Logged in to NickServ (or SASL)? No password needed: the founder account can do everything, and an\n"
      "=account ACCESS entry can do what its level allows:\n"
-     "  v  VOICE/DEVOICE yourself, INVITE/UNBAN yourself\n"
+     "  v  VOICE/DEVOICE yourself, INVITE/UNBAN yourself, ACCESS LIST, AKICK LIST\n"
      "  h  + KICK, TOPIC/TOPICAPPEND/TOPICPREPEND/TOPICSWAP, HALFOP yourself, VOICE/INVITE/UNBAN others\n"
      "  o  + OP/DEOP, HALFOP others, AKICK ADD/DEL\n"
      "  a  + TOPICLOCK, ACCESS ADD/DEL (below your level), ADMIN yourself\n"
@@ -2021,7 +2095,8 @@ static const svc_help_t CS_HELP[] = {
     {"INFO", "registration, founder and settings of a channel",
      "Syntax: INFO #channel\n"
      "Shows when the channel was registered, its founder, DESC, URL, and whether JOIN (guard), TOPICLOCK and\n"
-     "the SET options are on. Anyone can ask; it is also how to find out who to contact about a channel.\n"
+     "the SET options are on. Anyone can ask; it is also how to find out who to contact about a channel. The\n"
+     "successor is shown to those on the access list only.\n"
      "Example: /msg ChanServ INFO #mychan", 0},
     {"LIST", "registered channels",
      "Syntax: LIST [pattern]\n"
@@ -2032,13 +2107,13 @@ static const svc_help_t CS_HELP[] = {
     {"ACCESS|ACCESS ADD|ACCESS DEL|ACCESS LIST", "who gets +v/+h/+o/+a/+q automatically",
      "Syntax: ACCESS #channel ADD <mask> <v|h|o|a|q> [password]\n"
      "        ACCESS #channel DEL <mask> [password]\n"
-     "        ACCESS #channel LIST\n"
+     "        ACCESS #channel LIST [password]\n"
      "ADD gives everyone matching <mask> that rank on every JOIN, and lets them use the ChanServ commands of\n"
      "that level (HELP LEVELS). The mask is a host (*.example.com), user@host or nick!user@host -- a host is\n"
      "always required, so a nick alone never matches. =account matches a NickServ account instead: use it when\n"
      "host masking is on, since a cloaked host changes and a hostmask can stop matching. !group matches every\n"
      "member of a GroupServ group (HELP in GroupServ): manage a team once, use it in many channels. You can only\n"
-     "add or remove levels below your own (level a and up).\n"
+     "add or remove levels below your own (level a and up). LIST needs level v.\n"
      "Examples: /msg ChanServ ACCESS #mychan ADD =alice o\n"
      "          /msg ChanServ ACCESS #mychan ADD !staff o\n"
      "          /msg ChanServ ACCESS #mychan ADD *!*@*.example.com v\n"
@@ -2047,9 +2122,9 @@ static const svc_help_t CS_HELP[] = {
     {"AKICK|AKICK ADD|AKICK DEL|AKICK LIST", "auto-kick and ban on join",
      "Syntax: AKICK #channel ADD <mask> [password]\n"
      "        AKICK #channel DEL <mask> [password]\n"
-     "        AKICK #channel LIST\n"
+     "        AKICK #channel LIST [password]\n"
      "Anyone matching <mask> is banned and kicked when they join. Same mask forms as ACCESS (but not a !group);\n"
-     "=account is the one that still holds when someone's host or cloak changes. ADD and DEL need level o.\n"
+     "=account is the one that still holds when someone's host or cloak changes. ADD and DEL need level o, LIST v.\n"
      "Examples: /msg ChanServ AKICK #mychan ADD =spammer\n"
      "          /msg ChanServ AKICK #mychan ADD *!*@203.0.113.*\n"
      "          /msg ChanServ AKICK #mychan DEL =spammer", 0},
@@ -2109,7 +2184,7 @@ static const svc_help_t CS_HELP[] = {
      "Example: /msg ChanServ KICK #mychan troll stop flooding", 0},
     {"TOPIC", "set the topic",
      "Syntax: TOPIC #channel <text> [password]\n"
-     "Sets the topic through ChanServ, even when you have no ops. Needs level h.\n"
+     "Sets the topic through ChanServ, even when you have no ops; without <text> it is cleared. Needs level h.\n"
      "Example: /msg ChanServ TOPIC #mychan Welcome to #mychan | rules: be nice", 0},
     {"TOPICAPPEND|TOPICPREPEND", "also TOPICPREPEND: add to the topic",
      "Syntax: TOPICAPPEND|TOPICPREPEND #channel <text> [password]\n"
@@ -2232,7 +2307,7 @@ static void handle_svcjoin(irc_message_t *msg) {
     if (rec_bool(rec, "restricted") && !is_founder && !level[0] && !is_identified(chan, nick)) {
         /* RESTRICTED: only the access list (and the founder) may be here. Ban the host too, so it can't rejoin in a loop. */
         char rban[300];
-        snprintf(rban, sizeof rban, "*!*@%s", host);
+        snprintf(rban, sizeof rban, "*!*@%s", msg->nparams >= 7 ? msg->params[6] : host); /* the host others see: `host` is the real one */
         wire_mode(chan, "+b", rban);
         wire_kick(chan, nick, "This channel is restricted to its access list");
         return;
@@ -2349,7 +2424,7 @@ static void enforce_member(irc_message_t *msg, int takeover) {
         /* RESTRICTED leaves ops someone legitimately gave in place (whoever just turned it on is usually one of
          * them), but not ones nobody vetted. Ban the host too, so it can't rejoin in a loop. */
         char rban[300];
-        snprintf(rban, sizeof rban, "*!*@%s", host);
+        snprintf(rban, sizeof rban, "*!*@%s", msg->nparams >= 9 ? msg->params[8] : host); /* as in handle_svcjoin */
         wire_mode(chan, "+b", rban);
         wire_kick(chan, nick, "This channel is restricted to its access list");
         return;
@@ -2386,6 +2461,7 @@ static void handle_svcsync(irc_message_t *msg) {
 
 /* SVCMEMBER: flag "<hint>:<TS>" = ChanServ just relinked (SVCMEMBERS ... SYNC); judge the channel's incarnation. */
 static void handle_svcmember(irc_message_t *msg) {
+    if (member_pending_done(msg)) return;
     int takeover = 0;
     if (msg->nparams >= 8) {
         const char *colon = strchr(msg->params[7], ':');
