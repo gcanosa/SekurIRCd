@@ -40,6 +40,7 @@
 #define CFG_MAX_SCAN_PROTOCOLS   32
 #define CFG_MAX_BLACKLISTS       16 /* == WORKER_MAX_ZONES (worker.h) */
 #define CFG_MAX_BL_REPLIES       16
+#define BL_CODES                 8  /* reply codes kept per zone for one address */
 #define CFG_MAX_EXEMPTS          64
 #define CFG_MAX_TARGET_STRINGS    8
 #define CFG_MAX_CMD_LIMITS        8

@@ -6,13 +6,15 @@
  *
  * Every job type is bounded by its configured timeout: ident uses a
  * non-blocking connect plus SO_RCVTIMEO, and the two resolver jobs run their
- * blocking getaddrinfo/getnameinfo on a detached helper thread the worker
+ * blocking getaddrinfo/getnameinfo on detached helper threads the worker
  * waits on with a deadline (see worker.c's dns_with_timeout for why there is
  * no portable timeout knob to use instead). A stuck resolver therefore ties
  * up neither the event loop nor a pool thread beyond that timeout.
  */
 #ifndef SEKURIRCD_WORKER_H
 #define SEKURIRCD_WORKER_H
+
+#include "config.h" /* BL_CODES */
 
 #include <stdint.h>
 
@@ -54,8 +56,8 @@ typedef struct {
     uint64_t conn_id;
     char ip[64];     /* the address looked up, copied from job_t */
     int success;     /* 1 = got a usable result (hostname / ident / listed-zone) */
-    char text[256];  /* hostname / ident / first listed zone / (JOB_HASH) new scrypt string */
-    int zone_code[WORKER_MAX_ZONES]; /* JOB_DNSBL: per submitted zone, the answer's last octet, or -1 = not listed */
+    char text[256];  /* hostname / ident / (JOB_HASH) new scrypt string */
+    int16_t zone_code[WORKER_MAX_ZONES][BL_CODES]; /* JOB_DNSBL: per submitted zone, the last octet of each answer; the rest is -1 */
     auth_purpose_t purpose; /* sasl/hash only, copied through from job_t */
     uint64_t gen;           /* sasl/hash only, copied through from job_t -- see job_t.gen */
 } job_result_t;
@@ -72,6 +74,8 @@ void worker_pool_stop(void); /* joins all threads; call once, at shutdown */
  * set, so the connection isn't left waiting on a result that will never come.
  * JOB_SASL/JOB_HASH are queued ahead of the slower DNS jobs. */
 int worker_submit(const job_t *job);
+/* 1 while a DNSBL zone has stopped answering: lookups go on without it, but for a try every now and then. */
+int worker_zone_down(const char *zone);
 /* The connection is gone: skip any of its jobs still queued (not ones already running). */
 void worker_cancel(uint64_t conn_id);
 /* Drains up to `max` completed results into `out` (main thread only). */

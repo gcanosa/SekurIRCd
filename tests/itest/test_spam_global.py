@@ -200,7 +200,21 @@ def test_two_hubs_share_their_global_rules_with_each_others_leaves():
         time.sleep(0.8)
         assert delivered(u1, rx2, "has h2word in it"), "removed on h1's leaf"
         assert delivered(u2, rx1, "has h2word in it"), "removed on h2's leaf: the owner dropped it and told everyone"
-        assert not any("from_h2" in l or "from h2" in l for l in o2.say("SPAMFILTER", 0.5)), "gone from h2's own list and file"
+        assert o2.saw(r"\[h1\.test\.net\] op1 removed global spam filter from h2", 1), "h2's opers are told who did it"
+        assert not any("from h2" in l for l in o2.say("SPAMFILTER", 0.5) if "Notice --" not in l), "gone from h2's own list and file"
         assert not delivered(u2, rx1, "still h1word here"), "h1's own rule is untouched"
     finally:
         net.stop()
+
+
+def test_del_takes_out_the_rule_with_that_number_and_no_other():
+    with Server(cfg=dict(OPERS, spam=dict(ON, filters_file="spamfilters.conf"))) as s:
+        o = oper(s, "o")
+        o.say('SPAMFILTER ADD p block - first_"one" :casino', 0.3)
+        o.say("SPAMFILTER ADD p block - second :casino", 0.3)
+        assert any("No such filter" in l for l in o.say("SPAMFILTER DEL 1x")), "a typo is not rule 1"
+        assert any("removed" in l for l in o.say("SPAMFILTER DEL 2", 0.4))
+        left = open(f"{s.dir}/spamfilters.conf").read()
+        assert "first" in left and "second" not in left, left
+        assert any("removed" in l for l in o.say("SPAMFILTER DEL 1", 0.4))
+        assert "casino" not in open(f"{s.dir}/spamfilters.conf").read()

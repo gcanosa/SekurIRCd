@@ -234,6 +234,12 @@ static void list_append(spam_filter_t **head, spam_filter_t *f) {
 
 static void rewrite_without(const char *path, const spam_filter_t *victim);
 
+/* The same rule in every field: two may share a pattern and differ in the rest. */
+static int same_rule(const spam_filter_t *a, const spam_filter_t *b) {
+    return a->targets == b->targets && a->global == b->global && a->action == b->action && a->duration == b->duration &&
+           strcmp(a->reason, b->reason) == 0 && strcmp(a->pattern, b->pattern) == 0;
+}
+
 /* --- global rules: what we publish, and what other servers sent us -------------------------------------------- */
 
 /* The rule `f` as the wire carries it: format_rule's text (the file's "global" word is implied). */
@@ -303,9 +309,10 @@ void spam_global_del(server_t *srv, const char *rule, const char *by) {
     spam_filter_t q;
     char err[160];
     if (parse_line(rule, &q, err, sizeof err) != 0) return;
+    q.global = 1; /* implied on the wire */
     for (spam_filter_t **pp = &srv->spam_filters; *pp; pp = &(*pp)->next) {
         spam_filter_t *f = *pp;
-        if (!f->global || f->targets != q.targets || f->action != q.action || strcmp(f->pattern, q.pattern) != 0) continue;
+        if (!same_rule(f, &q)) continue;
         *pp = f->next;
         char path[CFG_PATH], note[500];
         if (config_spamfilters_path(&srv->cfg, path, sizeof path)) rewrite_without(path, f);
@@ -572,8 +579,7 @@ static void rewrite_without(const char *path, const spam_filter_t *victim) {
     int dropped = 0;
     while (fgets(line, sizeof line, in)) {
         spam_filter_t f;
-        if (!dropped && parse_line(line, &f, err, sizeof err) == 0 && f.targets == victim->targets && f.global == victim->global &&
-            f.action == victim->action && strcmp(f.pattern, victim->pattern) == 0) { dropped = 1; continue; }
+        if (!dropped && parse_line(line, &f, err, sizeof err) == 0 && same_rule(&f, victim)) { dropped = 1; continue; }
         fputs(line, out);
     }
     fclose(in);
@@ -615,7 +621,9 @@ void cmd_spamfilter(server_t *srv, client_t *cl, irc_message_t *msg) {
     if (!strcasecmp(sub, "LIST")) { spamfilter_list(srv, cl); return; }
 
     if (!strcasecmp(sub, "DEL")) {
-        int n = msg->nparams > 1 ? atoi(msg->params[1]) : 0;
+        char *end = "";
+        int n = msg->nparams > 1 ? (int)strtol(msg->params[1], &end, 10) : 0;
+        if (*end) n = 0; /* "1x" is a typo, not rule 1 */
         int nnet = net_count(srv), remote = n >= 1 && n <= nnet; /* numbered as LIST shows them: other servers' rules first, then ours */
         spam_filter_t **pp = remote ? &srv->spam_net : &srv->spam_filters;
         for (int i = remote ? 1 : nnet + 1; n >= 1 && *pp && i < n; i++) pp = &(*pp)->next;
@@ -633,7 +641,7 @@ void cmd_spamfilter(server_t *srv, client_t *cl, irc_message_t *msg) {
             free(gone);
             netsync_spamfilter_del(srv, origin, rule);
             snprintf(note, sizeof note, "%s removed global spam filter from %s: %s", cl->nick, o ? o->name : origin, pat);
-            server_notify_opers(srv, note);
+            server_notify_network(srv, note);
             snprintf(m, sizeof m, o ? "Spam filter removed; %s was asked to remove it at the source" : "Spam filter removed here only (%s is not linked)",
                      o ? o->name : origin);
             notice_self(srv, cl, m);

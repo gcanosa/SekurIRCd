@@ -3,6 +3,7 @@
 #include "log.h"
 #include "server.h"
 #include "ev.h"
+#include "worker.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -26,6 +27,7 @@ struct protection_scan {
     struct protection_scan *next;
     uint32_t ip_be;
     char ip[INET_ADDRSTRLEN];
+    uint64_t by; /* conn_id of the oper who asked (PROTECT SCAN) and gets told the result; 0 = a client connected */
     int proto, port, fd, state;
     time_t deadline;
     unsigned char buf[SCAN_BUF];
@@ -101,17 +103,15 @@ int protection_bl_code(uint32_t addr) {
     return (int)(addr & 0xff);
 }
 
-int protection_bl_match(const cfg_protection_t *p, const int *codes, int n, char *reply, size_t replysz) {
+int protection_bl_match(const cfg_protection_t *p, int16_t (*codes)[BL_CODES], int n, char *reply, size_t replysz) {
     for (int i = 0; i < p->n_blacklists && i < n; i++) {
-        int code = codes[i];
-        if (code < 0) continue;
         const cfg_blacklist_t *z = &p->blacklists[i];
-        if (z->n_replies == 0) { snprintf(reply, replysz, "reply %d", code); return i; }
-        for (int r = 0; r < z->n_replies; r++) {
-            int hit = z->bitmask ? (code & z->replies[r].code) != 0 : code == z->replies[r].code;
-            if (hit) { snprintf(reply, replysz, "%s", z->replies[r].text); return i; }
-        }
-        if (z->ban_unknown) { snprintf(reply, replysz, "reply %d", code); return i; }
+        for (int r = 0; r < z->n_replies; r++)
+            for (int c = 0; c < BL_CODES && codes[i][c] >= 0; c++) { /* listed for several reasons: any of them counts */
+                int hit = z->bitmask ? (codes[i][c] & z->replies[r].code) != 0 : codes[i][c] == z->replies[r].code;
+                if (hit) { snprintf(reply, replysz, "%s", z->replies[r].text); return i; }
+            }
+        if (codes[i][0] >= 0 && (z->n_replies == 0 || z->ban_unknown)) { snprintf(reply, replysz, "reply %d", codes[i][0]); return i; }
     }
     return -1;
 }
@@ -161,18 +161,26 @@ static int ip_has_scans(struct server *srv, uint32_t ip_be) {
     return 0;
 }
 
+/* The answer to a PROTECT SCAN, if that oper is still here. */
+static void scan_tell(struct server *srv, uint64_t by, const char *text) {
+    struct client *cl = by ? server_find_by_conn_id(srv, by) : NULL;
+    if (cl) notice_self(srv, cl, text);
+}
+
 /* Closes one finished-without-a-hit probe; when it was the address's last one,
  * the address is clean: count it and remember it. */
 static void scan_done_clean(struct server *srv, protection_scan_t *s, const char *why) {
     const cfg_protection_t *p = &srv->cfg.protection;
     if (p->scan_log_all) log_debug("protection", "%s %s:%d %s", s->ip, config_scan_proto_name(s->proto), s->port, why);
     uint32_t ip_be = s->ip_be;
+    uint64_t by = s->by;
+    char m[100];
+    snprintf(m, sizeof m, "Scan of %s finished: no open proxy found", s->ip);
     scan_unlink(srv, s);
     if (ip_has_scans(srv, ip_be)) return;
     srv->prot.scanned++;
-    time_t now = time(NULL);
-    slot_set(srv->prot.recent, PROT_RECENT_SLOTS, ip_be, now + RECENT_GRACE);
-    if (p->scan_negcache > 0) slot_set(srv->prot.negcache, PROT_NEGCACHE_SLOTS, ip_be, now + p->scan_negcache);
+    scan_tell(srv, by, m);
+    if (p->scan_negcache > 0) slot_set(srv->prot.negcache, PROT_NEGCACHE_SLOTS, ip_be, time(NULL) + p->scan_negcache);
 }
 
 static void scan_hit(struct server *srv, protection_scan_t *s) {
@@ -180,6 +188,7 @@ static void scan_hit(struct server *srv, protection_scan_t *s) {
     char ip[INET_ADDRSTRLEN], portstr[8], reason[350];
     uint32_t ip_be = s->ip_be;
     int proto = s->proto, port = s->port;
+    uint64_t by = s->by;
     snprintf(ip, sizeof ip, "%s", s->ip);
     snprintf(portstr, sizeof portstr, "%d", port);
     protection_expand(p->scan_reason, ip, config_scan_proto_name(proto), portstr, reason, sizeof reason);
@@ -193,46 +202,47 @@ static void scan_hit(struct server *srv, protection_scan_t *s) {
     }
     srv->prot.hits++;
     srv->prot.scanned++;
-    slot_set(srv->prot.recent, PROT_RECENT_SLOTS, ip_be, time(NULL) + RECENT_GRACE);
 
     long dur = p->scan_ban_duration[0] ? irc_parse_duration(p->scan_ban_duration) : 0;
     if (dur < 0) dur = 0;
     int reject = strcmp(p->scan_action, "reject") == 0;
+    const char *line = strcmp(p->scan_action, "kline") == 0 ? "K" : "Z";
     if (!reject) {
-        server_kline_add(srv, ip, reason, "protection", strcmp(p->scan_action, "kline") == 0 ? "K" : "Z", dur);
+        server_kline_add(srv, ip, reason, "protection", line, dur);
     } else {
         char snote[400];
         snprintf(snote, sizeof snote, "Rejected connection from %s: %s", ip, reason);
         server_notify_opers(srv, snote);
     }
-    char quit[400];
-    snprintf(quit, sizeof quit, reject ? "%s" : "Z-Lined: %s", reason);
+    char quit[400], m[300];
+    if (reject) snprintf(quit, sizeof quit, "%s", reason);
+    else snprintf(quit, sizeof quit, "%s-Lined: %s", line, reason);
     int killed = server_kline_enforce(srv, ip, "Z", quit, NULL);
-    log_warn("protection", "%s is an open %s proxy (port %d) -- %s%s, %d client(s) disconnected", ip,
-             config_scan_proto_name(proto), port,
-             reject ? "rejected" : (strcmp(p->scan_action, "kline") == 0 ? "K-lined" : "Z-lined"),
+    snprintf(m, sizeof m, "%s is an open %s proxy (port %d) -- %s%s%s, %d client(s) disconnected", ip,
+             config_scan_proto_name(proto), port, reject ? "rejected" : line, reject ? "" : "-lined",
              reject ? "" : (dur ? " for the configured duration" : " permanently"), killed);
+    log_warn("protection", "%s", m);
+    scan_tell(srv, by, m);
 }
 
 int protection_ip_related(struct server *srv, const char *ip) {
     struct in_addr ia;
     if (inet_pton(AF_INET, ip, &ia) != 1) return 0;
     time_t now = time(NULL);
-    if (!ip_has_scans(srv, ia.s_addr) && !slot_live(srv->prot.recent, PROT_RECENT_SLOTS, ia.s_addr, now))
-        return 0;
+    if (!slot_live(srv->prot.recent, PROT_RECENT_SLOTS, ia.s_addr, now)) return 0;
     /* Single-use: an actual proxy relay is exactly one inbound connection
      * back to our own listener. Without consuming the slot here, EVERY
      * connection from a scanned IP -- not just the relay -- skipped
      * max_connections_per_ip, the connect-flood check and a repeat DNSBL/
      * scan for the rest of RECENT_GRACE (plus the whole scan_timeout while a
      * scan is in flight): connect once to start a scan, then open as many
-     * connections as you like from that address for ~25s. Expiring the
-     * recent-grace slot on the first hit, and treating "still scanning" the
-     * same way via the same slot (set for the scan's full lifetime in
-     * protection_scan_start), limits the exemption to one connection per
-     * scan cycle -- if an attacker's own connection races the real relay and
-     * consumes it first, the real one just falls through to the normal
-     * checks, which is the safe direction to fail in. */
+     * connections as you like from that address for ~25s. The slot is set
+     * once, by protection_scan_start, for the scan's whole lifetime, and the
+     * first connection uses it up; a scan still in flight must not count by
+     * itself, or a firewall that drops the probes keeps the limits off. If an
+     * attacker's own connection races the real relay and consumes it first,
+     * the real one just falls through to the normal checks, which is the safe
+     * direction to fail in. */
     slot_set(srv->prot.recent, PROT_RECENT_SLOTS, ia.s_addr, now);
     return 1;
 }
@@ -301,9 +311,8 @@ int protection_scan_start(struct server *srv, const char *ip) {
     int started = 0;
     for (int i = 0; i < p->n_protocols; i++) started += start_probe(srv, ia.s_addr, ip, &p->protocols[i]);
     if (started) {
-        /* Cover the exemption window from scan start (not just scan_done/
-         * scan_hit) through scan_timeout + RECENT_GRACE, single-use -- see
-         * protection_ip_related. */
+        /* The exemption window: from here through scan_timeout +
+         * RECENT_GRACE, single-use -- see protection_ip_related. */
         time_t secs = (time_t)p->scan_timeout;
         if ((double)secs < p->scan_timeout) secs++;
         slot_set(srv->prot.recent, PROT_RECENT_SLOTS, ia.s_addr, now + secs + RECENT_GRACE);
@@ -414,6 +423,16 @@ void protection_handle(struct server *srv, protection_scan_t *s, short revents) 
 void protection_tick(struct server *srv) {
     time_t now = time(NULL);
     if (srv->nu_total) new_users_roll(srv, now);
+    const cfg_protection_t *p = &srv->cfg.protection;
+    for (int i = 0; p->bl_enabled && i < p->n_blacklists; i++) {
+        int down = worker_zone_down(p->blacklists[i].zone);
+        if (down == srv->prot.bl_down[i]) continue;
+        srv->prot.bl_down[i] = (unsigned char)down;
+        char m[400];
+        snprintf(m, sizeof m, down ? "DNSBL zone %s has stopped answering: users connect without that check until it does" : "DNSBL zone %s answers again", p->blacklists[i].zone);
+        server_notify_opers(srv, m);
+        if (down) log_warn("dnsbl", "%s", m); else log_info("dnsbl", "%s", m);
+    }
     protection_scan_t *s = srv->prot.scans;
     while (s) {
         protection_scan_t *next = s->next;
@@ -438,6 +457,7 @@ void protection_reload(struct server *srv) {
     const cfg_protection_t *p = &srv->cfg.protection;
     char path[CFG_PATH] = "";
     int has_path = config_protection_path(&srv->cfg, path, sizeof path);
+    memset(srv->prot.bl_down, 0, sizeof srv->prot.bl_down); /* the zones may have changed: the next tick says it again if one is down */
     log_info("protection", "bundle: %s | blacklists: %s | scanner: %s | exempt: %d ip mask(s)",
              p->loaded ? path : (has_path ? "no file (using sekurircd.toml)" : "built-in defaults"),
              p->bl_enabled && p->n_blacklists ? "on" : "off",
@@ -456,6 +476,8 @@ void protection_reload(struct server *srv) {
         }
         log_info("protection", "scanner: %d probe(s) per client [%s], target %s:%d, action=%s, negcache %lds, max %d in flight",
                  p->n_protocols, protos, p->target_ip, p->target_port, p->scan_action, p->scan_negcache, p->scan_max_concurrent);
+        if (p->n_protocols > p->scan_max_concurrent)
+            log_warn("protection", "scanner.max_concurrent is %d but each client needs %d probes -- nobody will be scanned; raise it", p->scan_max_concurrent, p->n_protocols);
         if (private_ipv4(p->target_ip))
             log_warn("protection", "scanner.target.ip %s is a private address -- proxies on the internet can't reach it, so no scan will ever confirm. Use this server's public address.", p->target_ip);
     }
@@ -478,6 +500,7 @@ void cmd_protect(struct server *srv, struct client *cl, irc_message_t *msg) {
         int n = protection_scan_start(srv, msg->params[1]);
         if (n) {
             snprintf(m, sizeof m, "Scanning %s with %d probe(s)", msg->params[1], n);
+            for (protection_scan_t *s = srv->prot.scans; s; s = s->next) if (s->ip_be == ia.s_addr) s->by = cl->conn_id;
             log_info("protection", "%s requested a scan of %s", cl->nick, msg->params[1]);
         } else {
             snprintf(m, sizeof m, "Not scanning %s (exempt, already being scanned, or the scanner is at max_concurrent)", msg->params[1]);
@@ -485,6 +508,7 @@ void cmd_protect(struct server *srv, struct client *cl, irc_message_t *msg) {
         notice_self(srv, cl, m);
         return;
     }
+    if (msg->nparams >= 1) { notice_self(srv, cl, "Usage: PROTECT [SCAN <ipv4-address>]"); return; }
     char path[CFG_PATH] = "";
     int has_path = config_protection_path(&srv->cfg, path, sizeof path);
     snprintf(m, sizeof m, "Protection bundle: %s", p->loaded ? path : (has_path ? "no file found -- using sekurircd.toml" : "built-in defaults"));
@@ -492,6 +516,11 @@ void cmd_protect(struct server *srv, struct client *cl, irc_message_t *msg) {
     snprintf(m, sizeof m, "Blacklists: %s, %d zone(s), action %s, %ld listing(s) hit so far",
              p->bl_enabled && p->n_blacklists ? "on" : "off", p->n_blacklists, p->bl_action, srv->dnsbl_hits);
     notice_self(srv, cl, m);
+    for (int i = 0; p->bl_enabled && i < p->n_blacklists; i++)
+        if (worker_zone_down(p->blacklists[i].zone)) {
+            snprintf(m, sizeof m, "  %s is not answering: users connect without that check", p->blacklists[i].zone);
+            notice_self(srv, cl, m);
+        }
     if (p->scan_enabled)
         snprintf(m, sizeof m, "Scanner: on, %d probe(s)/client, target %s:%d, %d in flight, %ld scanned, %ld open prox%s found, %d negcached",
                  p->n_protocols, p->target_ip, p->target_port, srv->prot.n_scans, srv->prot.scanned,

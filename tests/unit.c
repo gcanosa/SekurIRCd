@@ -17,13 +17,18 @@
 #include "server.h"
 #include "scram.h"
 #include "spam.h"
+#include "worker.h"
 #include "ws.h"
 
+#include <arpa/inet.h>
 #include <assert.h>
+#include <netdb.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static void test_parse_basic(void) {
@@ -1101,6 +1106,65 @@ static void test_protection_pure_helpers(void) {
     assert(config_scan_proto_parse("gopher") == 0);
 }
 
+/* Fake zones for the DNSBL lookups (this one wins over libc's): "two" lists an address twice, "none" doesn't, "dead" never
+ * answers in time. */
+static atomic_int g_dead_asked;
+int getaddrinfo(const char *name, const char *port, const struct addrinfo *hints, struct addrinfo **res) {
+    (void)port; (void)hints;
+    static struct sockaddr_in sa[2];
+    static struct addrinfo ai[2];
+    if (strstr(name, ".dead.test")) { atomic_fetch_add(&g_dead_asked, 1); sleep(2); return EAI_AGAIN; }
+    if (strcmp(name, "7.100.51.198.two.test") != 0) return EAI_NONAME;
+    for (int i = 0; i < 2; i++) {
+        sa[i].sin_family = AF_INET;
+        sa[i].sin_addr.s_addr = htonl(i ? 0x7f000008 : 0x7f000013); /* 127.0.0.19, 127.0.0.8 */
+        ai[i].ai_family = AF_INET;
+        ai[i].ai_addr = (struct sockaddr *)&sa[i];
+        ai[i].ai_addrlen = sizeof sa[i];
+        ai[i].ai_next = i ? NULL : &ai[1];
+    }
+    *res = ai;
+    return 0;
+}
+void freeaddrinfo(struct addrinfo *ai) { (void)ai; }
+
+static job_result_t dnsbl_ask(const char *z0, const char *z1) {
+    job_t j;
+    job_result_t r;
+    memset(&j, 0, sizeof j);
+    j.type = JOB_DNSBL;
+    j.timeout = 0.5;
+    snprintf(j.ip, sizeof j.ip, "198.51.100.7");
+    j.n_zones = 2;
+    j.zones = calloc(2, sizeof *j.zones);
+    snprintf(j.zones[0], sizeof j.zones[0], "%s", z0);
+    snprintf(j.zones[1], sizeof j.zones[1], "%s", z1);
+    assert(worker_submit(&j) == 0);
+    for (int i = 0; i < 500; i++) {
+        if (worker_poll_results(&r, 1) == 1) return r;
+        nanosleep(&(struct timespec){0, 10000000}, NULL);
+    }
+    assert(!"no DNSBL result");
+    return r;
+}
+
+static void test_dnsbl_lookup(void) {
+    worker_pool_start();
+    job_result_t r = dnsbl_ask("none.test", "two.test");
+    assert(r.zone_code[0][0] == -1);
+    assert(r.zone_code[1][0] == 19 && r.zone_code[1][1] == 8 && r.zone_code[1][2] == -1); /* every reason, not only the first */
+    for (int i = 0; i < 3; i++) { /* a zone that doesn't answer takes nothing from the others */
+        assert(!worker_zone_down("dead.test"));
+        r = dnsbl_ask("dead.test", "two.test");
+        assert(r.success && r.zone_code[0][0] == -1 && r.zone_code[1][0] == 19);
+    }
+    assert(worker_zone_down("dead.test") && !worker_zone_down("two.test"));
+    int asked = atomic_load(&g_dead_asked);
+    r = dnsbl_ask("dead.test", "two.test"); /* and is left alone after a few tries */
+    assert(r.zone_code[1][1] == 8 && atomic_load(&g_dead_asked) == asked);
+    worker_pool_stop();
+}
+
 static void test_protection_bl_match(void) {
     cfg_protection_t p;
     memset(&p, 0, sizeof p);
@@ -1119,20 +1183,25 @@ static void test_protection_bl_match(void) {
     snprintf(p.blacklists[2].zone, CFG_STR, "c.example");
 
     char text[64];
-    int codes[3] = {-1, -1, -1};
+    int16_t codes[3][BL_CODES];
+    memset(codes, 0xff, sizeof codes); /* all -1 */
     assert(protection_bl_match(&p, codes, 3, text, sizeof text) == -1);      /* nothing listed */
-    codes[0] = 5;
+    codes[0][0] = 5;
     assert(protection_bl_match(&p, codes, 3, text, sizeof text) == 0 && strcmp(text, "drone") == 0);
-    codes[0] = 9;                                                            /* listed, unknown code, ban_unknown=0 */
+    codes[0][0] = 9;                                                            /* listed, unknown code, ban_unknown=0 */
     assert(protection_bl_match(&p, codes, 3, text, sizeof text) == -1);
     p.blacklists[0].ban_unknown = 1;
     assert(protection_bl_match(&p, codes, 3, text, sizeof text) == 0 && strcmp(text, "reply 9") == 0);
-    codes[0] = -1; codes[1] = 6;                                             /* 6 = 4|2: the exploit bit is set */
+    codes[0][0] = -1; codes[1][0] = 6;                                             /* 6 = 4|2: the exploit bit is set */
     assert(protection_bl_match(&p, codes, 3, text, sizeof text) == 1 && strcmp(text, "exploit") == 0);
-    codes[1] = 3;                                                            /* 3 = 2|1: no exploit bit */
+    codes[1][0] = 3;                                                            /* 3 = 2|1: no exploit bit */
     assert(protection_bl_match(&p, codes, 3, text, sizeof text) == -1);
-    codes[2] = 2;
+    codes[2][0] = 2;
     assert(protection_bl_match(&p, codes, 3, text, sizeof text) == 2);
+    codes[2][0] = -1;
+    p.blacklists[0].ban_unknown = 0;
+    codes[0][0] = 9; codes[0][1] = 5;                                         /* listed twice: the second reason bans */
+    assert(protection_bl_match(&p, codes, 3, text, sizeof text) == 0 && strcmp(text, "drone") == 0);
 
     assert(protection_bl_code(0x7f000003) == 3);
     assert(protection_bl_code(0x5db8d845) == -1);  /* 93.184.216.69: a resolver that answers every name */
@@ -1507,6 +1576,7 @@ int main(void) {
     RUN(test_history_ring_and_timestamps);
     RUN(test_modes_string_flood_throttle_and_lazy_masklist);
     RUN(test_protection_pure_helpers);
+    RUN(test_dnsbl_lookup);
     RUN(test_protection_bl_match);
     RUN(test_protection_bundle_config);
     RUN(test_metadata_avatar_ok);

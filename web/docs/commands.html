@@ -44,7 +44,7 @@
 <tr><td><code>RULES</code></td><td>Show the network rules from <code>ircd.rules</code> (plain text, lines under 78 characters).</td></tr>
 <tr><td><code>MOTD</code> <code>ADMIN</code> <code>INFO</code> <code>VERSION</code> <code>TIME</code> <code>UPTIME</code> <code>LUSERS</code> <code>LINKS</code> <code>MAP</code> <code>STATS</code> <code>HELP</code></td><td>Server information. <code>STATS m</code>, <code>u</code>, <code>p</code> (opers online), <code>v</code> (servers) and <code>l &lt;your nick&gt;</code> are open to everyone; <code>STATS</code> alone lists the letters you may use, and <code>STATS &lt;letter&gt; &lt;server&gt;</code> asks another server. <code>LINKS</code> takes a mask (<code>LINKS *.example.org</code>). <code>MAP</code> draws the linked servers as a tree, each with its users and share of the network (services bots are not counted). <code>MOTD</code>, <code>ADMIN</code>, <code>INFO</code>, <code>VERSION</code> and <code>TIME</code> take an optional linked server name to ask that server.</td></tr>
 <tr><td><code>SERVLIST</code> <code>SQUERY</code></td><td>List and message services pseudo-users such as ChanServ.</td></tr>
-<tr><td><code>GLOB</code></td><td>Non-standard: glob-match nicknames server-wide (invisible users hidden unless you share a channel or you are an oper).</td></tr>
+<tr><td><code>GLOB</code></td><td>Non-standard: glob-match nicknames server-wide (invisible users hidden unless you share a channel or you are an oper with <code>auspex</code>).</td></tr>
 <tr><td><code>PING</code> <code>PONG</code></td><td>Keepalive.</td></tr>
 </table></div>
 
@@ -111,7 +111,7 @@
 <h2>user modes</h2>
 <div class="tablewrap"><table>
 <tr><th>Mode</th><th>Meaning</th></tr>
-<tr><td><code>+i</code></td><td>Invisible. Hidden from <code>GLOB</code> unless you share a channel or the searcher is an oper.</td></tr>
+<tr><td><code>+i</code></td><td>Invisible. Hidden from <code>GLOB</code>, from <code>WHO</code> with a mask, and from <code>WHO</code> and <code>NAMES</code> on a channel the asker is not in, unless you share a channel or the asker is an oper with <code>auspex</code>.</td></tr>
 <tr><td><code>+w</code></td><td>Receive <code>WALLOPS</code>.</td></tr>
 <tr><td><code>+d</code></td><td>Deaf: channel messages are not delivered to you. Private messages still are.</td></tr>
 <tr><td><code>+T</code></td><td>Drop CTCP sent to you (was <code>+d</code> before 1.3.3).</td></tr>

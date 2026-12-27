@@ -1776,11 +1776,11 @@ static void drain_worker_results(server_t *srv) {
                     server_ip_key(srv, cl->ip, key, sizeof key); /* IPv6: the whole ipv6_limit_prefix, as a connect flood */
                     protection_expand(z->reason, cl->ip, z->zone, replytext, reason, sizeof reason);
                     int reject = strcmp(pp->bl_action, "reject") == 0;
+                    const char *line = strcmp(pp->bl_action, "kline") == 0 ? "K" : "Z";
                     if (!reject) {
                         long dur = pp->bl_ban_duration[0] ? irc_parse_duration(pp->bl_ban_duration) : 0;
                         if (dur < 0) dur = 0;
-                        int as_k = strcmp(pp->bl_action, "kline") == 0;
-                        server_kline_add(srv, key, reason, "dnsbl", as_k ? "K" : "Z", dur); /* IP-only ban; itself calls server_notify_opers */
+                        server_kline_add(srv, key, reason, "dnsbl", line, dur); /* IP-only ban; itself calls server_notify_opers */
                     } else {
                         char snote[400];
                         snprintf(snote, sizeof snote, "Rejected connection from %s: %s", cl->ip, reason);
@@ -1788,12 +1788,12 @@ static void drain_worker_results(server_t *srv) {
                     }
                     /* Everyone else already connected from this address goes too. */
                     char quit[400];
-                    snprintf(quit, sizeof quit, reject ? "%s" : "Z-Lined: %s", reason);
+                    if (reject) snprintf(quit, sizeof quit, "%s", reason);
+                    else snprintf(quit, sizeof quit, "%s-Lined: %s", line, reason);
                     server_kline_enforce(srv, reject ? cl->ip : key, "Z", quit, cl);
                     snprintf(cl->quit_reason, sizeof cl->quit_reason, "%s", reason);
                     client_mark_quit(cl);
-                    log_warn("dnsbl", "%s listed in %s (%s) -- %s", cl->ip, z->zone, replytext,
-                             reject ? "rejected" : strcmp(pp->bl_action, "kline") == 0 ? "K-lined" : "Z-lined");
+                    log_warn("dnsbl", "%s listed in %s (%s) -- %s%s", cl->ip, z->zone, replytext, reject ? "rejected" : line, reject ? "" : "-lined");
                 }
                 else if (cl->webirc) { /* asked about mid-connection: its NICK/USER may be in already, or wait in the TLS/WebSocket buffer */
                     cmd_send_welcome_if_ready(srv, cl);

@@ -85,7 +85,9 @@ def test_a_global_class_is_applied_by_the_other_server_and_removed_with_it():
         keep = [leaf.client("l1"), leaf.client("l2")]  # three on the leaf with the oper: the fourth is refused
         assert refused(leaf.port, "l3")
         # the leaf's oper removes the hub's class: gone here at once, and the hub is asked to drop it at the source
+        h.drain(0.1)
         out = lo.say("CLASS DEL cap", 0.5)
+        assert h.saw(r"\[leaf\.test\.net\] lboss removed global class cap from hub", 1), "opers elsewhere are told who did it"
         assert any("hub.test.net was asked" in l for l in out), out
         time.sleep(0.8)
         assert any("No classes" in l for l in h.say("CLASS", 0.4)), "the owner dropped it"

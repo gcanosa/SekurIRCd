@@ -41,6 +41,7 @@ static void send_names(client_t *cl, channel_t *chan) {
     member_t *viewer = channel_find_member(chan, cl);
     HASH_ITER(hh, chan->members, m, tmp) {
         if (!channel_member_visible(chan, m, viewer)) continue; /* +D not yet revealed / +u unranked */
+        if (!viewer && cmd_invisible_to(m->client, cl)) continue; /* outsiders don't see +i members, as in WHO */
         char nickbuf[NICKLEN + HOSTLEN + 8];
         char rankch[8];
         channel_rank_prefix(m->rank, multi, rankch);

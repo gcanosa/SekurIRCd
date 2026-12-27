@@ -171,47 +171,90 @@ static int do_rdns(const char *ip, char *out, size_t outsz) {
     return 1;
 }
 
-/* Standard reversed-octet DNSBL query convention (Spamhaus/SORBS/etc). Asks
- * every zone (the caller's per-zone reply policy decides which listings count,
- * so "first hit wins" is no longer this function's call) and records each
- * answer's last octet -- the DNSBL reply code -- in codes[]. Returns 1 if any
- * zone listed the address, with the first listing's zone in `out`. */
-static int do_dnsbl(const job_t *j, char *out, size_t outsz, int *codes) {
-    for (int i = 0; i < WORKER_MAX_ZONES; i++) codes[i] = -1;
+/* Asks one DNSBL zone about `ip` and stores the reply code of every answer (the last octet) in codes: an address can be
+ * listed for several reasons at once, and the caller's policy may care about any of them. Returns 0 when the zone gave no
+ * answer at all (the resolver failed), which is not the same as "not listed". */
+static int do_dnsbl(const char *ip, const char *zone, int16_t *codes) {
     /* The reversed name: 4.3.2.1 for IPv4, the 32 nibbles backwards for IPv6 (the convention zones that list IPv6 use;
      * one that doesn't simply answers "not listed"). */
     char rev[80];
     unsigned char a6[16];
     unsigned int a, b, c, d;
-    if (sscanf(j->ip, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && strchr(j->ip, ':') == NULL) {
+    if (sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && strchr(ip, ':') == NULL) {
         snprintf(rev, sizeof rev, "%u.%u.%u.%u", d, c, b, a);
-    } else if (inet_pton(AF_INET6, j->ip, a6) == 1) {
+    } else if (inet_pton(AF_INET6, ip, a6) == 1) {
         char *w = rev;
         for (int i = 15; i >= 0; i--) w += sprintf(w, "%x.%x.", a6[i] & 0xf, a6[i] >> 4);
         w[-1] = '\0';
     } else {
-        return 0;
+        return 1;
     }
-    int listed = 0;
-    for (int i = 0; j->zones && i < j->n_zones && i < WORKER_MAX_ZONES; i++) {
-        char query[300];
-        snprintf(query, sizeof query, "%s.%s", rev, j->zones[i]);
-        /* getaddrinfo, not gethostbyname: this runs on N_WORKERS threads at
-         * once and gethostbyname returns a shared static buffer. */
-        struct addrinfo hints, *res;
-        memset(&hints, 0, sizeof hints);
-        hints.ai_family = AF_INET;
-        if (getaddrinfo(query, NULL, &hints, &res) == 0) {
-            /* ponytail: an address listed under several codes counts by the first one answered; keep them all if a zone needs it */
-            for (struct addrinfo *a = res; a && codes[i] < 0; a = a->ai_next)
-                codes[i] = protection_bl_code(ntohl(((struct sockaddr_in *)a->ai_addr)->sin_addr.s_addr));
-            freeaddrinfo(res);
-            if (codes[i] < 0) continue;
-            if (!listed) snprintf(out, outsz, "%s", j->zones[i]);
-            listed = 1;
-        }
+    char query[340];
+    snprintf(query, sizeof query, "%s.%s", rev, zone);
+    struct addrinfo hints, *res;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM; /* one entry per address, not one per socket type */
+    int rc = getaddrinfo(query, NULL, &hints, &res);
+    if (rc != 0) return rc != EAI_AGAIN && rc != EAI_FAIL;
+    int n = 0;
+    for (struct addrinfo *ai = res; ai && n < BL_CODES; ai = ai->ai_next) {
+        int code = protection_bl_code(ntohl(((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr));
+        if (code >= 0) codes[n++] = (int16_t)code;
     }
-    return listed;
+    freeaddrinfo(res);
+    return 1;
+}
+
+/* A zone that stops answering would hold every new connection for the whole timeout, and leave a stuck resolver thread
+ * behind each time. After ZONE_FAILS lookups in a row without an answer only one connection every ZONE_REST seconds
+ * still asks it, until it answers. */
+#define ZONE_FAILS 3
+#define ZONE_REST 30
+static struct { char name[256]; int fails; time_t next; } g_zones[WORKER_MAX_ZONES];
+static int g_zone_evict = 0;
+static pthread_mutex_t g_zmutex = PTHREAD_MUTEX_INITIALIZER;
+
+/* Caller holds g_zmutex. -1 = not known (yet). */
+static int zone_find(const char *zone) {
+    for (int i = 0; i < WORKER_MAX_ZONES; i++) if (strcmp(g_zones[i].name, zone) == 0) return i;
+    return -1;
+}
+
+static int zone_due(const char *zone) {
+    int due = 1;
+    time_t now = time(NULL);
+    pthread_mutex_lock(&g_zmutex);
+    int i = zone_find(zone);
+    if (i >= 0 && g_zones[i].fails >= ZONE_FAILS) {
+        due = now >= g_zones[i].next;
+        if (due) g_zones[i].next = now + ZONE_REST; /* this one tries; the others don't wait for it */
+    }
+    pthread_mutex_unlock(&g_zmutex);
+    return due;
+}
+
+static void zone_result(const char *zone, int answered) {
+    pthread_mutex_lock(&g_zmutex);
+    int i = zone_find(zone);
+    if (i < 0 && !answered) { /* only zones with trouble take a slot */
+        i = zone_find("");
+        if (i < 0) { i = g_zone_evict; g_zone_evict = (g_zone_evict + 1) % WORKER_MAX_ZONES; }
+        snprintf(g_zones[i].name, sizeof g_zones[i].name, "%s", zone);
+        g_zones[i].fails = 0;
+    }
+    if (i >= 0) {
+        if (answered) g_zones[i].fails = 0;
+        else if (++g_zones[i].fails >= ZONE_FAILS) g_zones[i].next = time(NULL) + ZONE_REST;
+    }
+    pthread_mutex_unlock(&g_zmutex);
+}
+
+int worker_zone_down(const char *zone) {
+    pthread_mutex_lock(&g_zmutex);
+    int i = zone_find(zone), down = i >= 0 && g_zones[i].fails >= ZONE_FAILS;
+    pthread_mutex_unlock(&g_zmutex);
+    return down;
 }
 
 /* --- bounded resolver calls ------------------------------------------------
@@ -222,21 +265,27 @@ static int do_dnsbl(const job_t *j, char *out, size_t outsz, int *codes) {
  * then silently ignored -- a resolver that never answered parked one of the
  * N_WORKERS threads for as long as it felt like.
  *
- * Run the blocking call on a detached helper thread and wait on a timed
- * condvar instead: the worker gives up after exactly the configured timeout
- * and goes back to the queue, while the helper finishes (or doesn't) on its
+ * Run the blocking call on a detached helper thread (a DNSBL job: one per zone,
+ * so a slow zone can't hold up the others) and wait on a timed condvar instead:
+ * the worker gives up after exactly the configured timeout with the answers it
+ * has and goes back to the queue, while the helpers finish (or don't) on their
  * own time. The shared block is refcounted because either side can be last to
  * let go of it. */
 typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
-    int done;
+    int left; /* lookups still running */
     int refs;
-    job_t job;
-    int success;
-    char text[256];
-    int codes[WORKER_MAX_ZONES];
+    job_type_t type;
+    char ip[64];
+    char (*zones)[256];
+    int success;    /* JOB_RDNS */
+    char text[256]; /* JOB_RDNS */
+    int answered[WORKER_MAX_ZONES];
+    int16_t codes[WORKER_MAX_ZONES][BL_CODES];
 } dns_call_t;
+
+typedef struct { dns_call_t *c; int zone; } dns_part_t; /* what one helper thread looks up */
 
 static void dns_call_release(dns_call_t *c) {
     pthread_mutex_lock(&c->mu);
@@ -245,66 +294,85 @@ static void dns_call_release(dns_call_t *c) {
     if (last) {
         pthread_mutex_destroy(&c->mu);
         pthread_cond_destroy(&c->cv);
-        free(c->job.zones);
+        free(c->zones);
         free(c);
     }
 }
 
 /* Resolver helpers that outlive their worker's deadline stay blocked inside
  * libc for as long as the resolver takes; cap them so a hostile or dead
- * resolver can't pile up threads (and their stacks). */
-#define MAX_DNS_HELPERS 32
+ * resolver can't pile up threads (and their stacks). Room for every worker asking every zone, and some stuck ones. */
+#define MAX_DNS_HELPERS (N_WORKERS * WORKER_MAX_ZONES + 32)
 static atomic_int g_dns_helpers = 0;
 
 static void *dns_call_main(void *arg) {
-    dns_call_t *c = (dns_call_t *)arg;
+    dns_part_t part = *(dns_part_t *)arg;
+    free(arg);
+    dns_call_t *c = part.c;
     char text[256] = "";
-    int codes[WORKER_MAX_ZONES];
-    for (int i = 0; i < WORKER_MAX_ZONES; i++) codes[i] = -1;
-    int ok = (c->job.type == JOB_RDNS) ? do_rdns(c->job.ip, text, sizeof text)
-                                        : do_dnsbl(&c->job, text, sizeof text, codes);
+    int16_t codes[BL_CODES];
+    memset(codes, 0xff, sizeof codes); /* all -1 */
+    int ok = c->type == JOB_RDNS ? do_rdns(c->ip, text, sizeof text) : do_dnsbl(c->ip, c->zones[part.zone], codes);
     pthread_mutex_lock(&c->mu);
-    memcpy(c->codes, codes, sizeof codes);
-    c->success = ok;
-    memcpy(c->text, text, sizeof text);
-    c->done = 1;
-    pthread_cond_signal(&c->cv);
+    if (c->type == JOB_RDNS) {
+        c->success = ok;
+        memcpy(c->text, text, sizeof text);
+    } else {
+        c->answered[part.zone] = ok;
+        memcpy(c->codes[part.zone], codes, sizeof codes);
+    }
+    if (--c->left == 0) pthread_cond_signal(&c->cv);
     pthread_mutex_unlock(&c->mu);
     atomic_fetch_sub(&g_dns_helpers, 1);
     dns_call_release(c);
     return NULL;
 }
 
-/* Runs `job`'s resolver lookup under a hard deadline. Returns 1 with the
- * answer in `out` if it finished in time, 0 on timeout, failure, or if the
- * helper thread couldn't be started. */
-static int dns_with_timeout(const job_t *job, char *out, size_t outsz, int *codes) {
-    double timeout = job->timeout > 0 ? job->timeout : 5.0;
+/* Starts one helper for `c` (zone: which one, DNSBL only). 0 when it couldn't be. */
+static int dns_spawn(dns_call_t *c, int zone) {
     if (atomic_fetch_add(&g_dns_helpers, 1) >= MAX_DNS_HELPERS) { atomic_fetch_sub(&g_dns_helpers, 1); return 0; }
-    dns_call_t *c = calloc(1, sizeof *c);
-    if (!c) { atomic_fetch_sub(&g_dns_helpers, 1); return 0; }
-    pthread_mutex_init(&c->mu, NULL);
-    pthread_cond_init(&c->cv, NULL);
-    c->job = *job;
-    c->job.zones = NULL; /* the helper can outlive the queued job, so it gets its own copy of the zone list */
-    if (job->zones && job->n_zones > 0) {
-        c->job.zones = malloc((size_t)job->n_zones * sizeof *job->zones);
-        if (!c->job.zones) { free(c); atomic_fetch_sub(&g_dns_helpers, 1); return 0; }
-        memcpy(c->job.zones, job->zones, (size_t)job->n_zones * sizeof *job->zones);
-    }
-    c->refs = 2; /* this thread, plus the helper */
-
+    dns_part_t *part = malloc(sizeof *part);
+    if (!part) { atomic_fetch_sub(&g_dns_helpers, 1); return 0; }
+    part->c = c;
+    part->zone = zone;
+    pthread_mutex_lock(&c->mu);
+    c->left++;
+    c->refs++;
+    pthread_mutex_unlock(&c->mu);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_t th;
-    int rc = pthread_create(&th, &attr, dns_call_main, c);
+    int rc = pthread_create(&th, &attr, dns_call_main, part);
     pthread_attr_destroy(&attr);
-    if (rc != 0) {
-        atomic_fetch_sub(&g_dns_helpers, 1);
-        c->refs = 1; /* no helper to hold the second reference */
-        dns_call_release(c);
-        return 0;
+    if (rc == 0) return 1;
+    free(part);
+    atomic_fetch_sub(&g_dns_helpers, 1);
+    pthread_mutex_lock(&c->mu); /* no helper to do its share */
+    c->left--;
+    c->refs--;
+    pthread_mutex_unlock(&c->mu);
+    return 0;
+}
+
+/* Runs `job`'s resolver lookups under a hard deadline and fills `r` with what was answered in time. */
+static void dns_with_timeout(const job_t *job, job_result_t *r) {
+    double timeout = job->timeout > 0 ? job->timeout : 5.0;
+    dns_call_t *c = calloc(1, sizeof *c);
+    if (!c) return;
+    pthread_mutex_init(&c->mu, NULL);
+    pthread_cond_init(&c->cv, NULL);
+    c->refs = 1; /* this thread; dns_spawn adds the helpers' */
+    c->type = job->type;
+    snprintf(c->ip, sizeof c->ip, "%s", job->ip);
+    memset(c->codes, 0xff, sizeof c->codes);
+    int asked[WORKER_MAX_ZONES] = {0}, n = job->n_zones < WORKER_MAX_ZONES ? job->n_zones : WORKER_MAX_ZONES;
+    if (job->type == JOB_RDNS) {
+        dns_spawn(c, 0);
+    } else if (job->zones && n > 0) { /* a helper can outlive the queued job, so they get their own copy of the zone list */
+        c->zones = malloc((size_t)n * sizeof *job->zones);
+        if (c->zones) memcpy(c->zones, job->zones, (size_t)n * sizeof *job->zones);
+        for (int i = 0; c->zones && i < n; i++) asked[i] = zone_due(c->zones[i]) && dns_spawn(c, i);
     }
 
     struct timespec deadline;
@@ -314,19 +382,21 @@ static int dns_with_timeout(const job_t *job, char *out, size_t outsz, int *code
     deadline.tv_nsec += (long)((timeout - (double)whole) * 1e9);
     if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000L; }
 
-    int success = 0;
+    int answered[WORKER_MAX_ZONES];
     pthread_mutex_lock(&c->mu);
-    while (!c->done) {
+    while (c->left > 0) {
         if (pthread_cond_timedwait(&c->cv, &c->mu, &deadline) == ETIMEDOUT) break;
     }
-    if (c->done) {
-        success = c->success;
-        snprintf(out, outsz, "%s", c->text);
-        if (codes) memcpy(codes, c->codes, sizeof c->codes);
-    }
+    r->success = c->success;
+    snprintf(r->text, sizeof r->text, "%s", c->text);
+    memcpy(r->zone_code, c->codes, sizeof r->zone_code);
+    memcpy(answered, c->answered, sizeof answered);
     pthread_mutex_unlock(&c->mu);
+    for (int i = 0; i < n && job->type == JOB_DNSBL; i++) {
+        if (asked[i]) zone_result(job->zones[i], answered[i]);
+        if (r->zone_code[i][0] >= 0) r->success = 1;
+    }
     dns_call_release(c);
-    return success;
 }
 
 /* connect(2) ignores SO_SNDTIMEO/SO_RCVTIMEO, so an ident probe to a
@@ -422,8 +492,8 @@ static void *worker_main(void *arg) {
         switch (node->job.type) {
             case JOB_RDNS:
             case JOB_DNSBL:
-                for (int i = 0; i < WORKER_MAX_ZONES; i++) r.zone_code[i] = -1;
-                r.success = dns_with_timeout(&node->job, r.text, sizeof r.text, r.zone_code);
+                memset(r.zone_code, 0xff, sizeof r.zone_code); /* all -1 */
+                dns_with_timeout(&node->job, &r);
                 break;
             case JOB_IDENT:
                 r.success = do_ident(node->job.ip, node->job.remote_port, node->job.local_port,

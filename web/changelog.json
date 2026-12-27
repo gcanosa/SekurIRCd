@@ -3,6 +3,11 @@
     "tag": "Unreleased",
     "date": "",
     "changes": [
+      "Blacklists (DNSBL): one zone that stopped answering switched all of them off, so listed addresses got in, and it held up every new connection. The zones are now asked at the same time and the answers that arrived count. A zone without an answer three times in a row is left out until it answers again; opers get a notice and PROTECT names it.",
+      "Blacklists (DNSBL): an address listed for several reasons was judged by the first one only, so an open proxy that is also listed for something you ignore got in. Every reason counts now.",
+      "Proxy scanner: an address that let the probes hang could open any number of connections while the scan ran (10 seconds by default): the limit per address, the connect-flood throttle and the blacklists were off for it. PROTECT SCAN tells you the result, bans with action = \"kline\" say K-Lined, and a max_concurrent too low for a single scan is logged at startup.",
+      "NAMES on a channel you are not in hides +i users, as WHO does. Opers with auspex see them.",
+      "SPAMFILTER DEL takes out exactly that rule: of two with the same pattern it could remove the other one from the file, and \"DEL 1x\" removed rule 1. CLASS DEL sends opers a notice as CLASS ADD does, and adding or removing a global class or a global spam filter is announced on every server with the name of the oper.",
       "Opers with the auspex privilege see secret (+s) and private (+p) channels they are not in: in LIST, NAMES, WHO, WHOIS and TOPIC. The documentation already said so for +p. Everyone else, opers without auspex included, sees them as little as before.",
       "XLINE and ~r: channel bans on real names catch a real name with a * in it: a mask like *spam* did not match \"*my spam\", because the * in the name was taken for the one in the mask. K-lines and host bans were not affected.",
       "HostServ: staff approve the vhost they were shown. A user could change a waiting request after the alert, which nobody was told about, and ACTIVATE approved the new one unseen. ACTIVATE now shows a changed request first and approves it the second time, or at once after WAITING. A requested vhost must start and end with a letter or digit, without two dots in a row, and OFF says when no vhost is on.",

@@ -68,10 +68,11 @@ $EDITOR /etc/sekurircd/protection.toml
 </ul>
 
 <h2>blacklists (dnsbl)</h2>
-<p>A DNSBL (DNS blocklist) is a DNS zone that answers "is this IP known-bad?". SekurIRCd reverses the connecting IPv4 address, looks up
-  <code>d.c.b.a.&lt;zone&gt;</code> on a worker thread, and reads the answer's last octet, the <em>reply code</em>, which says <em>why</em> it is listed.
-  Lookups never block the main loop: the new connection is simply held, with no input read, until the verdict arrives. IPv6 addresses are not checked, and a zone that
-  does not answer fails open, so the connection is let through.</p>
+<p>A DNSBL (DNS blocklist) is a DNS zone that answers "is this IP known-bad?". SekurIRCd reverses the connecting address, looks up
+  <code>d.c.b.a.&lt;zone&gt;</code> on a worker thread, and reads the answer's last octet, the <em>reply code</em>, which says <em>why</em> it is listed. An address can be listed for
+  several reasons at once; any one your rules name counts.
+  Lookups never block the main loop: the new connection is simply held, with no input read, until the verdict arrives. IPv6 addresses are asked for
+  too, for the zones that list them. A zone that does not answer within <code>timeout</code> lets the connection through, unless another zone listed it.</p>
 <p>No zone is hardcoded, so a provider changing its policy can't surprise you. The template enables the EFnet RBL and DroneBL, two free,
   IRC-focused lists of open proxies, drones and spamming hosts.</p>
 
@@ -103,7 +104,8 @@ replies = ["3:IRC spam drone", "8:SOCKS proxy", "9:HTTP proxy"]   # the template
   <li><code>action = "zline"</code> refuses the connection <em>and</em> records a ban for that IP, so repeat attempts are refused without another DNS lookup, and every other
     connection from that address is dropped too. <code>"reject"</code> only refuses that one attempt and leaves no lasting ban.</li>
   <li>Keep <code>ban_duration</code> short (the default is one day). Dynamic IPs get reassigned, and a permanent ban from a single listing is rarely right.</li>
-  <li>Add more zones only after confirming they are still live and accept your query volume; a dead zone just times out silently. The template comments
+  <li>Add more zones only after confirming they are still live and accept your query volume; one that stops answering takes no part in the check. After three lookups in a row without an answer users no longer wait
+    for it (it is tried again every 30 seconds), opers get a notice, and <code>/PROTECT</code> names it. The template comments
     show Spamhaus ZEN (email-focused, licensing limits). Tor exit lists block every Tor user.</li>
   <li>Only answers inside 127.0.0.0/8 count as a listing, and 127.255.255.x ("query refused") does not. Some providers' resolvers answer every name, which used to ban everyone.</li>
   <li>Users who arrive through a trusted gateway (<code>[[webirc]]</code>, PROXY protocol, a WebSocket <code>trusted_proxies</code> entry) are looked up, scanned, throttled and capped by their own address, not the gateway's.</li>
@@ -149,7 +151,7 @@ port = 6667</pre>
   <li>Try <code>action = "reject"</code> first if you want to watch what it finds before it bans anything.</li>
   <li>A negative cache trades safety for speed: anyone running a proxy can switch it off for one scan, connect, and switch it back on. Off by default.</li>
 </ul>
-<p>Scan an address on demand as an oper with <code>/PROTECT SCAN &lt;ip&gt;</code>.</p>
+<p>Scan an address on demand as an oper with <code>/PROTECT SCAN &lt;ip&gt;</code> (IPv4); the result comes back as a notice.</p>
 
 <h2>connection limits</h2>
 <h3>connect-flood throttle</h3>
@@ -302,7 +304,7 @@ qPt zline 1h "advertising in reason" https?://[^ ]+.*(casino|porn)</pre>
 <h3>/PROTECT</h3>
 <pre>/PROTECT                 # server opers: what is active, and the counters
 /PROTECT SCAN 203.0.113.9</pre>
-<p>Prints the bundle file in use, the blacklists (zones, action, hits so far), the scanner (probes per client, target, in flight, scanned, proxies found, negcache size), the
+<p>Prints the bundle file in use, the blacklists (zones, action, hits so far, and any zone that is not answering), the scanner (probes per client, target, in flight, scanned, proxies found, negcache size), the
   connection limits, the flood guard and spam protection.</p>
 
 <h3>debug channel and log</h3>

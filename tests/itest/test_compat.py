@@ -103,6 +103,9 @@ def test_who_mask_and_invisible_users():
         assert whos(out, "WHO hidden1") == {"hidden1"}, "an exact nick still answers"
         assert whos(vis, "WHO *1") == {"visible1", "hidden1"}, "sharing a channel makes +i users visible"
         assert whos(out, "WHO * o") == set(), "o: opers only"
+        names = lambda c: " ".join(l for l in c.say("NAMES #w") if " 353 " in l)
+        assert "visible1" in names(out) and "hidden1" not in names(out), "NAMES from outside hides them too"
+        assert "hidden1" in names(vis) and "hidden1" in names(inv)
 
 
 def test_pass_logs_into_an_account():

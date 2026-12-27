@@ -964,7 +964,7 @@ static int shares_channel(const client_t *a, const client_t *b) {
 }
 
 /* +i: hidden from anyone who isn't the user, an oper, or sharing a channel with them. */
-static int invisible_to(const client_t *u, const client_t *viewer) {
+int cmd_invisible_to(const client_t *u, const client_t *viewer) {
     return (u->umodes & UMODE_I) && u != viewer && !OPER_CAN(viewer, OPER_PRIV_AUSPEX) && !shares_channel(u, viewer);
 }
 
@@ -1027,7 +1027,7 @@ void cmd_who(server_t *srv, client_t *cl, irc_message_t *msg) {
         member_t *viewer = channel_find_member(chan, cl);
         HASH_ITER(hh, chan->members, m, tmp) {
             if (!channel_member_visible(chan, m, viewer)) continue; /* +D hidden / +u audience */
-            if (!viewer && invisible_to(m->client, cl)) continue; /* outsiders don't see +i members */
+            if (!viewer && cmd_invisible_to(m->client, cl)) continue; /* outsiders don't see +i members */
             if (opers_only && !visible_oper(m->client, cl)) continue;
             if (whox_fields) send_whox_reply(cl, whox_fields, whox_token, m->client, chan);
             else send_who_classic(cl, m->client, chan, multi);
@@ -1044,7 +1044,7 @@ void cmd_who(server_t *srv, client_t *cl, irc_message_t *msg) {
             client_t *it, *tmp;
             int hits = 0;
             HASH_ITER(hh, srv->users, it, tmp) {
-                if (!it->registered || invisible_to(it, cl) || (opers_only && !visible_oper(it, cl))) continue;
+                if (!it->registered || cmd_invisible_to(it, cl) || (opers_only && !visible_oper(it, cl))) continue;
                 if (!who_mask_hit(srv, cl, it, target)) continue;
                 hits++;
                 if (whox_fields) send_whox_reply(cl, whox_fields, whox_token, it, who_channel_for(it, cl));
@@ -1448,7 +1448,7 @@ void cmd_glob(server_t *srv, client_t *cl, irc_message_t *msg) {
         if (!u->registered) continue;
         char cf[NICKLEN]; irc_casefold(cf, sizeof cf, u->nick);
         if (!irc_glob_match(pattern, cf)) continue;
-        if (invisible_to(u, cl)) continue;
+        if (cmd_invisible_to(u, cl)) continue;
         char flags[8];
         snprintf(flags, sizeof flags, "%s%s%s", u->is_away ? "G" : "H", visible_oper(u, cl) ? "*" : "", (u->umodes & UMODE_B) ? "B" : "");
         const char *p[] = {"*", client_ident(u), u->host, netsync_server_name_shown(srv, cl, u), u->nick, flags};

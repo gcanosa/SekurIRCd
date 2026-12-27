@@ -331,7 +331,7 @@ void cmd_class(server_t *srv, client_t *cl, irc_message_t *msg) {
         notice_self(srv, cl, m);
         char note[300];
         snprintf(note, sizeof note, "%s added class %s%s", cl->nick, c.name, global ? " (global)" : "");
-        server_notify_opers(srv, note);
+        if (global) server_notify_network(srv, note); else server_notify_opers(srv, note);
         return;
     }
 
@@ -354,6 +354,8 @@ void cmd_class(server_t *srv, client_t *cl, irc_message_t *msg) {
             if (was_global) classes_publish(srv);
             snprintf(m, sizeof m, "Class %s removed", name);
             notice_self(srv, cl, m);
+            snprintf(m, sizeof m, "%s removed class %s%s", cl->nick, name, was_global ? " (global)" : "");
+            if (was_global) server_notify_network(srv, m); else server_notify_opers(srv, m);
             return;
         }
         for (sclass_t **pp = &srv->net_classes; *pp; pp = &(*pp)->next) { /* another server's global class: gone here, and its owner is asked to drop it */
@@ -370,6 +372,8 @@ void cmd_class(server_t *srv, client_t *cl, irc_message_t *msg) {
             netsync_class_del(srv, origin, cname);
             snprintf(m, sizeof m, o ? "Class %s removed; %s was asked to remove it at the source" : "Class %s removed here only (%s is not linked)", cname, o ? o->name : origin);
             notice_self(srv, cl, m);
+            snprintf(m, sizeof m, "%s removed global class %s from %s", cl->nick, cname, o ? o->name : origin);
+            server_notify_network(srv, m);
             return;
         }
         snprintf(m, sizeof m, "No such class: %s", name);

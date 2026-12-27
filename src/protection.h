@@ -44,6 +44,7 @@ typedef struct {
      * ever sees thousands of distinct connecting IPs per negcache window. */
     prot_slot_t negcache[PROT_NEGCACHE_SLOTS];
     prot_slot_t recent[PROT_RECENT_SLOTS];
+    unsigned char bl_down[CFG_MAX_BLACKLISTS]; /* zones opers were told have stopped answering */
 } protection_state_t;
 
 /* One-line summaries into the log (-> #server-debug); startup and /REHASH. */
@@ -55,9 +56,9 @@ void protection_free(struct server *srv);
  * away. Logged-in users and ELINEd addresses never count. */
 int protection_new_user_refused(struct server *srv, const struct client *cl);
 int protection_exempt(const cfg_protection_t *p, const char *ip);
-/* True while `ip` is being scanned (or just was): the relayed probe
- * connections that come back to our listener must not trip the connect-flood
- * throttle, the per-IP cap, or trigger a scan of their own. */
+/* True for one connection from `ip` per scan of it: the probe relayed back to
+ * our listener must not trip the connect-flood throttle or the per-IP cap, or
+ * trigger a scan of its own. */
 int protection_ip_related(struct server *srv, const char *ip);
 /* Begin scanning `ip` (all configured protocols). Returns the number of
  * probes started; 0 if disabled, exempt, negcached, already scanning, or over
@@ -76,11 +77,11 @@ void protection_tick(struct server *srv);
 int protection_negcache_count(struct server *srv);
 
 /* Pure helpers (unit-tested). */
-/* First blacklist (config order) whose listing bans: returns its index and the
- * matched reply text, or -1. codes[i] is zone i's reply octet, -1 = not listed. */
 /* A DNSBL answer (host byte order) -> its reply code, the last octet; -1 when it isn't a listing. */
 int protection_bl_code(uint32_t addr);
-int protection_bl_match(const cfg_protection_t *p, const int *codes, int n, char *reply, size_t replysz);
+/* First blacklist (config order) whose listing bans: returns its index and the matched reply text, or -1. codes[i] holds
+ * zone i's reply codes, -1 after the last one. */
+int protection_bl_match(const cfg_protection_t *p, int16_t (*codes)[BL_CODES], int n, char *reply, size_t replysz);
 /* %i -> ip, %t -> t, %r / %p -> r ("%%" -> "%"). */
 void protection_expand(const char *tmpl, const char *ip, const char *t, const char *r, char *out, size_t outsz);
 /* Builds the bytes a probe writes: stage 0 is the first write, stage 1 is

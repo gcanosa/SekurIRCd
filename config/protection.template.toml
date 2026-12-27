@@ -133,7 +133,8 @@ ban_duration = "1d"
 #   replies      [optional] ["<code>:<text>", ...]; [] = any listing bans
 #   ban_unknown  [optional] also ban codes not in replies (default true)
 #   reason       [optional] shown to the user: %i = IP, %t = zone, %r = reply text
-# Check a zone is alive and read its terms: a dead zone just times out. Only
+# Check a zone is alive and read its terms: one that stops answering is left out
+# of the check, and opers are told. Only
 # answers inside 127.0.0.0/8 count (and not 127.255.255.x, "query refused").
 # EFnet RBL: IRC-focused (proxies, drones, spam hosts), free, no query limits.
 [[blacklist.zone]]

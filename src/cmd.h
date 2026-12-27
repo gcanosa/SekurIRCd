@@ -89,6 +89,8 @@ void cmd_announce_join(struct channel *chan, struct client *cl);
 void cmd_chathistory(server_t *srv, client_t *cl, irc_message_t *msg);
 /* Always-on: tell channel-mates (away-notify) and the network that cl's away state changed. */
 void cmd_away_changed(server_t *srv, client_t *cl);
+/* +i: `viewer` may not see `u` in WHO, NAMES or a mask search (no shared channel, no auspex, not itself). */
+int cmd_invisible_to(const client_t *u, const client_t *viewer);
 /* Always-on takeover: JOIN + topic + NAMES of a channel cl is already in, to cl alone. */
 void cmd_replay_join(client_t *cl, struct channel *chan);
 void cmd_tagmsg(server_t *srv, client_t *cl, irc_message_t *msg);
