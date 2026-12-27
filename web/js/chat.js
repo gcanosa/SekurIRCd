@@ -66,7 +66,7 @@
   // IRCv3 capabilities we use when the server offers them ("sasl" is added only when logging in).
   var WANT_CAPS = ["server-time", "message-tags", "batch", "draft/chathistory", "echo-message", "multi-prefix", "userhost-in-names", "draft/read-marker",
                     "away-notify", "account-notify", "extended-join", "chghost", "standard-replies", "invite-notify",
-                    "draft/multiline", "draft/message-redaction", "draft/channel-rename", "draft/metadata-2"];
+                    "draft/multiline", "draft/message-redaction", "draft/channel-rename", "draft/metadata-2", "setname"];
   var HISTORY_ON_JOIN = 50; // messages shown when you join; a reconnect fetches everything missed (server max 100)
 
   var $ = function (id) { return document.getElementById(id); };
@@ -103,7 +103,7 @@
   var bufs = dict(), active = "*";
   var avail = dict(), caps = dict(), auth = null, sasl = null, account = "", batches = dict();
   var unseen = 0, baseTitle = document.title, sent = [], spos = 0;
-  var SECRET = /^\/(identify|oper|quote|raw|ns|cs|nickserv|chanserv|msg\s+(nickserv|chanserv))\b/i; // never kept for Up-arrow recall: they carry passwords
+  var SECRET = /^\/(identify|oper|pass|register|quote|raw|ns|cs|nickserv|chanserv|(msg|query|notice|squery)\s+(nickserv|chanserv))\b/i; // never kept for Up-arrow recall: they carry passwords
   var hosts = dict(), ignored = dict(); // hosts: nick -> host, for ban masks. ignored: kept in this browser only
   try { JSON.parse(localStorage.getItem("chat-ignore") || "[]").forEach(function (n) { ignored[n] = 1; }); } catch (e) {}
   var coarse = matchMedia("(pointer: coarse)").matches; // touch screens: a tap opens the nick menu (no right click there)
@@ -219,7 +219,7 @@
 
   // --- avatars (draft/metadata-2, when the server has it on): an https:// picture each user chose, or a circle with their initial ---
   // Off until you turn them on: the pictures load from whatever sites people picked, and those sites then see your IP address.
-  var avatars = dict(), avQ = dict(), avT = 0, avAsked = false, avLater = dict(), avBad = dict(); // nick -> URL; avBad: addresses that did not load; avQ: nicks to redraw; avAsked: /avatar is waiting for its answer
+  var avatars = dict(), avQ = dict(), avT = 0, avAsked = false, avLater = dict(), avBad = dict(), avGets = dict(); // nick -> URL; avGets: asked by askAv(); avBad: addresses that did not load; avQ: nicks to redraw; avAsked: /avatar is waiting for its answer
   function hasAv() { return !!caps["draft/metadata-2"]; }
   function avOn() { return opts.avatars && hasAv(); }
   function savedAv(v) { // your own, kept in this browser and set again on every connect
@@ -232,7 +232,7 @@
     if (savedAv()) send("METADATA * SET avatar :" + savedAv());
     Object.keys(bufs).forEach(askAv);
   }
-  function askAv(n) { if (hasAv() && registered && n !== "*" && !isChan(n) && !SERVICE.test(n)) send("METADATA " + n + " GET avatar"); } // a private chat: maybe no channel in common
+  function askAv(n) { if (hasAv() && registered && n !== "*" && !isChan(n) && !SERVICE.test(n)) { avGets[key(n)] = 1; later(n, "METADATA " + n + " GET avatar"); } } // a private chat: maybe no channel in common
   function avFill(s) {
     var u = !ignored[s.dataset.n] && avatars[s.dataset.n];
     s.textContent = "";
@@ -431,6 +431,8 @@
   listDlg.classList.add("wide");
   var listing = null, listRows = [], listBox = listDlg.querySelector(".chat-list"), listFilter = listDlg.querySelector(".filter"), listHint = listDlg.querySelector(".hint");
   function startList(args) {
+    if (!up()) return say(active, "Not connected.", "err");
+    if (args && /^[^\s#*?<>!,]+$/.test(args)) args = "*" + args + "*"; // a plain word: every channel with it in the name
     var mine = listing = []; // rows so far; the dialog opens when the server ends the list, or after 10 s with what has arrived
     say(active, "Fetching the channel list ...", "evt");
     send("LIST" + (args ? " " + args : ""));
@@ -450,7 +452,7 @@
       b.type = "button"; b.className = "row"; c.className = "cn"; c.textContent = r.name; u.className = "cu"; u.textContent = r.n; u.title = "users";
       t.className = "ct"; t.textContent = plain(r.topic); // plain text: a link inside a button would be a button inside a link
       b.append(c, u, t);
-      b.onclick = function () { listDlg.close(); if (bufs[key(r.name)]) { active = bufs[key(r.name)].name; draw(); } else send("JOIN " + r.name); input.focus(); };
+      b.onclick = function () { listDlg.close(); command("/join " + r.name); input.focus(); };
       listBox.appendChild(b);
     });
     listHint.textContent = listRows.length ? shown + " of " + listRows.length + " channels" + (shown >= 300 ? ", type to narrow it down" : "")
@@ -502,14 +504,15 @@
   var mlSeq = 0;
   function queuePaste(to, lines) {
     if (!bufs[key(to)]) return;
+    if (!up()) return say(active, "Not connected, so the lines were not sent.", "err");
     activity("");
     var ml = /max-bytes=(\d+)/.exec(avail["draft/multiline"] || ""), mll = /max-lines=(\d+)/.exec(avail["draft/multiline"] || "");
     var body = lines.map(function (l) { return cut(l, MAX_BODY); });
     if (caps["draft/multiline"] && caps.batch && ml && mll && body.length <= +mll[1] && enc.encode(body.join("\n")).length <= +ml[1]) {
-      var ref = "p" + (++mlSeq); // draft/multiline: the whole paste is one message, sent at once, shown to others as a block
-      send("BATCH +" + ref + " draft/multiline " + to);
-      body.forEach(function (l) { send("@batch=" + ref + " PRIVMSG " + to + " :" + l); });
-      send("BATCH -" + ref);
+      var ref = "p" + (++mlSeq); // draft/multiline: the whole paste is one message, shown to others as a block
+      waiting.push([to, "BATCH +" + ref + " draft/multiline " + to, 1]); // paced like the rest: 24 lines at once are a flood to the server
+      body.forEach(function (l) { waiting.push([to, "@batch=" + ref + " PRIVMSG " + to + " :" + l, 1]); });
+      waiting.push([to, "BATCH -" + ref, 1]); pumpLater();
       if (!caps["echo-message"]) say(to, body.join("\n"), "me", { from: nick, kind: "msg" });
       return;
     }
@@ -539,7 +542,7 @@
       a.setAttribute("role", "tab"); a.setAttribute("aria-selected", k === key(active));
       if (k === key(active)) { a.setAttribute("aria-current", "true"); setTimeout(function () { a.scrollIntoView({ block: "nearest", inline: "nearest" }); }); }
       if (b.unread) a.className = "unread";
-      a.onclick = function () { active = b.name; b.unread = false; b.mark = b.read; draw(); markSoon(); input.focus(); };
+      a.onclick = function () { show(b); input.focus(); };
       if (k !== "*") { // × closes the tab, same as /close
         var x = document.createElement("span"); x.className = "x"; x.textContent = "\u00D7"; x.title = "Close"; x.setAttribute("aria-label", "Close " + b.name);
         x.onclick = function (e) { e.stopPropagation(); closeBuf(b.name); };
@@ -549,8 +552,9 @@
     });
     tabNav();
   }
+  function show(b) { active = b.name; b.unread = false; b.mark = b.read; draw(); markSoon(); }
   function closeBuf(name) {
-    if (isChan(name) && ws && ws.readyState === 1) return send("PART " + name); // the PART echo closes the tab; offline, it just closes
+    if (isChan(name) && bufs[key(name)].on && up()) return send("PART " + name); // the PART echo closes the tab; offline, or in a channel that did not let us back in, it just closes
     delete bufs[key(name)]; if (key(active) === key(name)) active = "*"; draw();
   }
   function draw() {
@@ -699,7 +703,7 @@
   usersBtn.onclick = function () { if (phone.matches) showUsers(usersPane.classList.contains("closed")); else showSide(sideOff); };
   phone.addEventListener("change", pressed);
   showSide(!sideOff);
-  function askModes(ch) { bufs[key(ch)].askModes = true; send("MODE " + ch); }
+  function askModes(ch) { if (later(ch, "MODE " + ch)) bufs[key(ch)].askModes = (bufs[key(ch)].askModes || 0) + 1; } // how many answers are ours, not for the log
   // A long topic is cut to one line; a click (not on a link) shows all of it, another click folds it again.
   topic.tabIndex = 0; topic.setAttribute("role", "button");
   topic.onkeydown = function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); topic.click(); } };
@@ -722,9 +726,39 @@
     }
     return s.slice(0, i);
   }
+  function up() { return !!ws && ws.readyState === 1 && registered; }
+  var typed = false, lost = false; // typed: the line comes from the message box; lost: it could not be sent, so the box gets it back
   function send(line) {
     line = cut(line.replace(/[\r\n\0]/g, " "), 450); // one line per call: user text can never smuggle extra commands
-    if (ws && ws.readyState === 1) ws.send(line);
+    if (!ws || ws.readyState !== 1 || (typed && !registered && !/^QUIT /.test(line))) { lost = true; return; }
+    sentAt.push(Date.now()); ws.send(line);
+  }
+  // What the chat asks on its own (history, modes, who is away, avatars) and long pastes wait here and go out at most 10 lines a second. The server drops
+  // a client that sends more than 20 in one: 10 channels are 30 lines, and an op changing modes quickly makes everyone's chat ask again each time.
+  var waiting = [], waitT = 0, sentAt = []; // [tab, line, keep]: without keep, a line for a tab that is gone is not sent
+  function later(name, line) { // false: the same line is waiting already
+    if (waiting.some(function (x) { return x[1] === line; })) return false;
+    waiting.push([name, line]); pumpLater();
+    return true;
+  }
+  function pumpLater() {
+    clearTimeout(waitT);
+    if (!up()) return; // connect() starts over
+    var now = Date.now(); sentAt = sentAt.filter(function (t) { return now - t < 1000; });
+    while (waiting.length && sentAt.length < 10) {
+      var i = waiting.findIndex(function (x) { return key(x[0]) === key(active); }), x = waiting.splice(Math.max(i, 0), 1)[0]; // the open tab first
+      if (x[2] || bufs[key(x[0])]) send(x[1]);
+    }
+    if (waiting.length) waitT = setTimeout(pumpLater, 100);
+  }
+  // JOIN with the keys we know (members see the key in the channel's modes), in lines that fit. The keys belong to the first channels of a line.
+  function join(names, keys) {
+    var l = "", k = "";
+    names.map(function (n, i) { return [n, keys && keys[i] || (bufs[key(n)] || {}).key || ""]; }).sort(function (x, y) { return !x[1] - !y[1]; }).forEach(function (x) {
+      if (l && enc.encode(l + k + x[0] + x[1]).length > 400) { send("JOIN " + l + k); l = k = ""; }
+      l += (l ? "," : "") + x[0]; if (x[1]) k += (k ? "," : " ") + x[1];
+    });
+    if (l) send("JOIN " + l + k);
   }
   // ponytail: replies to a typed command (LIST, WHO, MOTD, MODE #chan b ...) are shown in the tab it was typed in for 15 s, not tied to one
   // command. IRCv3 labeled-response (the server has it) would pin each reply exactly; add it if unsolicited numerics land in the wrong tab.
@@ -764,7 +798,7 @@
     if (!isChan(name) && !account) return; // private history is kept only between logged-in accounts
     var b = buf(name), from = b.since || b.last; // since: the last message before a reconnect; lines that arrive before the rejoin must not move it
     b.since = "";
-    send(from ? "CHATHISTORY AFTER " + name + " timestamp=" + from + " 100" : "CHATHISTORY LATEST " + name + " * " + HISTORY_ON_JOIN);
+    later(name, from ? "CHATHISTORY AFTER " + name + " timestamp=" + from + " 100" : "CHATHISTORY LATEST " + name + " * " + HISTORY_ON_JOIN);
   }
 
   // Private chats with recent messages reopen after a reload (an always-on account may have received some while you were away).
@@ -866,7 +900,7 @@
     if (!opts.notify || !window.Notification || Notification.permission !== "granted" || (!document.hidden && document.hasFocus())) return;
     try {
       var n = new Notification(title, { body: plain(body).slice(0, 140), tag: "sekurchat-" + key(tab), renotify: true });
-      n.onclick = function () { window.focus(); var b = bufs[key(tab)]; if (b) { active = b.name; b.unread = false; draw(); } n.close(); };
+      n.onclick = function () { window.focus(); var b = bufs[key(tab)]; if (b) show(b); n.close(); };
     } catch (e) {} // some phones only allow notifications from a service worker: no popup there
   }
 
@@ -887,11 +921,11 @@
   function tellTyping(state, to) { send("@+typing=" + state + " TAGMSG " + to); }
 
   // --- who is away or logged in (away-notify, account-notify, extended-join), shown in the user list ---
-  var people = dict(), whox = false, autoWho = dict();
+  var people = dict(), whox = false, autoWho = dict(), askedNames = dict(); // askedNames: channel -> the lines of a typed /names
   function person(n) { var k = key(n); return people[k] || (people[k] = { away: "", acct: "" }); }
   function whoSync(ch) { // the state of everyone already in the channel, in one WHOX reply (token 17; fields: token, channel, nick, flags, account)
     if (!whox || !(caps["away-notify"] || caps["account-notify"])) return;
-    autoWho[key(ch)] = true; send("WHO " + ch + " %tcnfa,17");
+    autoWho[key(ch)] = true; later(ch, "WHO " + ch + " %tcnfa,17");
   }
 
   // --- a soft two-note chime when someone else messages, notices, mentions or invites you; synthesized (no audio file) ---
@@ -964,6 +998,7 @@
       return;
     }
     if (c === "900") { account = p[2]; say("*", "Logged in as " + account + ".", "evt"); return; }
+    if (c === "901") { account = ""; say("*", "Logged out.", "evt"); return key(active) === "*" && drawTopic(); }
     if (c === "903") { sasl = null; return send("CAP END"); }
     if (c === "902" || c === "904" || c === "905") {
       // SCRAM refused before the server even answered: the account has no SCRAM key yet (made before SCRAM existed). PLAIN once creates it.
@@ -1009,13 +1044,14 @@
       say(p[1], m.nick + " renamed " + p[0] + " to " + p[1] + (p[2] ? " (" + p[2] + ")" : ""), "evt topic", meta);
       return draw();
     }
+    if (c === "FAIL" && p[0] === "METADATA" && avGets[key(p[2] || "")]) { delete avGets[key(p[2])]; return; } // a private chat with someone who is not online
     if (c === "FAIL" && p[0] === "CHATHISTORY") return; // e.g. no private history for guests: nothing to show
     if (c === "FAIL" || c === "WARN" || c === "NOTE") return say(active, p[0] + ": " + p[p.length - 1], c === "FAIL" ? "err" : "evt"); // standard replies (RENAME, REGISTER ...)
     if (c === "WALLOPS") return say("*", "[Wallops] " + m.nick + ": " + p[0], "notice", meta);
     if (c === "001") {
       registered = true; tries = 0; armAway(); nick = p[0]; say("*", p[1], "", meta);
       avStart(); // before the JOINs: each one then brings its channel's avatars
-      if (wantChan) send("JOIN " + wantChan);
+      if (wantChan) join(wantChan.split(","));
       targets();
       Object.keys(bufs).forEach(function (k) { if (k !== "*" && !isChan(k)) history(bufs[k].name); }); // private chats kept across a reconnect
       return;
@@ -1028,7 +1064,9 @@
     }
     if (c === "353") { // names
       var b = bufs[key(p[2])];
-      if (!b) return say(active, "Users in " + p[2] + ": " + p[3], "evt"); // /names of a channel you are not in: no tab for it
+      var an = askedNames[key(p[2])], plainNames = p[3].replace(/![^ ]*/g, "").trim();
+      if (an) an.push(plainNames);
+      if (!b) return an ? undefined : say(active, "Users in " + p[2] + ": " + plainNames, "evt"); // a channel you are not in: no tab for it
       b.pending = b.pending || dict(); // a NAMES reply spans several 353s, swapped in at 366
       p[3].split(" ").forEach(function (n) { // "@nick", or "@nick!user@host" with userhost-in-names
         var mm = /^([~&@%+]*)([^!]+)(?:!([^@]*)@(.*))?$/.exec(n);
@@ -1038,8 +1076,12 @@
     }
     if (c === "324" || c === "329") { // channel modes and creation time; 329 always follows 324 and ends the reply
       var mb = bufs[key(p[1])];
+      if (mb && c === "324" && mb.on) mb.key = /k/.test(p[2]) && p[3] || ""; // the key comes first among the arguments: kept for a rejoin
       if (mb && c === "324") { mb.modes = p.slice(2).join(" "); if (key(p[1]) === key(active)) drawTopic(); }
-      if (mb && mb.askModes) { if (c === "329") mb.askModes = false; return; } // our own request: no status line
+      if (mb && mb.askModes) { if (c === "329") mb.askModes--; return; } // our own request: no status line
+    }
+    if (c === "366" && askedNames[key(p[1])]) { // the end of a typed /names
+      say(active, askedNames[key(p[1])].length ? "Users in " + p[1] + ": " + askedNames[key(p[1])].join(" ") : "No users to show in " + p[1] + ".", "evt"); delete askedNames[key(p[1])];
     }
     if (c === "366") { var nb = bufs[key(p[1])]; if (!nb) return; if (nb.pending) { nb.users = nb.pending; nb.pending = null; } return key(p[1]) === key(active) && usersSoon(); }
     if (listing && c === "321") return; // a /list in progress: collected here, shown by endList()
@@ -1053,24 +1095,27 @@
     if (c === "315" && autoWho[key(p[1])]) { delete autoWho[key(p[1])]; return; }
     if (c === "MODE" && isChan(p[0])) {
       say(p[0], m.nick + " sets mode " + p.slice(1).join(" "), "evt mode", meta);
-      if (/[qaohv]/.test(p[1] || "")) send("NAMES " + p[0]); // privilege changed: re-read the list
+      if (/[qaohv]/.test(p[1] || "")) later(p[0], "NAMES " + p[0]); // privilege changed: re-read the list
       if (/[^qaohvbeI+-]/.test(p[1] || "") && bufs[key(p[0])]) askModes(p[0]); // a channel mode changed: refresh the topic bar's tooltip
       return;
     }
     if (c === "MODE" && isMe(p[0])) return say(reply(), "Your user modes: " + p.slice(1).join(" "), "evt mode self", meta);
     if (c === "332") {
       if (!bufs[key(p[1])]) return say(active, "Topic of " + p[1] + ": " + p[2], "evt topic");
+      if (bufs[key(p[1])].askTopic) say(active, "Topic of " + p[1] + ": " + p[2], "evt topic");
       buf(p[1]).topic = p[2]; return key(p[1]) === key(active) && drawTopic();
     }
     if (c === "333") { // who set the topic, and when: shown on hover over the topic bar
       if (bufs[key(p[1])]) bufs[key(p[1])].topicBy = "Set by " + p[2].split("!")[0] + (+p[3] ? " on " + new Date(p[3] * 1000).toLocaleString() : "");
+      if (bufs[key(p[1])] && bufs[key(p[1])].askTopic) { bufs[key(p[1])].askTopic = false; say(active, bufs[key(p[1])].topicBy, "evt topic"); }
       return key(p[1]) === key(active) && drawTopic();
     }
     if (c === "329" || (c === "331" && Date.now() - replyTo.at > 15000)) return; // channel creation time, and an unasked "no topic" (older servers send it on join)
-    if (c === "TOPIC") { buf(p[0]).topic = p[1]; buf(p[0]).topicBy = "Set by " + m.nick + " on " + new Date().toLocaleString(); say(p[0], m.nick + " set the topic: " + p[1], "evt topic", meta); return key(p[0]) === key(active) && drawTopic(); }
+    if (c === "TOPIC") { buf(p[0]).topic = p[1]; buf(p[0]).topicBy = "Set by " + m.nick + " on " + new Date().toLocaleString(); say(p[0], m.nick + (p[1] ? " set the topic: " + p[1] : " cleared the topic"), "evt topic", meta); return key(p[0]) === key(active) && drawTopic(); }
     if (m.prefix.indexOf("@") > 0) hosts[key(m.nick)] = m.prefix.split("@")[1]; // keep the latest host of everyone we hear from
     if (c === "AWAY") { person(m.nick).away = p[0] || ""; return usersSoon(); } // away-notify: no text means they are back
     if (c === "ACCOUNT") { person(m.nick).acct = p[0] === "*" ? "" : p[0]; return usersSoon(); }
+    if (c === "SETNAME") return isMe(m.nick) && say(reply(), "Your real name is now " + p[0], "evt");
     if (c === "CHGHOST") { hosts[key(m.nick)] = p[1]; return; } // keeps ban masks right after a /vhost
     if (c === "TAGMSG") { // typing indicators (a TAGMSG carries no text); ours come back too with echo-message
       var ty = m.tags["+typing"], tb = isChan(p[0]) ? p[0] : m.nick;
@@ -1079,7 +1124,7 @@
     }
     if (c === "JOIN") {
       var ch = p[0];
-      if (isMe(m.nick)) { var again = !!bufs[key(ch)]; buf(ch); active = ch; draw(); if (!again) say(ch, "Joined " + ch, "evt join self"); history(ch); askModes(ch); whoSync(ch); }
+      if (isMe(m.nick)) { var again = !!bufs[key(ch)]; buf(ch).on = true; wantChan = ""; if (!again) active = ch; draw(); if (!again) say(ch, "Joined " + ch, "evt join self"); history(ch); askModes(ch); whoSync(ch); }
       else {
         buf(ch).users[m.nick] = ""; delete people[key(m.nick)]; setAv(m.nick, ""); // a fresh start (their avatar, if any, follows); extended-join tells their account: JOIN #chan account :realname
         if (p[1] && p[1] !== "*") person(m.nick).acct = p[1];
@@ -1136,8 +1181,8 @@
       }
       var cls = mine ? "me" : (c === "NOTICE" ? "notice " : "") + (mentions(txt, me) ? "hl" : dm ? "msg" : "");
       meta.from = m.nick; meta.kind = act ? "act" : c === "NOTICE" ? "notice" : "msg";
-      var away = !dm || key(target) === key(peer) ? "" : mine ? "[to " + peer + "] " : target === "*" ? "" : "[private] "; // not in the peer's own tab: say so
-      say(target, away + (act ? act[1] : mine ? masked(peer, txt) : txt), cls, meta);
+      var note = to0 !== p[0] ? "[" + p[0] + "] " : !dm || key(target) === key(peer) ? "" : mine ? "[to " + peer + "] " : target === "*" ? "" : "[private] "; // not in the peer's own tab, or for the channel's ops only: say so
+      say(target, note + (act ? act[1] : mine ? masked(peer, txt) : txt), cls, meta);
       return;
     }
     if (c === "INVITE" && !isMe(p[0])) return bufs[key(p[1])] && say(p[1], m.nick + " invited " + p[0] + " to " + p[1], "evt invite", meta); // invite-notify
@@ -1148,7 +1193,8 @@
     }
     if (c === "ERROR") { if (/taken over/i.test(p[0])) taken = true; return say("*", "Server error: " + p[0], "err"); }
     if (/^(276|30[17]|31[1-46-9]|320|330|335|338|378|379|671)$/.test(c)) return say(active, whois(c, p), c === "301" ? "evt whois away" : "evt whois", meta); // WHOIS: where you asked
-    if (/^\d+$/.test(c)) say(+c >= 400 ? active : reply(), numeric(c, p), +c >= 400 ? "err" : c === "305" || c === "306" ? "evt away" : "", meta); // errors where you are, replies where you asked
+    var bad = /^([45]\d\d|696|71[2-46]|723|734|90[2-8])$/.test(c); // errors; the other 6xx and 7xx are answers (WATCH, HELP, KNOCK, MONITOR)
+    if (/^\d+$/.test(c)) say(bad ? active : reply(), numeric(c, p), bad ? "err" : c === "305" || c === "306" ? "evt away" : "", meta); // errors where you are, replies where you asked
   }
 
   function ago(sec) { // 3725 -> "1h 2m 5s"
@@ -1180,6 +1226,8 @@
         (p[3] ? " (set by " + p[3].split("!")[0] + (+p[4] ? " on " + new Date(p[4] * 1000).toLocaleString() : "") + ")" : "");
     if (c === "324") return "Modes of " + p[1] + ": " + p.slice(2).join(" ");
     if (c === "221") return "Your user modes: " + p[1];
+    if (c === "341") return "Invited " + p[1] + " to " + p[2];
+    if (/^70[4-6]$/.test(c)) return p.slice(2).join(" "); // HELP: without the topic before every line
     if (c === "265" || c === "266") return p[p.length - 1]; // "Current local users: 3  Max: 3", without the bare numbers before it
     return p.slice(1).join(" ");
   }
@@ -1191,7 +1239,7 @@
 
   // Any message or command you send counts as activity: it clears away and restarts the idle timer.
   function activity(text) {
-    if (away && !/^\/away(\s|$)/i.test(text)) send("AWAY");
+    if (away && up() && !/^\/away(\s|$)/i.test(text)) { away = false; send("AWAY"); }
     armAway();
   }
   function armAway() { // also called on connect, so a user who only reads still goes away
@@ -1206,7 +1254,7 @@
   function privmsg(to, text, act) { // with echo-message the server echoes it back (with its time and id), so show it then
     chunks(text).forEach(function (t) {
       send("PRIVMSG " + to + " :" + (act ? "\x01ACTION " + t + "\x01" : t));
-      if (!caps["echo-message"]) say(isChan(to) ? to : place(to), (isChan(to) || place(to) === to ? "" : "[to " + to + "] ") + (act ? t : masked(to, t)), "me", { from: nick, kind: act ? "act" : "msg" });
+      if (!caps["echo-message"] && !lost) say(isChan(bare(to)) ? bare(to) : place(to), (isChan(bare(to)) || place(to) === to ? "" : "[to " + to + "] ") + (act ? t : masked(to, t)), "me", { from: nick, kind: act ? "act" : "msg" });
     });
   }
   // The server drops a whole line over 512 bytes, and accents, emoji or CJK get there well before the input's 400 characters:
@@ -1228,11 +1276,19 @@
     return out;
   }
   function masked(to, text) { // what you tell NickServ (REGISTER, IDENTIFY ...) or ChanServ (REGISTER, IDENTIFY, SETPASS, DROP) carries a password: show only the command
+    if (/^(help|info)\b/i.test(text)) return text;
     return /^nickserv$/i.test(to) || /^chanserv$/i.test(to) && /^(register|identify|setpass|drop)\s/i.test(text) ? text.replace(/^(\S+)\s.*$/, "$1 ********") : text;
   }
 
-  function chanOf(a) { return a[0] && isChan(a[0]) ? a.shift() : isChan(active) ? active : ""; } // an explicit #channel first, else the open tab
-  function banMask(n) { return /[!@*]/.test(n) ? n : hosts[key(n)] ? "*!*@" + hosts[key(n)] : n + "!*@*"; } // a mask as typed, or a nick's last known host
+  function bare(n) { return n.replace(/^[~&@%+]+(?=#)/, ""); } // @#channel (its ops only): the channel
+  function chanOf(a) { // an explicit #channel first, else the open tab
+    var c = a[0] && isChan(a[0]) ? a.shift() : isChan(active) ? active : "";
+    while (a.length && !a[0]) a.shift(); // two spaces after it
+    return c;
+  }
+  function banMask(n) { // a nick's last known host; a mask, address, host or ~x: ban goes as typed, and the server completes it
+    return !NICK_RE.test(n) ? n : hosts[key(n)] ? "*!*@" + hosts[key(n)] : n + "!*@*";
+  }
 
   function command(text) {
     activity(text);
@@ -1241,18 +1297,21 @@
       if (active === "*") return say("*", "Join a channel first (/join #name).", "err");
       return privmsg(active, text);
     }
-    var a = text.slice(1).split(" "), cmd = a.shift().toLowerCase(), rest = a.join(" ");
-    if (cmd === "help" && !a[0]) return say(active, "Commands: /join #chan [key], /part, /cycle, /close, /clear, /nick name, /me action, /msg nick text, /notice nick text, /whois nick, /topic text, " +
+    var cm = /^\/(\S*)\s*([^]*)$/.exec(text), cmd = cm[1].toLowerCase(), rest = cm[2];
+    var a = rest.split(" "), w = a.filter(Boolean); // w: the words, for commands without free text (two spaces are not an empty name)
+    if (!cmd) return say(active, "Type /help for the commands. A message that starts with / needs two: //", "err");
+    if (cmd === "help" && !a[0]) return say(active, "Commands: /join #chan [key], /part, /cycle, /close, /clear, /nick name, /me action, /msg nick text, /notice nick text, /whois nick, /names, /topic text (/topic : clears it), " +
       "/mode +modes, /invite nick, /list [mask], /away text, /ctcp nick version|time|ping, /ignore nick, /unignore nick, /quit. " +
       "Settings (the sliders button): /sound, /joins, /typing, /notify, /avatars on|off. " + (hasAv() ? "/avatar https://... sets your picture, /avatar off removes it. " : "") + "Pasting several lines asks first; /stop cancels one in progress. " +
       "Channel ops: /op /deop /voice /devoice /halfop /dehalfop nick, /kick nick reason, /ban nick|mask (alone: list the bans), /unban nick|mask, /kickban nick reason. " +
-      "Accounts: /ns and /cs talk to NickServ and ChanServ, /identify password, /msg NickServ REGISTER password. " +
-      "Anything else goes to the server as typed (/list, /who, /motd, /help topic ...). Right click a nick (tap on phones) for more. Tab completes nicknames, Up/Down recall what you sent.", "evt");
+      "Accounts: /ns, /cs, /ms, /gs and /hs talk to NickServ, ChanServ, MemoServ, GroupServ and HostServ, /identify password, /msg NickServ REGISTER password. " +
+      "Anything else goes to the server as typed (/who, /motd, /help topic ...). Right click a nick (tap on phones) for more. Tab completes nicknames, Up/Down recall what you sent.", "evt");
     if (cmd === "avatar") {
       if (!a[0]) return say(active, savedAv() ? "Your avatar is " + savedAv() : "You have no avatar set. /avatar https://... sets one.", "evt");
       return setAvatar(/^(off|none|clear)$/i.test(a[0]) ? "" : a[0]);
     }
-    if (/^(sound|joins|typing|notify|avatars)$/.test(cmd)) { // /sound /joins /typing /notify /avatars [on|off]: no argument flips it
+    if (/^(sound|joins|typing|notify|avatars)$/.test(cmd)) {
+      if (a[0] && !/^(on|off)$/i.test(a[0])) return say(active, "Usage: /" + cmd + " on|off", "err"); // /sound /joins /typing /notify /avatars [on|off]: no argument flips it
       var on = a[0] ? a[0].toLowerCase() !== "off" : !opts[cmd];
       if (cmd === "notify") { syncOpts(); return setNotify(on); }
       setOpt(cmd, on); syncOpts();
@@ -1263,32 +1322,46 @@
     if (cmd === "list") return startList(rest);
     if (cmd === "stop") { var left = pasteQ.length; pasteQ = []; return say(active, left ? "Stopped: " + left + " pasted lines were not sent." : "Nothing is being sent.", "evt"); }
     if (cmd === "ignore" || cmd === "unignore") {
-      if (a[0]) return setIgnore(a[0], cmd === "ignore");
+      if (cmd === "ignore" && w[0] && !NICK_RE.test(w[0])) return say(active, "Usage: /ignore nick (a nickname, not a mask)", "err");
+      if (w[0]) return setIgnore(w[0], cmd === "ignore");
       var list = Object.keys(ignored);
       return say(active, list.length ? "Ignored: " + list.join(", ") : "You are not ignoring anyone.", "evt");
     }
-    if (cmd === "join" && a[0]) return send("JOIN " + a[0].split(",").map(function (c) { return /^[#&]/.test(c) ? c : "#" + c; }).join(",") + (a[1] ? " " + a.slice(1).join(" ") : ""));
+    if (cmd === "join" && w[0]) {
+      var js = w[0].split(",").filter(Boolean).map(function (c) { return /^[#&]/.test(c) ? c : "#" + c; }), jb = js.length === 1 && bufs[key(js[0])];
+      if (jb) show(jb); // its tab is open already
+      return jb && jb.on && up() ? undefined : join(js, (w[1] || "").split(","));
+    }
     if (cmd === "join") return say(active, "Usage: /join #channel [key]", "err");
     if (cmd === "part" || cmd === "topic" || cmd === "kick") { // /part [#chan] [reason], /topic [#chan] [text], /kick [#chan] nick [reason]
       var ch = chanOf(a), why = a.join(" ");
       if (!ch) return say(active, "Use it in a channel tab, or name the channel: /" + cmd + " #channel ...", "err");
-      if (cmd === "part") return send("PART " + ch + (why ? " :" + why : ""));
-      if (cmd === "topic") return ask("TOPIC " + ch + (why ? " :" + why : ""));
+      if (cmd === "part") return bufs[key(ch)] && !bufs[key(ch)].on ? closeBuf(ch) : send("PART " + ch + (why ? " :" + why : ""));
+      if (cmd === "topic") {
+        if (!why && bufs[key(ch)]) bufs[key(ch)].askTopic = true;
+        return ask("TOPIC " + ch + (why === ":" ? " :" : why ? " :" + why : "")); // a lone ":" clears it
+      }
       if (!a[0]) return say(active, "Usage: /kick [#channel] nick [reason]", "err");
       return send("KICK " + ch + " " + a[0] + " :" + (a.slice(1).join(" ") || "Kicked"));
     }
-    var svc = /^(ns|nickserv)$/.test(cmd) ? "NickServ" : /^(cs|chanserv)$/.test(cmd) ? "ChanServ" : "";
-    if (svc) return rest ? privmsg(svc, rest) : say(active, "Usage: /" + cmd + " command, e.g. /" + cmd + " help", "err");
-    if (cmd === "identify") return rest ? privmsg("NickServ", "IDENTIFY " + rest) : say(active, "Usage: /identify [account] password", "err");
+    var svc = { ns: "NickServ", cs: "ChanServ", ms: "MemoServ", gs: "GroupServ", hs: "HostServ" }[cmd.replace(/^([a-z])[a-z]+serv$/, "$1s")];
+    if (svc) return rest ? command("/msg " + svc + " " + rest) : say(active, "Usage: /" + cmd + " command, e.g. /" + cmd + " help", "err"); // as /msg does: on to the tab where the answer comes
+    if (cmd === "identify") return rest ? command("/msg NickServ IDENTIFY " + rest) : say(active, "Usage: /identify [account] password", "err");
     if (cmd === "whois") {
-      var wn = a[0] || (active !== "*" && !isChan(active) ? active : ""); // in a private chat: the other person
-      return wn ? send("WHOIS " + wn + " " + (a[1] || wn)) : say(active, "Usage: /whois nick", "err"); // asking the user's own server also returns idle time
+      var wn = w[0] || (active !== "*" && !isChan(active) ? active : ""); // in a private chat: the other person
+      return wn ? send("WHOIS " + wn + " " + (w[1] || wn)) : say(active, "Usage: /whois nick", "err"); // asking the user's own server also returns idle time
     }
-    if (cmd === "mode" && isChan(active) && (!a[0] || /^[+-]/.test(a[0]))) return ask("MODE " + active + (rest ? " " + rest : "")); // the open channel is the default target
+    if (cmd === "mode" && (!w[0] || /^([+-].*|[beI])$/.test(w[0]))) // the open channel is the default target
+      return isChan(active) ? ask("MODE " + active + (rest ? " " + rest : "")) : say(active, "Use it in a channel tab, or name the channel: /mode #channel " + (w[0] || "+modes") + ". Your own modes: /umode", "err");
+    if ((cmd === "who" || cmd === "names") && !w[0]) {
+      if (!isChan(active)) return say(active, "Use it in a channel tab, or name the channel: /" + cmd + " #channel", "err");
+      rest = active; w = [active];
+    }
+    if (cmd === "names") w[0].split(",").forEach(function (n) { askedNames[key(n)] = []; });
     if (cmd === "umode") return ask("MODE " + nick + (rest ? " " + rest : ""));
     if (cmd === "invite") {
-      var ic = a[1] || (isChan(active) ? active : "");
-      return a[0] && ic ? send("INVITE " + a[0] + " " + ic) : say(active, "Usage: /invite nick [#channel]", "err");
+      var ic = w[1] || (isChan(active) ? active : "");
+      return w[0] && ic ? ask("INVITE " + w[0] + " " + ic) : say(active, "Usage: /invite nick [#channel]", "err");
     }
     if (cmd === "clear") { var cb = buf(active); cb.lines = []; cb.ids = dict(); cb.mark = ""; return draw(); }
     if (cmd === "quote" || cmd === "raw") return rest ? ask(rest) : say(active, "Usage: /quote COMMAND parameters", "err");
@@ -1296,10 +1369,10 @@
       var cc = chanOf(a);
       if (!cc) return say(active, "Use it in a channel tab, or name the channel: /" + cmd + " #channel", "err");
       send("PART " + cc + (a.length ? " :" + a.join(" ") : ""));
-      return send("JOIN " + cc);
+      return join([cc]);
     }
     if (/^(de)?(op|voice|halfop)$/.test(cmd)) { // /op nick [nick ...] and friends on the open channel, up to MODES=6 nicks per line
-      var oc = chanOf(a), who = a.slice(0, 6);
+      var oc = chanOf(w), who = w.slice(0, 6);
       if (!oc || !who.length) return say(active, "Usage: /" + cmd + " [#channel] nick [nick ...], in a channel tab", "err");
       return send("MODE " + oc + " " + (/^de/.test(cmd) ? "-" : "+") + (/halfop$/.test(cmd) ? "h" : /op$/.test(cmd) ? "o" : "v").repeat(who.length) + " " + who.join(" "));
     }
@@ -1308,11 +1381,11 @@
       if (!bc) return say(active, "Use it in a channel tab, or name the channel: /" + cmd + " #channel ...", "err");
       if (!a[0]) return cmd === "ban" ? ask("MODE " + bc + " +b") : say(active, "Usage: /" + cmd + " [#channel] nick|mask", "err");
       send("MODE " + bc + (cmd === "unban" ? " -b " : " +b ") + banMask(a[0]));
-      if (cmd !== "ban" && cmd !== "unban" && !/[!@*]/.test(a[0])) send("KICK " + bc + " " + a[0] + " :" + (a.slice(1).join(" ") || "Banned"));
+      if (cmd !== "ban" && cmd !== "unban" && NICK_RE.test(a[0])) send("KICK " + bc + " " + a[0] + " :" + (a.slice(1).join(" ") || "Banned"));
       return;
     }
-    if (cmd === "away") return send(rest ? "AWAY :" + rest : "AWAY");
-    if (cmd === "notice" && a[1]) return send("NOTICE " + a[0] + " :" + a.slice(1).join(" "));
+    if (cmd === "away") return ask(rest ? "AWAY :" + rest : "AWAY");
+    if (cmd === "notice" && w[1]) return chunks(a.slice(1).join(" ")).forEach(function (t) { send("NOTICE " + a[0] + " :" + t); });
     if (cmd === "notice") return say(active, "Usage: /notice nick|#channel text", "err");
     if (cmd === "close") {
       if (active === "*") return say("*", "The status tab cannot be closed.", "err");
@@ -1321,17 +1394,19 @@
     if (cmd === "me") { if (active === "*" || !rest) return say(active, "Usage: /me action, in a channel or private chat tab", "err"); return privmsg(active, rest, true); }
     if ((cmd === "msg" || cmd === "query") && a[0]) {
       var body = a.slice(1).join(" ");
-      if (body && !isChan(a[0]) && place(a[0]) === "*") { active = "*"; buf("*").unread = false; draw(); } // services answer in the status tab; /query NickServ alone still opens one
-      else if (!isChan(a[0])) query(a[0]);
-      if (body) privmsg(a[0], body);
-      return;
+      return a[0].split(",").filter(Boolean).forEach(function (t) { // several names: a message to each
+        if (!isChan(bare(t))) { if (body && place(t) === "*") show(buf("*")); else query(t); } // services answer in the status tab; /query NickServ alone still opens one
+        else if (!body) return bufs[key(bare(t))] ? show(bufs[key(bare(t))]) : say(active, "You are not in " + bare(t) + ". /join " + bare(t), "err");
+        if (body) privmsg(t, body);
+      });
     }
     if (cmd === "msg" || cmd === "query") return say(active, "Usage: /" + cmd + " nick text", "err");
-    if (cmd === "ctcp" && a[1]) {
-      var what = a[1].toUpperCase(), arg = a.slice(2).join(" ");
-      if (what === "PING") { arg = String(Date.now()); pings[key(a[0])] = { tok: arg, at: Date.now() }; }
-      send("PRIVMSG " + a[0] + " :\x01" + what + (arg ? " " + arg : "") + "\x01");
-      return say(active, "CTCP " + what + " sent to " + a[0], "evt ctcp");
+    if (cmd === "ctcp" && !w[1]) return say(active, "Usage: /ctcp nick version|time|ping", "err");
+    if (cmd === "ctcp") {
+      var what = w[1].toUpperCase(), arg = w.slice(2).join(" ");
+      if (what === "PING") { arg = String(Date.now()); pings[key(w[0])] = { tok: arg, at: Date.now() }; }
+      send("PRIVMSG " + w[0] + " :\x01" + what + (arg ? " " + arg : "") + "\x01");
+      return !lost && say(active, "CTCP " + what + " sent to " + w[0], "evt ctcp");
     }
     if (cmd === "quit") {
       closing = true; clearTimeout(awayTimer); clearTimeout(timer);
@@ -1340,14 +1415,14 @@
       var s = ws; setTimeout(function () { if (s && s.readyState < 2) s.close(); }, 1500); // the server normally closes first; this is the fallback
       return;
     }
-    ask(a.length ? cmd.toUpperCase() + " " + rest : cmd.toUpperCase()); // /list /who /motd /nick /help topic ...: pass through, replies land in this tab
+    ask(cmd.toUpperCase() + (rest ? " " + rest : "")); // /who /motd /nick /help topic ...: pass through, replies land in this tab
   }
 
   function connect() {
     clearTimeout(timer); registered = false; away = false; // a new connection starts un-away
     avail = dict(); caps = dict(); sasl = null; account = ""; batches = dict();
-    listing = null; whox = false; autoWho = dict(); people = dict(); typers = dict(); avatars = dict(); avAsked = false; avLater = dict(); avBad = dict(); // per-connection state; the join sync refills people
-    Object.keys(bufs).forEach(function (k) { bufs[k].since = bufs[k].last; }); // where each tab's history resumes after a reconnect
+    listing = null; whox = false; autoWho = dict(); people = dict(); typers = dict(); avatars = dict(); avAsked = false; avLater = dict(); avBad = dict(); avGets = dict(); askedNames = dict(); waiting = []; sentAt = []; replyTo.at = 0; // per-connection state; the join sync refills people
+    Object.keys(bufs).forEach(function (k) { bufs[k].since = bufs[k].last; bufs[k].on = false; bufs[k].askModes = 0; }); // where each tab's history resumes after a reconnect; on: we are in the channel
     say("*", "Connecting to irc.sekurnet.org ...");
     var sock;
     try { sock = ws = new WebSocket(WS_URL); } catch (e) { return fail(); }
@@ -1417,10 +1492,13 @@
   $("send").addEventListener("submit", function (e) {
     e.preventDefault(); var t = input.value.trim(); input.value = ""; unlockAudio();
     clearTimeout(typingOff); typing.sent = false; // sending the message ends "typing ..." for everyone else on its own
-    if (t && !SECRET.test(t)) { sent.push(t); if (sent.length > 50) sent.shift(); spos = sent.length; }
-    if (taken && ws && ws.readyState > 1) { taken = false; tries = 0; return reconnect(); }
-    if (dead() && tries > 5) { tries = 0; return reconnect(); } // gave up earlier: sending is the "try again" button
-    if (t) command(t);
+    if (t && !SECRET.test(t) && (t[0] === "/" || !/^(nick|chan)serv$/i.test(active))) { sent.push(t); if (sent.length > 50) sent.shift(); spos = sent.length; }
+    if (taken && ws && ws.readyState > 1) { taken = false; tries = 0; input.value = t; return reconnect(); }
+    if (dead() && tries > 5) { tries = 0; input.value = t; return reconnect(); } // gave up earlier: sending is the "try again" button
+    if (!t) return;
+    typed = true; lost = false;
+    try { command(t); } finally { typed = false; }
+    if (lost && !closing) { input.value = t; say(active, "Not connected, so that was not sent. It is back in the box: send it again once you are connected.", "err"); }
   });
   input.addEventListener("input", function () { // +typing: "active" at most every 3 s while you type, "paused" after 5 s of nothing, "done" when the box is emptied
     clearTimeout(typingOff);
