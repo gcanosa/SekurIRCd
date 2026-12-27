@@ -52,6 +52,9 @@ struct link_conn;
 #define UMODE_FARCONN  0x80000 /* F: oper-only -- connect/exit notices for clients on other servers (UnrealIRCd snomask +F) */
 /* An oper power from [[operators]] privileges (OPER_PRIV_*). A remote oper's own server already checked it. */
 #define OPER_CAN(cl, priv) (((cl)->umodes & UMODE_O) && ((cl)->remote || ((cl)->oper_privs & (priv))))
+/* An oper here without auspex. Another server takes any remote oper as having it (OPER_CAN), so what it would reveal must be stopped
+ * before the question is sent there. */
+#define OPER_NO_AUSPEX(cl) (((cl)->umodes & UMODE_O) && !OPER_CAN(cl, OPER_PRIV_AUSPEX))
 #define UMODE_OPERONLY (UMODE_Q | UMODE_H | UMODE_WHOISNOTE | UMODE_FARCONN) /* dropped with +o */
 
 struct accept_entry { char nick[NICKLEN]; char account[64]; uint64_t conn_id; };

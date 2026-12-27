@@ -827,11 +827,8 @@ static void whois_one(server_t *srv, client_t *cl, const char *nick) {
         client_reply(cl, N_AWAY, pa, 1, target->away);
     }
     if ((strcmp(target->host, target->realhost) != 0 || strcmp(target->realhost, target->ip) != 0) && (OPER_CAN(cl, OPER_PRIV_AUSPEX) || cl == target)) {
-        char m[300];
-        if (strcmp(target->realhost, target->ip) != 0)
-            snprintf(m, sizeof m, "is actually connecting from %s [%s]", target->realhost, target->ip);
-        else
-            snprintf(m, sizeof m, "is actually connecting from %s", target->realhost);
+        char m[400]; /* UnrealIRCd's wording: clients (The Lounge, KiwiIRC) parse "user@host ip" out of it and drop anything else */
+        snprintf(m, sizeof m, "is connecting from %s@%s %s", client_ident(target), target->realhost, target->ip);
         const char *p3h[] = {target->nick};
         client_reply(cl, N_WHOISHOST, p3h, 1, m);
     }
@@ -869,7 +866,7 @@ static void whois_one(server_t *srv, client_t *cl, const char *nick) {
 }
 
 void cmd_whois(server_t *srv, client_t *cl, irc_message_t *msg) {
-    if (msg->nparams >= 2 && !cl->remote) { /* "WHOIS <nick|server> <nick>": the user's own server answers (idle time) */
+    if (msg->nparams >= 2 && !cl->remote && !OPER_NO_AUSPEX(cl)) { /* "WHOIS <nick|server> <nick>": the user's own server answers (idle time) */
         client_t *t = server_find_user(srv, msg->params[1]);
         if (t && t->remote && !t->is_service && t->registered) {
             netsync_rquery(srv, cl, t->nserver, "WHOIS", &msg->params[1], 1);

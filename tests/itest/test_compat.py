@@ -1,4 +1,5 @@
 """Behaviour popular clients depend on (irssi/WeeChat/HexChat usernames, gamja/Kiwi cap requests, MONITOR lists)."""
+import re
 from harness import Server
 
 ALL_CAPS = ("away-notify multi-prefix userhost-in-names setname chghost account-notify extended-join echo-message "
@@ -153,3 +154,19 @@ def test_privmsg_to_several_targets():
         r = a.say("PRIVMSG t1,t2,t3,t4,t5 :x")
         assert any(" 407 mta t5 " in l for l in r), r          # TARGMAX=PRIVMSG:4
         assert "TARGMAX=PRIVMSG:4,NOTICE:4" in " ".join(a.say("VERSION"))  # VERSION repeats the 005 lines
+
+
+def test_whois_real_address_is_in_the_form_clients_parse():
+    """irc-framework (The Lounge, KiwiIRC) reads 378 with this pattern and silently drops any other wording."""
+    form = re.compile(r".*@([^ ]+) ([^ ]+).*$")
+    with Server(cfg={"operators": [{"name": "boss", "password": "bosspw", "hosts": ["*@*"], "privileges": ["all"]}],
+                     "security": {"host_masking": True}}) as s:
+        boss, vic, other = s.client("boss"), s.client("vic"), s.client("other")
+        boss.say("OPER boss bosspw", 0.8)
+        for line in ("WHOIS vic", "WHOIS vic vic"):
+            got = [l for l in boss.say(line) if " 378 " in l]
+            assert len(got) == 1, got
+            m = form.match(got[0].split(" :", 1)[1])
+            assert m and m.group(2) == "127.0.0.1", got
+        assert any(" 378 vic vic " in l for l in vic.say("WHOIS vic")), "you see your own"
+        assert not any(" 378 " in l for l in other.say("WHOIS vic")), "others don't"

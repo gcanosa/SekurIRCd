@@ -5,7 +5,7 @@
  *
  * Letters, upper and lower case alike unless noted:
  *   b DNSBL zones + proxy scanner   c connect blocks (213)   d Z-lines (alias)   e ELINEs   f spam filters
- *   g G-lines   h hub/leaf rules (244/241)   i auth blocks (215)   k K-lines   l links / "l <nick>" (211; L hides IPs)
+ *   g G-lines   h hub/leaf rules (244/241)   i auth blocks (215)   k K-lines   l links / "l <nick>" (211; L hides IPs, and so does l without auspex)
  *   m commands (212)   o oper blocks (243)   p opers online   P ports (220)   q reserved nicks (217)   s SHUNs
  *   t traffic   u uptime (242/250)   v servers   y classes (218)   z Z-lines   Z memory   ? link traffic
  */
@@ -428,13 +428,20 @@ static void stats_help(client_t *cl) {
 void cmd_stats(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *letter = msg->nparams > 0 ? msg->params[0] : "";
     const char *target = msg->nparams > 1 && msg->params[1][0] ? msg->params[1] : NULL;
+    int own = !strcasecmp(letter, "l") && target && strcasecmp(target, cl->nick) == 0 && !cl->remote;
+    if (OPER_NO_AUSPEX(cl) && !own && !strcmp(letter, "l")) letter = "L"; /* the same list without IPs, here or on another server */
     /* "STATS x <server>" or "STATS x <nick on another server>": that server answers (no further hop once there). */
     if (target && !cl->remote) {
         netserver_t *s = netsync_find_name(srv, target);
+        client_t *tu = s ? NULL : server_find_user(srv, target);
+        if (OPER_NO_AUSPEX(cl) && !strcmp(letter, "p") && ((s && s != srv->self_srv) || (tu && tu->remote))) {
+            err_lacks_privilege(cl, OPER_PRIV_AUSPEX); /* it would list +H opers and real hosts */
+            return;
+        }
         if (s && s != srv->self_srv && is_oper(cl) && netsync_scope_refuse(srv, cl, "STATS of another server")) return;
         if (s && s != srv->self_srv) { netsync_rquery(srv, cl, s, "STATS", (char *[]){(char *)letter}, letter[0] ? 1 : 0); return; }
         if (!s) {
-            client_t *u = server_find_user(srv, target);
+            client_t *u = tu;
             if (!u) { client_reply(cl, N_NOSUCHSERVER, (const char *[]){target}, 1, "No such server"); return; }
             if (u->remote && u->nserver && u->nserver != srv->self_srv) {
                 if (is_oper(cl) && netsync_scope_refuse(srv, cl, "STATS of another server")) return;
@@ -463,7 +470,6 @@ void cmd_stats(server_t *srv, client_t *cl, irc_message_t *msg) {
     }
 
     if (found < 0) { stats_help(cl); client_reply(cl, N_ENDOFSTATS, pe, 1, "End of /STATS report"); return; }
-    int own = (c == 'l' || c == 'L') && arg && strcasecmp(arg, cl->nick) == 0 && !cl->remote;
     if (STATS[found].oper && !is_oper(cl) && !own) { err_no_privileges(cl); return; }
     if ((c == 'l' || c == 'L') && arg && !own && !is_oper(cl)) { err_no_privileges(cl); return; }
     STATS[found].fn(srv, cl, c, (c == 'l' || c == 'L') ? arg : NULL);

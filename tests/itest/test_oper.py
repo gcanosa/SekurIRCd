@@ -1,7 +1,7 @@
 import re
 import socket
 import time
-from harness import Server
+from harness import Network, Server
 
 CFG = {"operators": [
     {"name": "boss", "password": "bosspw", "hosts": ["*@*"]},
@@ -198,3 +198,48 @@ def test_repeated_line_reports_the_expiry_it_really_has():
         assert any("permanent" in l for l in boss.say("KLINE *@203.0.113.9 :first", 0.4))
         r = boss.say("KLINE *@203.0.113.9 10m :second", 0.4)
         assert any("permanent" in l and "first" in l for l in r) and not any("expires" in l for l in r), r
+
+
+def test_an_oper_without_auspex_gets_no_real_address_from_any_server():
+    cfg = {**CFG, "security": {"host_masking": True}}
+    n = Network(cfg=cfg)
+    hub = n.add("hub")
+    leaf = n.add("leaf", parent="hub")
+    try:
+        n.start()
+        jr, boss = oper(hub, "jr", "junior", "juniorpw"), oper(hub, "boss")
+        vic, near = leaf.client("vic"), hub.client("near")
+        vic.say("MODE vic +pI")
+        vic.say("JOIN #den")
+        hidden = oper(leaf, "hidden")
+        hidden.say("MODE hidden +H")
+        far = "leaf.test.net"
+
+        def ask(c, line):
+            return "\n".join(l for l in c.say(line, 0.8) if " NOTICE " not in l)  # +s connect notices carry IPs
+
+        for q in ("WHOIS vic", "WHOIS vic vic", f"WHOIS {far} vic"):
+            r = ask(jr, q)
+            assert " 311 jr vic " in r and " 318 " in r, r
+            assert "127.0.0.1" not in r and "#den" not in r and " 317 " not in r, r
+        r = ask(boss, "WHOIS vic vic")
+        assert " 378 " in r and "127.0.0.1" in r and "#den" in r and " 317 " in r, r
+
+        for q in ("STATS l near", "STATS l vic", "STATS l", f"STATS l {far}"):
+            r = ask(jr, q)
+            assert " 211 " in r and " 219 " in r and "127.0.0.1" not in r and "test.net[" not in r, (q, r)
+        assert "127.0.0.1" in ask(jr, "STATS l jr"), "your own connection"
+        for q in ("STATS l near", "STATS l vic", "STATS l", f"STATS l {far}"):
+            r = ask(boss, q)
+            assert "127.0.0.1" in r or "hub.test.net[]" in r, (q, r)  # a link the leaf dialed has no recorded IP
+
+        for q in (f"STATS p {far}", "STATS p vic"):
+            r = ask(jr, q)
+            assert "hidden" not in r and "127.0.0.1" not in r, (q, r)
+        assert " 481 " in ask(jr, f"STATS p {far}") and " 481 " in ask(jr, "STATS p vic")
+        assert " 220 " in ask(jr, f"STATS P {far}"), "P is listening ports, nothing to hide"
+        assert " 219 " in ask(jr, "STATS p"), "this server's list still answers"
+        assert "[O] hidden" in ask(boss, f"STATS p {far}")
+        assert " 219 " in ask(near, f"STATS p {far}"), "users may still ask"
+    finally:
+        n.stop()
