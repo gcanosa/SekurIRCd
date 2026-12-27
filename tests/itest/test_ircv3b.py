@@ -66,7 +66,7 @@ def test_multiline_limits_and_errors():
         c.send("BATCH +x draft/multiline #e")
         for i in range(25):
             c.send(f"@batch=x PRIVMSG #e :l{i}")
-        assert c.saw(r"FAIL BATCH MULTILINE_MAX_LINES")
+        assert c.saw(r"FAIL BATCH MULTILINE_MAX_LINES 24 :")
         c.send("BATCH +y draft/multiline #e")
         c.send("BATCH -y")
         assert c.saw(r"FAIL BATCH MULTILINE_INVALID")

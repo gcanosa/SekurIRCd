@@ -44,7 +44,7 @@ static unsigned command_priv(const char *c) {
 static const cmd_entry_t DISPATCH[] = {
     {"NICK", cmd_nick, 0, 0, 0},
     {"USER", cmd_user, 4, 0, 0},
-    {"PASS", cmd_pass, 0, 0, 0},
+    {"PASS", cmd_pass, 1, 0, 0},
     {"WEBIRC", cmd_webirc, 4, 0, 0},
     {"TAGMSG", cmd_tagmsg, 1, 1, 0},
     {"RENAME", cmd_rename, 2, 1, 0},

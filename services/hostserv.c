@@ -167,6 +167,18 @@ static void tell(const char *account, const char *text) {
 static void clear_request(cJSON *rec) {
     cJSON_DeleteItemFromObjectCaseSensitive(rec, "vhost_request");
     cJSON_DeleteItemFromObjectCaseSensitive(rec, "vhost_requested_at");
+    cJSON_DeleteItemFromObjectCaseSensitive(rec, "vhost_request_seen");
+}
+
+/* Staff were shown the request as it stands. A changed one alerts nobody (that could be repeated to flood them), so ACTIVATE
+ * checks this: what it approves is what staff last saw, not what the user swapped in since. */
+static void mark_seen(cJSON *rec) {
+    const char *host = j_str(rec, "vhost_request");
+    if (strcmp(j_str(rec, "vhost_request_seen"), host) == 0) return;
+    cJSON *seen = cJSON_CreateString(host);
+    cJSON_DeleteItemFromObjectCaseSensitive(rec, "vhost_request_seen");
+    cJSON_AddItemToObject(rec, "vhost_request_seen", seen);
+    accounts_changed(acc(), rec);
 }
 
 /* Seconds the account still has to wait before its next REQUEST or TAKE. */
@@ -377,6 +389,8 @@ static void cmd_request(const char *to, const char *me, const char *host) {
     if (!H.requests) { say(to, "Vhost requests are off on this network -- OFFERLIST shows what you can TAKE"); return; }
     if (!host) { say(to, "Syntax: REQUEST <vhost> -- e.g. REQUEST coffee.addict.example"); return; }
     const char *why = bad_host(host);
+    if (!why && (!isalnum((unsigned char)host[0]) || !isalnum((unsigned char)host[strlen(host) - 1]) || strstr(host, "..")))
+        why = "it must start and end with a letter or digit, without two dots in a row";
     if (why) { sayf(to, "%s can't be a vhost: %s", host, why); return; }
     cJSON *rec = accounts_record(acc(), me);
     if (ns_vhost_has(me, host)) { sayf(to, "You already have %s -- ON %s wears it", host, host); return; }
@@ -385,7 +399,7 @@ static void cmd_request(const char *to, const char *me, const char *host) {
     if (left && !ns_is_vhost_staff(me)) { say_wait(to, left); return; }
     /* a changed request is one WAITING entry still, and CANCEL keeps the time: neither can be repeated to flood staff */
     int alert = !j_str(rec, "vhost_request")[0] && time(NULL) - j_num(rec, "vhost_requested_at") >= HS_ALERT_EVERY;
-    clear_request(rec);
+    cJSON_DeleteItemFromObjectCaseSensitive(rec, "vhost_request");
     cJSON_AddStringToObject(rec, "vhost_request", host);
     j_set_num(rec, "vhost_requested_at", (long)time(NULL));
     accounts_changed(acc(), rec);
@@ -394,7 +408,9 @@ static void cmd_request(const char *to, const char *me, const char *host) {
     if (alert) {
         char m[300];
         snprintf(m, sizeof m, "%s requests vhost %s -- /msg %s ACTIVATE %s, or REJECT %s [reason]", me, host, H.nick, me, me);
-        ns_each_vhost_staff(tell_one, &(struct tell_ctx){m, 0});
+        struct tell_ctx c = {m, 0};
+        ns_each_vhost_staff(tell_one, &c);
+        if (c.heard) mark_seen(rec);
     }
 }
 
@@ -441,6 +457,7 @@ static void cmd_waiting(const char *to) {
         char when[32];
         strftime(when, sizeof when, "%b %d %H:%M UTC", gmtime(&at));
         sayf(to, "  %s: %s (%s)", j_str(rec, "name"), host, when);
+        mark_seen(rec);
     }
     if (n) sayf(to, "%d waiting -- ACTIVATE <account|*> or REJECT <account|*> [reason]", n);
     else say(to, "No vhost requests are waiting");
@@ -453,6 +470,11 @@ static int decide(const char *to, const char *me, const char *account, int appro
     char host[300], who[64], m[500];
     snprintf(host, sizeof host, "%s", j_str(rec, "vhost_request"));
     snprintf(who, sizeof who, "%s", j_str(rec, "name"));
+    if (approve && strcmp(j_str(rec, "vhost_request_seen"), host)) {
+        sayf(to, "%s now asks for %s, which staff weren't shown yet -- ACTIVATE %s again to approve it", who, host, who);
+        mark_seen(rec);
+        return 1;
+    }
     const char *holder = approve ? holder_of(host, who) : NULL; /* given to someone else while this one waited */
     if (holder) {
         sayf(to, "%s: %s already belongs to %s -- REJECT it, or SET it to share", who, host, holder);
@@ -584,7 +606,8 @@ static const svc_help_t HS_HELP[] = {
      "Example: /msg HostServ WAITING", 1},
     {"ACTIVATE|APPROVE", "(staff) approve a request",
      "Syntax: ACTIVATE <account|*>\n"
-     "Gives the requested vhost and puts it on; APPROVE is the same. * approves every waiting request.\n"
+     "Gives the requested vhost and puts it on; APPROVE is the same. * approves every waiting request. One changed\n"
+     "since staff last saw it (the alert, or WAITING) is shown first, and approved the second time.\n"
      "Example: /msg HostServ ACTIVATE alice", 1},
     {"REJECT|DENY", "(staff) turn a request down",
      "Syntax: REJECT <account|*> [reason|SILENT]\n"
@@ -663,7 +686,10 @@ int hs_privmsg(const char *target, const char *from_nick, const char *text) {
         else { cJSON_DeleteItemFromObjectCaseSensitive(rec, "vhost_request"); accounts_changed(acc(), rec); say(from_nick, "Request withdrawn"); }
     } else if (!strcasecmp(cmd, "TAKE")) cmd_take(from_nick, me, a);
     else if (!strcasecmp(cmd, "ON")) cmd_on(from_nick, me, a);
-    else if (!strcasecmp(cmd, "OFF")) { ns_vhost_wear(me, NULL); say(from_nick, "Vhost off -- ON puts it back"); }
+    else if (!strcasecmp(cmd, "OFF")) {
+        if (!accounts_vhost(acc(), me)) say(from_nick, "You have no vhost on");
+        else { ns_vhost_wear(me, NULL); say(from_nick, "Vhost off -- ON puts it back"); }
+    }
     else if (!strcasecmp(cmd, "DROP")) {
         if (!a || ns_vhost_remove(me, a) != 0) say(from_nick, "Syntax: DROP <vhost>, one of yours (LIST)");
         else sayf(from_nick, "%s dropped", a);

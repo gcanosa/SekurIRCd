@@ -98,6 +98,10 @@ def test_who_whowas_and_server_queries():
             assert len(r) == 1 and " 402 al2 nosuch.net " in r[0], r
         got(a.say("TIME leaf.test.net"), ":leaf.test.net 391 ")
         got(a.say("TIME hub.*"), ":hub.test.net 391 ")
+        for mask, names in (("hub.*", ["hub.test.net"]), ("nosuch*", []), ("hub.test.net *", ["hub.test.net", "leaf.test.net"])):
+            r = a.say(f"LINKS {mask}")
+            assert sorted(l.split()[3] for l in r if " 364 " in l) == names, r
+            got(r, f" 365 al2 {mask.split()[-1]} :")
 
 
 def test_small_answers():
@@ -119,4 +123,10 @@ def test_small_answers():
         got(r, " 603 al :You have 2 and are on 1 WATCH"); got(r, " 606 al :bo ghost")
         got(a.say("SILENCE +bo"), " SILENCE :+bo")
         assert a.say("SILENCE +bo -zz") == [], "neither changed anything"
+        a.say("ACCEPT bo")
+        got(a.say("ACCEPT bo,-zz"), " 457 al bo :"); got(a.say("ACCEPT -zz"), " 458 al zz :")
+        b.say("NICK bo2")
+        got(a.say("ACCEPT *"), " 281 al bo2")  # the entry is the person, under the nick they have now
+        assert not any(" 458 " in l for l in a.say("ACCEPT -bo2")); b.say("NICK bo")
+        got(a.say("HELP CS"), "NS <command>"); got(a.say("HELP UNQLINE"), "QLINE")
         got(a.say("SILENCE -bo"), " SILENCE :-bo")

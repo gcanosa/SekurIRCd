@@ -183,6 +183,8 @@ size_t irc_time_tag_insert(const char *line, char *tag, size_t tagsz, size_t *at
 #define CAP_EXTENDED_ISUPPORT 0x1000000u
 #define CAP_EVENT_PLAYBACK    0x2000000u
 #define CAP_METADATA          0x4000000u
+#define CAP_SASL              0x10000000u
+#define CAP_ACCOUNT_REG       0x20000000u
 #define CAP_META_AVATAR       0x8000000u /* not a capability of its own: CAP_METADATA and subscribed to `avatar` (metadata.c), so the cap fan-outs can pick them */
 
 /* --- numeric reply codes (protocol.N) ------------------------------------ */
@@ -336,7 +338,9 @@ size_t irc_time_tag_insert(const char *line, char *tag, size_t tagsz, size_t *at
 #define N_NOTEXTTOSEND     "412"
 #define N_INPUTTOOLONG     "417"
 #define N_UNKNOWNCOMMAND   "421"
+#define N_INVALIDCAPCMD    "410"
 #define N_NOMOTD           "422"
+#define N_NOOPERMOTD       "425" /* as UnrealIRCd: 422 is the ordinary MOTD, which clients take for the end of the welcome */
 #define N_NONICKNAMEGIVEN  "431"
 #define N_ERRONEUSNICKNAME "432"
 #define N_NICKNAMEINUSE    "433"

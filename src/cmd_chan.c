@@ -696,31 +696,32 @@ static const char *own_name_shown(server_t *srv) {
     return srv->cfg.privacy.hide_server_name[0] ? srv->cfg.privacy.hide_server_name : srv->cfg.server.name;
 }
 
+/* LINKS [[<server>] <mask>] (RFC 2812); the first of two parameters asks another server, whose list is the same as ours. */
 void cmd_links(server_t *srv, client_t *cl, irc_message_t *msg) {
-    (void)msg;
+    const char *mask = msg->nparams > 0 && msg->params[msg->nparams - 1][0] ? msg->params[msg->nparams - 1] : "*";
+    const char *pe[] = {mask};
     if (links_flattened(srv, cl)) {
         const char *p[] = {own_name_shown(srv), own_name_shown(srv)};
         char m[300];
         snprintf(m, sizeof m, "0 %s", srv->cfg.server.network);
-        client_reply(cl, N_LINKS, p, 2, m);
-        const char *pe[] = {"*"};
+        if (irc_glob_match(mask, p[0])) client_reply(cl, N_LINKS, p, 2, m);
         client_reply(cl, N_ENDOFLINKS, pe, 1, "End of /LINKS list.");
         return;
     }
     netserver_t *s, *tmp;
     HASH_ITER(hh, srv->servers, s, tmp) {
+        if (!irc_glob_match(mask, s->name)) continue;
         const char *p[] = {s->name, s->uplink ? s->uplink->name : srv->cfg.server.name};
         char m[200];
         snprintf(m, sizeof m, "%d %s", s->hop, s->desc);
         client_reply(cl, N_LINKS, p, 2, m);
     }
     for (link_conn_t *lc = srv->links; lc; lc = lc->next) { /* plain (service) links aren't in the server table */
-        if (!lc->authenticated || lc->is_server) continue;
+        if (!lc->authenticated || lc->is_server || !irc_glob_match(mask, lc->peer_name)) continue;
         const char *p[] = {lc->peer_name, srv->cfg.server.name};
         char m[128]; snprintf(m, sizeof m, "1 %s", lc->peer_name);
         client_reply(cl, N_LINKS, p, 2, m);
     }
-    const char *pe[] = {"*"};
     client_reply(cl, N_ENDOFLINKS, pe, 1, "End of /LINKS list.");
 }
 

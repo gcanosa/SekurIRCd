@@ -131,6 +131,25 @@ def test_request_cancel_loop_alerts_staff_once():
         assert has(hs(boss, "WAITING"), "two.example.org")
 
 
+def test_staff_approve_what_they_saw():
+    with server() as s:
+        boss = register(s, "boss", "staffer", "password1")
+        a = register(s, "alice", "alice", "password1")
+        for bad in ("-x.example.org", ".x.example.org", "x.example.org.", "x..example.org", "x.example.org-"):
+            assert has(hs(a, f"REQUEST {bad}", 0.4), "can't be a vhost"), bad
+        assert has(hs(a, "OFF"), "no vhost on")
+        boss.drain(0.05)
+        hs(a, "REQUEST tea.example.org")
+        assert boss.saw(r"alice requests vhost tea", 2)
+        for cmd, host in (("ACTIVATE alice", "admin.example.org"), ("ACTIVATE *", "root.example.org")):
+            hs(a, f"REQUEST {host}")  # no second alert: staff still think it is the one before
+            r = hs(boss, cmd)
+            assert has(r, f"now asks for {host}") and not has(r, "approved"), r
+        assert has(hs(boss, "ACTIVATE alice"), "root.example.org approved"), "shown now, so it goes through"
+        hs(a, "REQUEST late.example.org")
+        assert has(hs(boss, "WAITING"), "late.example.org") and has(hs(boss, "ACTIVATE alice"), "late.example.org approved")
+
+
 def test_account_offer_never_gives_out_someone_elses_host():
     # "a_b" and "a-b" both expand to a-b.users.example.org
     with server() as s:

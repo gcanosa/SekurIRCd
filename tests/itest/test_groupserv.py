@@ -52,7 +52,11 @@ def test_group_gives_channel_access_and_memos():
         bob.send("JOIN #gs")
         assert bob.saw(r"MODE #gs \+o bob", 3), "a member gets the group's level on join"
         assert has(bot(bob, "NickServ", "LISTCHANS", 1.2), "o (via !staff)")
-        assert has(gs(out, "LISTCHANS !staff"), "#gs")
+        assert has(gs(bob, "LISTCHANS !staff"), "#gs")
+        r = gs(out, "LISTCHANS !staff")
+        assert has(r, "Only members of !staff") and not has(r, "#gs"), r
+        assert has(gs(anon, "LISTCHANS !staff"), "must be logged in")
+        assert has(gs(bob, "LEAVE"), "LEAVE !group") and has(gs(alice, "SET !staff FOUNDER"), "Syntax: SET !staff FOUNDER")
 
         r = gs(bob, "INFO !staff")
         assert has(r, "founder alice, 2 members") and has(r, "alice (founder)") and has(r, "bob (member)"), r

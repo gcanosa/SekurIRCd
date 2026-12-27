@@ -290,6 +290,7 @@ def test_the_oper_hears_what_a_command_did():
         def ask(line):
             return "\n".join(boss.say(line, 0.6))
 
+        assert " 425 boss :OPERMOTD File is missing" in ask("OPERMOTD"), "not 422, which clients take for the MOTD's"
         for who in ("vic", "far"):
             assert " 403 boss notachan " in ask(f"SAJOIN {who} notachan")
             assert f" 443 boss {who} #a " in ask(f"SAJOIN {who} #a")

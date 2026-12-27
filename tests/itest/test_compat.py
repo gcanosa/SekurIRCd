@@ -108,10 +108,42 @@ def test_who_mask_and_invisible_users():
 def test_pass_logs_into_an_account():
     with Server(cfg=ACC) as s:
         s.client("owner").say("REGISTER passacct password1", 1.5)
+        # many at once, so that some still wait for services at the next one-second tick, which took them for lost
+        many = [s.client(f"pt{i}", register=False) for i in range(16)]
+        for i, c in enumerate(many):
+            c.sock.sendall(f"PASS passacct:password1\r\nNICK pt{i}\r\nUSER pt{i} 0 * :x\r\n".encode())
+        got = []
+        for _ in range(12):
+            got += [l for c in many for l in c.drain(0.05)]
+            if len([l for l in got if " 001 " in l]) == 16:
+                break
+        assert len([l for l in got if " 900 " in l]) == 16 and not any("timed out" in l for l in got), got
         good = s.client("pa1", extra=["PASS passacct:password1"])
         assert any(" 330 " in l and "passacct" in l for l in good.say("WHOIS pa1")), "PASS account:password logs in"
         bad = s.client("pa2", extra=["PASS passacct:wrong"])
         assert not any(" 330 " in l for l in bad.say("WHOIS pa2", 0.5)), "a wrong PASS still connects, unidentified"
+
+
+def test_cap_list_shows_sasl_and_bad_subcommands_are_answered():
+    with Server(cfg=ACC) as s:
+        c = s.client("cl1", register=False)
+        assert any(" 461 * PASS " in l for l in c.say("PASS", 0.3))
+        assert any(" 410 * FOO :" in l for l in c.say("CAP FOO", 0.3))
+        assert any(" ACK :sasl draft/account-registration" in l for l in c.say("CAP REQ :sasl draft/account-registration", 0.3))
+        assert any(l.endswith(" LIST :draft/account-registration sasl") for l in c.say("CAP LIST", 0.3))
+        c.send("CAP END")
+        c.send("NICK cl1")
+        c.send("USER cl1 0 * :x")
+        c.expect(" 001 ")
+        d = s.client("cl2", register=False)
+        d.send("CAP LIST")  # only asks: it must not hold the registration
+        d.send("NICK cl2")
+        d.send("USER cl2 0 * :x")
+        d.expect(" 001 ")
+        r = d.say("REGISTER cl2 * :abc", 1.5)
+        assert any("6-199" in l for l in r), r
+        d.say("CAP REQ :standard-replies")
+        assert any("FAIL REGISTER TEMPORARILY_UNAVAILABLE cl2 :" in l for l in d.say("REGISTER cl2 * :abcdefgh", 0.5))
 
 
 def test_rename_keeps_history():

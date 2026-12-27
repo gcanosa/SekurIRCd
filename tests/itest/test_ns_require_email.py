@@ -75,11 +75,11 @@ def test_ircv3_register_and_verify():
     with s:
         # draft/account-registration: the same through the ircd's REGISTER and VERIFY
         caps = ["draft/account-registration", "standard-replies"]
-        assert any("FAIL REGISTER INVALID_EMAIL" in l for l in s.client("noemail", caps=caps).say("REGISTER * * :Secretpass123", 1.5))
+        assert any("FAIL REGISTER INVALID_EMAIL noemail :" in l for l in s.client("noemail", caps=caps).say("REGISTER * * :Secretpass123", 1.5))
         c = s.client("ircv3", caps=caps)
         got = c.say("REGISTER * v3@example.org :Secretpass123", 1.5)
         assert any("REGISTER VERIFICATION_REQUIRED ircv3" in l for l in got), got
-        assert any("FAIL VERIFY INVALID_CODE" in l for l in c.say("VERIFY ircv3 deadbeef", 1.5))
+        assert any("FAIL VERIFY INVALID_CODE ircv3 :" in l for l in c.say("VERIFY ircv3 deadbeef", 1.5))
         got = c.say(f"VERIFY ircv3 {last_code(mails, 'ircv3')}", 1.5)
         assert any("VERIFY SUCCESS ircv3" in l for l in got) and any(" 900 " in l for l in got), got
 

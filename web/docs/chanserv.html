@@ -143,7 +143,7 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
   group. A group can't be AKICKed or named as a SUCCESSOR (use <code>=account</code>). <code>/GS</code> is a shorthand.</p>
 <pre>/msg GroupServ REGISTER !staff Network staff          # you are its founder
 /msg GroupServ ADD !staff alice [member|manager]   |  DEL !staff alice  |  LEAVE !staff
-/msg GroupServ INFO !staff  |  LIST [!pattern*]  |  MYGROUPS  |  LISTCHANS !staff
+/msg GroupServ INFO !staff  |  LIST [!pattern*]  |  MYGROUPS  |  LISTCHANS !staff   # LISTCHANS: members only
 /msg GroupServ SET !staff DESC|URL &lt;text&gt;  |  SET !staff FOUNDER bob  |  DROP !staff</pre>
 <p>When an account is dropped or expires it leaves its groups; a group whose founder goes passes to its oldest manager, else its oldest member,
   and a group with nobody left is dropped. A dropped group is removed from every access list, so a group registered later under the same name
@@ -168,6 +168,8 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 /msg HostServ WAITING  |  ACTIVATE &lt;account|*&gt;  |  REJECT &lt;account|*&gt; [reason|SILENT]
 /msg HostServ OFFER [+30d] [!group] $account.users.example.org [description]  |  UNOFFER &lt;number|vhost&gt;
 /msg HostServ SET &lt;account&gt; &lt;vhost&gt;  |  DEL &lt;account&gt; [vhost]  |  LIST &lt;pattern&gt;</pre>
+<p>Staff approve what they were shown: when a user changes a request after the alert, <code>ACTIVATE</code> first shows the new vhost and
+  approves it the second time (after <code>WAITING</code>, at once).</p>
 <p><code>$account</code> in an offer becomes the taker's account. A <code>!group</code> offer is for that GroupServ group's members, and
   goes when the group is dropped. In <code>services.toml</code>:</p>
 <pre>[hostserv]

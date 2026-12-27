@@ -1029,7 +1029,7 @@ void server_send_bot_motd(server_t *srv, client_t *cl) {
 void server_send_oper_motd(server_t *srv, client_t *cl) {
     char title[CFG_STR + 32];
     snprintf(title, sizeof title, "- %s Operator message of the day - ", srv->cfg.server.name);
-    send_textfile(cl, &srv->oper_motd, N_MOTDSTART, N_MOTD, N_ENDOFMOTD, N_NOMOTD, "OPERMOTD File is missing",
+    send_textfile(cl, &srv->oper_motd, N_MOTDSTART, N_MOTD, N_ENDOFMOTD, N_NOOPERMOTD, "OPERMOTD File is missing",
                   title, "End of /OPERMOTD command.");
 }
 

@@ -640,9 +640,9 @@ static const char *do_register(const char *account, const char *password, const 
         snprintf(why, sizeof why, "ACCOUNT_EXISTS Account %s already exists", account);
         return why;
     }
-    if (strlen(password) < 6 || strlen(password) >= 200) return "BAD_PASSWORD The password must be 6-199 characters"; /* as SET PASSWORD/RESETPASS */
+    if (strlen(password) < 6 || strlen(password) >= 200) return "UNACCEPTABLE_PASSWORD The password must be 6-199 characters"; /* as SET PASSWORD/RESETPASS */
     if (C.max_accounts > 0 && accounts_count(&g_acc) >= C.max_accounts)
-        return "REG_UNAVAILABLE This network has reached its account limit -- ask an operator";
+        return "TEMPORARILY_UNAVAILABLE This network has reached its account limit -- ask an operator";
     if (fail_throttled(ip)) return "TEMPORARILY_UNAVAILABLE Too many attempts -- wait a minute";
     fail_record(ip); /* registrations count against the same per-IP budget, so one host can't create accounts in a loop */
     char hash[200];

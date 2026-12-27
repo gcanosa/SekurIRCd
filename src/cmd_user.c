@@ -66,6 +66,8 @@ static void build_lines(char lines[4][LINE_SZ], client_t *from, const char *pref
  * and delivered as ONE message: recipients with the cap get it as a batch, everyone else gets plain lines. */
 #define ML_MAX_LINES 24
 #define ML_MAX_BYTES 4096
+#define ML_STR_(x) #x
+#define ML_STR(x) ML_STR_(x)
 typedef struct ml_state {
     char ref[32];
     char target[72];
@@ -666,13 +668,13 @@ static int ml_collect(server_t *srv, client_t *cl, irc_message_t *msg, const cha
     irc_casefold(tcf, sizeof tcf, ml->target);
     irc_casefold(mcf, sizeof mcf, msg->nparams > 0 ? msg->params[0] : "");
     const char *text = msg->nparams > 1 ? msg->params[msg->nparams - 1] : "";
-    if (strcmp(tcf, mcf) != 0) { batch_fail(srv, cl, "MULTILINE_INVALID_TARGET", ml->ref, "Line target differs from the batch target"); goto cancel; }
+    if (strcmp(tcf, mcf) != 0) { batch_fail(srv, cl, "MULTILINE_INVALID_TARGET", ml->target, "Line target differs from the batch target"); goto cancel; }
     if (ml->n == 0) snprintf(ml->verb, sizeof ml->verb, "%s", verb);
     else if (strcmp(ml->verb, verb) != 0) { batch_fail(srv, cl, "MULTILINE_INVALID", ml->ref, "Mixed PRIVMSG and NOTICE in one batch"); goto cancel; }
-    if (ml->n >= ML_MAX_LINES) { batch_fail(srv, cl, "MULTILINE_MAX_LINES", ml->ref, "Too many lines"); goto cancel; }
+    if (ml->n >= ML_MAX_LINES) { batch_fail(srv, cl, "MULTILINE_MAX_LINES", ML_STR(ML_MAX_LINES), "Too many lines"); goto cancel; }
     if (ml->n == 0 && concat) { batch_fail(srv, cl, "MULTILINE_INVALID", ml->ref, "The first line cannot be a concat"); goto cancel; }
     if (!concat && text[0] == '\0') { batch_fail(srv, cl, "MULTILINE_INVALID", ml->ref, "Blank lines are not allowed"); goto cancel; }
-    if (ml->bytes + (int)strlen(text) > ML_MAX_BYTES) { batch_fail(srv, cl, "MULTILINE_MAX_BYTES", ml->ref, "Batch too large"); goto cancel; }
+    if (ml->bytes + (int)strlen(text) > ML_MAX_BYTES) { batch_fail(srv, cl, "MULTILINE_MAX_BYTES", ML_STR(ML_MAX_BYTES), "Batch too large"); goto cancel; }
     snprintf(ml->text[ml->n], sizeof ml->text[0], "%.*s", srv->cfg.messages.max_message_length, text);
     ml->concat[ml->n] = concat;
     ml->bytes += (int)strlen(ml->text[ml->n]);
@@ -1622,7 +1624,7 @@ void cmd_chathistory(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *sub = msg->params[0];
     if (strcasecmp(sub, "TARGETS") == 0) { chathistory_targets(srv, cl, msg); return; }
     int nneed = strcasecmp(sub, "BETWEEN") == 0 ? 5 : 4; /* sub target ref [ref2] limit */
-    if (msg->nparams < nneed) { chathistory_fail(srv, cl, "NEED_MORE_PARAMS", sub, "Missing parameters"); return; }
+    if (msg->nparams < nneed) { chathistory_fail(srv, cl, "INVALID_PARAMS", sub, "Missing parameters"); return; }
     const char *target = msg->params[1];
 
     /* Which conversation? A channel you are in (or any, as an oper), or a private chat with another account. */
@@ -1748,6 +1750,10 @@ void cmd_watch(server_t *srv, client_t *cl, irc_message_t *msg) {
 void cmd_accept(server_t *srv, client_t *cl, irc_message_t *msg) {
     char list[400];
     snprintf(list, sizeof list, "%s", msg->nparams > 0 ? msg->params[0] : "*");
+    for (int i = 0; i < cl->n_accept; i++) { /* an entry is the person (client.h): it goes by the nick they have now */
+        client_t *who = cl->accept[i].conn_id ? server_find_by_conn_id(srv, cl->accept[i].conn_id) : NULL;
+        if (who) irc_casefold(cl->accept[i].nick, NICKLEN, who->nick);
+    }
     char *save = NULL;
     for (char *tok = strtok_r(list, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
         if (strcmp(tok, "*") == 0) {
@@ -1766,11 +1772,11 @@ void cmd_accept(server_t *srv, client_t *cl, irc_message_t *msg) {
         int at = -1;
         for (int i = 0; i < cl->n_accept; i++) if (strcmp(cl->accept[i].nick, cf) == 0) { at = i; break; }
         if (del) {
-            if (at < 0) { client_reply(cl, N_ACCEPTNOT, NULL, 0, "is not on your accept list"); continue; }
+            if (at < 0) { client_reply(cl, N_ACCEPTNOT, (const char *[]){nick}, 1, "is not on your accept list"); continue; }
             memmove(&cl->accept[at], &cl->accept[at + 1], (size_t)(cl->n_accept - at - 1) * sizeof cl->accept[0]);
             cl->n_accept--;
         } else {
-            if (at >= 0) { client_reply(cl, N_ACCEPTEXIST, NULL, 0, "is already on your accept list"); continue; }
+            if (at >= 0) { client_reply(cl, N_ACCEPTEXIST, (const char *[]){nick}, 1, "is already on your accept list"); continue; }
             if (cl->n_accept >= MAX_ACCEPT) { client_reply(cl, N_ACCEPTFULL, NULL, 0, "Accept list is full"); continue; }
             struct accept_entry *na = client_list_grow(cl->accept, cl->n_accept, sizeof *na);
             if (!na) { client_reply(cl, N_ACCEPTFULL, NULL, 0, "Accept list is full"); continue; }

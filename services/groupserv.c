@@ -302,7 +302,7 @@ static void cmd_add(const char *to, const char *me, const char *name, const char
 }
 
 static void cmd_del(const char *to, const char *me, const char *name, const char *who) {
-    cJSON *g = need_group(to, name, "DEL");
+    cJSON *g = need_group(to, name, who ? "DEL" : "LEAVE");
     if (!g) return;
     char gname[64];
     snprintf(gname, sizeof gname, "%s", g_str(g, "name"));
@@ -341,7 +341,8 @@ static void cmd_set(const char *to, const char *me, const char *name, const char
     }
     if (!strcasecmp(opt, "FOUNDER")) {
         if (mine < GS_ROLE_FOUNDER) { say(to, "Only the founder can hand the group over"); return; }
-        const char *own = val ? accounts_owner_of_nick(ns_accounts(), val) : NULL;
+        if (!val || !val[0]) { sayf(to, "Syntax: SET %s FOUNDER <account>", gname); return; }
+        const char *own = accounts_owner_of_nick(ns_accounts(), val);
         if (!own || !role_of(g, own)) { sayf(to, "The new founder must already be a member of %s (ADD them first)", gname); return; }
         char account[64];
         snprintf(account, sizeof account, "%s", own);
@@ -372,7 +373,7 @@ static void cmd_info(const char *to, const char *me, const char *name) {
          count_members(g) == 1 ? "" : "s");
     if (g_str(g, "desc")[0]) sayf(to, "  Description: %s", g_str(g, "desc"));
     if (g_str(g, "url")[0]) sayf(to, "  URL: %s", g_str(g, "url"));
-    if (!me || !my_role(g, me)) { sayf(to, "  (members see the member list; LISTCHANS %s shows where it has access)", g_str(g, "name")); return; }
+    if (!me || !my_role(g, me)) { say(to, "  (members see the member list, and with LISTCHANS where it has access)"); return; }
     cJSON *m;
     char line[450] = "";
     cJSON_ArrayForEach(m, members(g)) {
@@ -414,9 +415,10 @@ static void chans_one(const char *chan, const char *level, void *vctx) {
     sayf(c->to, "  %-24s %s", chan, level);
     c->n++;
 }
-static void cmd_listchans(const char *to, const char *name) {
+static void cmd_listchans(const char *to, const char *me, const char *name) {
     cJSON *g = need_group(to, name, "LISTCHANS");
     if (!g) return;
+    if (!my_role(g, me)) { sayf(to, "Only members of %s see where it has access", g_str(g, "name")); return; } /* as ChanServ ACCESS LIST */
     struct chans_ctx c = {to, 0};
     cs_group_chans(g_str(g, "name"), chans_one, &c);
     if (c.n) sayf(to, "%s is on the access list of %d channel%s (level shown)", g_str(g, "name"), c.n, c.n == 1 ? "" : "s");
@@ -466,7 +468,8 @@ static const svc_help_t GS_HELP[] = {
      "Example: /msg GroupServ MYGROUPS", 0},
     {"LISTCHANS", "channels where a group has access",
      "Syntax: LISTCHANS !group\n"
-     "Every registered channel whose ChanServ access list has the group, with its level there.\n"
+     "Every registered channel whose ChanServ access list has the group, with its level there. For the group's\n"
+     "members and services admins.\n"
      "Example: /msg GroupServ LISTCHANS !staff", 0},
     {"SET DESC|SET URL|DESC|URL", "description and URL (founder, managers)",
      "Syntax: SET !group DESC <text>\n"
@@ -515,15 +518,15 @@ int gs_privmsg(const char *target, const char *from_nick, const char *text) {
     }
     if (!strcasecmp(cmd, "INFO")) { cmd_info(from_nick, me[0] ? me : NULL, a); return 1; }
     if (!strcasecmp(cmd, "LIST")) { cmd_list(from_nick, a); return 1; }
-    if (!strcasecmp(cmd, "LISTCHANS")) { cmd_listchans(from_nick, a); return 1; }
     int known = !strcasecmp(cmd, "REGISTER") || !strcasecmp(cmd, "DROP") || !strcasecmp(cmd, "ADD") || !strcasecmp(cmd, "DEL") ||
-                !strcasecmp(cmd, "LEAVE") || !strcasecmp(cmd, "SET") || !strcasecmp(cmd, "MYGROUPS");
+                !strcasecmp(cmd, "LEAVE") || !strcasecmp(cmd, "SET") || !strcasecmp(cmd, "MYGROUPS") || !strcasecmp(cmd, "LISTCHANS");
     if (!known) { sayf(from_nick, "Unknown command %s -- /msg %s HELP lists them", cmd, G.nick); return 1; }
     if (!me[0]) { say(from_nick, "You must be logged in to NickServ for that -- /msg NickServ IDENTIFY <password>"); return 1; }
     if (!strcasecmp(cmd, "REGISTER")) cmd_register(from_nick, me, a, a ? svc_skip_words(text, 2) : NULL);
     else if (!strcasecmp(cmd, "DROP")) cmd_drop(from_nick, me, a);
     else if (!strcasecmp(cmd, "ADD")) cmd_add(from_nick, me, a, b, c3);
     else if (!strcasecmp(cmd, "DEL")) { if (!b) say(from_nick, "Syntax: DEL !group <nick|account> (LEAVE !group removes yourself)"); else cmd_del(from_nick, me, a, b); }
+    else if (!strcasecmp(cmd, "LISTCHANS")) cmd_listchans(from_nick, me, a);
     else if (!strcasecmp(cmd, "LEAVE")) cmd_del(from_nick, me, a, NULL);
     else if (!strcasecmp(cmd, "SET")) cmd_set(from_nick, me, a, b, b ? svc_skip_words(text, 3) : NULL);
     else cmd_mygroups(from_nick, me);

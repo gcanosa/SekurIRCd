@@ -203,7 +203,7 @@ static const help_entry_t HELP_TABLE[] = {
     {"KNOCK", {"KNOCK <channel>", "Ask channel ops for an invite to a +i/+k channel."}},
     {"LIST", {"LIST [<param1,param2,...>]",
               "List channels; each param is an exact name or an ELIST search condition (>n, <n, or a glob)."}},
-    {"LINKS", {"LINKS", "Show the servers linked to this network."}},
+    {"LINKS", {"LINKS [<mask>]", "Show the servers linked to this network, or those whose name matches a mask (*.example.org)."}},
     {"MAP", {"MAP", "Show the linked servers as a tree, each with its users and share of the network."}},
     {"KICK", {"KICK <channel> <nick> [:reason]", "Remove a member from a channel. Requires chanop, halfop, or server-oper."}},
     {"KILL", {"KILL <nick> [:reason]", "Disconnect a user from the network. Server-oper only."}},
@@ -317,7 +317,7 @@ static const char *GENERAL_HELP[] = {
     "WHO WHOIS WHOWAS AWAY SETNAME MODE OPER INVITE KNOCK LIST LINKS MAP KICK",
     "KILL MONITOR WATCH SILENCE USERHOST ISON WALLOPS ADMIN LUSERS STATS VERSION",
     "TIME INFO MOTD RULES OPERMOTD REHASH VHOST CHGHOST SETHOST CHGIDENT SETIDENT CHGNAME",
-    "SAJOIN SAPART SAMODE CONNECT SQUIT TRACE SERVLIST SQUERY REGISTER AUTHENTICATE CERT NS HS.",
+    "SAJOIN SAPART SAMODE CONNECT SQUIT TRACE SERVLIST SQUERY REGISTER AUTHENTICATE CERT NS CS MS GS HS.",
     "Type /HELP <command> for that command's usage and parameters.",
 };
 
@@ -327,6 +327,10 @@ void cmd_help(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *p[] = {topic};
 
     if (strcmp(topic, "*") != 0) {
+        /* names without an entry of their own: the services' shorthands are all in NS, UNQLINE is in QLINE and so on */
+        static const char *const ALIAS[][2] = {{"NICKSERV", "NS"}, {"CS", "NS"}, {"CHANSERV", "NS"}, {"MS", "NS"}, {"MEMOSERV", "NS"}, {"GS", "NS"},
+            {"GROUPSERV", "NS"}, {"HOSTSERV", "HS"}, {"UNSHUN", "SHUN"}, {"UNELINE", "ELINE"}, {"UNQLINE", "QLINE"}, {"UNRESV", "RESV"}, {"UNXLINE", "XLINE"}};
+        for (size_t i = 0; i < sizeof ALIAS / sizeof ALIAS[0]; i++) if (strcasecmp(topic, ALIAS[i][0]) == 0) { topic = ALIAS[i][1]; break; }
         for (size_t i = 0; i < sizeof HELP_TABLE / sizeof HELP_TABLE[0]; i++) {
             if (strcasecmp(HELP_TABLE[i].cmd, topic) != 0) continue;
             client_reply(cl, N_HELPSTART, p, 1, "Help");

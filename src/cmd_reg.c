@@ -207,7 +207,7 @@ void cmd_cap_notify_changes(server_t *srv, int old_accounts, int old_history, in
             snprintf(t302, sizeof t302, "draft/account-registration=" ACCOUNT_REG_VALUE " sasl=%s", sasl_mechs(srv)); /* alphabetical, draft/ ignored */
             cap_notify_send(srv, "NEW", t302, "draft/account-registration sasl", 0);
         } else {
-            cap_notify_send(srv, "DEL", "draft/account-registration sasl", "draft/account-registration sasl", 0);
+            cap_notify_send(srv, "DEL", "draft/account-registration sasl", "draft/account-registration sasl", CAP_ACCOUNT_REG | CAP_SASL);
         }
     }
     if (history != old_history) {
@@ -284,10 +284,11 @@ void cmd_webirc(server_t *srv, client_t *cl, irc_message_t *msg) {
         log_info("webirc", "gateway %s: client is %s (%s)", match->name[0] ? match->name : "?", cl->ip, cl->realhost);
 }
 
-/* Mirrors commands._CAP_ATTRS -- every cap this server can grant via CAP
- * REQ/LS, besides "sasl" (config-gated separately, see cmd_cap below). */
+/* Every cap this server can grant via CAP REQ/LS (when: see cap_offered). */
 static const struct { const char *name; unsigned int bit; } CAP_ATTRS[] = {
     {"away-notify", CAP_AWAY_NOTIFY},
+    {"sasl", CAP_SASL},
+    {"draft/account-registration", CAP_ACCOUNT_REG},
     {"multi-prefix", CAP_MULTI_PREFIX},
     {"userhost-in-names", CAP_USERHOST_IN_NAMES},
     {"setname", CAP_SETNAME},
@@ -318,7 +319,8 @@ static const struct { const char *name; unsigned int bit; } CAP_ATTRS[] = {
 #define N_CAP_ATTRS (int)(sizeof CAP_ATTRS / sizeof CAP_ATTRS[0])
 
 /* Two capabilities follow the config. */
-static int cap_offered(const server_t *srv, unsigned bit) {
+static int cap_offered(server_t *srv, unsigned bit) {
+    if (bit & (CAP_SASL | CAP_ACCOUNT_REG)) return services_agent(srv) != NULL; /* accounts live in services: offered while they are reachable */
     if (bit == CAP_CHATHISTORY) return srv->cfg.messages.history_size > 0;
     if (bit == CAP_METADATA) return srv->cfg.metadata.enabled;
     return 1;
@@ -337,13 +339,10 @@ static int supported_cap_tokens(server_t *srv, client_t *cl, char tok[][CAP_TOKE
         if (!cap_offered(srv, CAP_ATTRS[i].bit)) continue;
         if (CAP_ATTRS[i].bit == CAP_MULTILINE && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "draft/multiline=max-bytes=%d,max-lines=%d", 4096, 24);
         else if (CAP_ATTRS[i].bit == CAP_METADATA && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "draft/metadata-2=" METADATA_CAP_VALUE);
-        else snprintf(tok[n++], CAP_TOKEN_LEN, "%s", CAP_ATTRS[i].name);
-    }
-    if (services_agent(srv) && n + 2 <= MAX_CAP_TOKENS) { /* accounts live in services: offered while they are reachable */
-        if (v302) snprintf(tok[n++], CAP_TOKEN_LEN, "sasl=%s", sasl_mechs(srv));
-        else snprintf(tok[n++], CAP_TOKEN_LEN, "sasl");
+        else if (CAP_ATTRS[i].bit == CAP_SASL && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "sasl=%s", sasl_mechs(srv));
         /* custom-account-name: the account needn't match the nick; no before-connect (REGISTER needs a registered connection) */
-        snprintf(tok[n++], CAP_TOKEN_LEN, "%s", v302 ? "draft/account-registration=" ACCOUNT_REG_VALUE : "draft/account-registration");
+        else if (CAP_ATTRS[i].bit == CAP_ACCOUNT_REG && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "draft/account-registration=" ACCOUNT_REG_VALUE);
+        else snprintf(tok[n++], CAP_TOKEN_LEN, "%s", CAP_ATTRS[i].name);
     }
     /* IRCv3 STS: a plaintext connection is told to switch to the TLS port
      * and pin that for sts_duration seconds; an already-TLS connection just
@@ -396,10 +395,10 @@ void cmd_cap(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *target = cl->nick[0] ? cl->nick : "*";
 
     if (strcasecmp(sub, "LS") == 0 || strcasecmp(sub, "LIST") == 0) {
-        cl->cap_negotiating = 1;
         char tok[MAX_CAP_TOKENS][CAP_TOKEN_LEN];
         int n = 0;
         if (strcasecmp(sub, "LS") == 0) {
+            cl->cap_negotiating = 1; /* holds registration until CAP END, as a REQ does; LIST only asks */
             if (msg->nparams > 1 && atoi(msg->params[1]) >= 302) {
                 if (cl->cap_version < 302) cl->cap_version = atoi(msg->params[1]);
                 cl->caps |= CAP_CAP_NOTIFY; /* 302 implicitly enables cap-notify */
@@ -425,8 +424,7 @@ void cmd_cap(server_t *srv, client_t *cl, irc_message_t *msg) {
             char *save = NULL;
             for (char *tok = strtok_r(probe, " ", &save); tok; tok = strtok_r(NULL, " ", &save)) {
                 const char *name = tok[0] == '-' ? tok + 1 : tok;
-                int known = ((strcasecmp(name, "sasl") == 0 || strcasecmp(name, "draft/account-registration") == 0) &&
-                             services_agent(srv) != NULL);
+                int known = 0;
                 for (int i = 0; !known && i < N_CAP_ATTRS; i++)
                     if (strcasecmp(name, CAP_ATTRS[i].name) == 0 && cap_offered(srv, CAP_ATTRS[i].bit)) known = 1;
                 if (!known) { ok = 0; break; }
@@ -451,8 +449,9 @@ void cmd_cap(server_t *srv, client_t *cl, irc_message_t *msg) {
     } else if (strcasecmp(sub, "END") == 0) {
         cl->cap_negotiating = 0;
         cmd_send_welcome_if_ready(srv, cl);
+    } else if (strcasecmp(sub, "ACK") != 0) { /* CAP 3.1 clients confirmed with ACK: nothing to do */
+        client_reply(cl, N_INVALIDCAPCMD, (const char *[]){sub}, 1, "Invalid CAP command");
     }
-    /* CAP NEW/DEL/ACK from a client are meaningless server-side; ignored. */
 }
 
 /* draft/extended-isupport: the full 005 list on demand, before registration too (only for clients that asked for the cap
@@ -643,7 +642,6 @@ void cmd_authenticate(server_t *srv, client_t *cl, irc_message_t *msg) {
 void cmd_pass(server_t *srv, client_t *cl, irc_message_t *msg) {
     (void)srv;
     if (cl->registered) { client_reply(cl, N_ALREADYREGISTERED, NULL, 0, "You may not reregister"); return; }
-    if (msg->nparams < 1) return;
     client_auth_set(cl, AUTHTMP_PASS, msg->params[msg->nparams - 1]);
 }
 
@@ -671,6 +669,7 @@ int cmd_pass_login(server_t *srv, client_t *cl) {
     if (!ok) { notice_self(srv, cl, "PASS login refused (malformed) -- continuing unidentified"); return 0; }
     cl->auth_style = AUTH_STYLE_PASS;
     cl->auth_pending = 1;
+    cl->auth_started = time(NULL); /* or net.c's tick takes it for one that never finished */
     sasl_start(srv, cl, "PLAIN");
     sasl_data(srv, cl, "C", b64);
     OPENSSL_cleanse(b64, sizeof b64);
@@ -678,11 +677,11 @@ int cmd_pass_login(server_t *srv, client_t *cl) {
 }
 
 /* IRCv3 standard-replies FAIL for clients that negotiated it, a NOTICE otherwise. */
-static void send_fail(server_t *srv, client_t *cl, const char *cmd, const char *code, const char *desc) {
+static void send_fail(server_t *srv, client_t *cl, const char *cmd, const char *code, const char *account, const char *desc) {
     if (cl->caps & CAP_STANDARD_REPLIES) {
         char line[500];
-        const char *p[] = {cmd, code};
-        irc_build(line, sizeof line, NULL, 0, srv->cfg.server.name, "FAIL", p, 2, desc);
+        const char *p[] = {cmd, code, account};
+        irc_build(line, sizeof line, NULL, 0, srv->cfg.server.name, "FAIL", p, 3, desc);
         client_send(cl, line);
     } else {
         notice_self(srv, cl, desc);
@@ -705,15 +704,15 @@ void cmd_register(server_t *srv, client_t *cl, irc_message_t *msg) {
         if (strcmp(account, "*") == 0) account = cl->nick;
     }
     if (!password[0]) { err_need_more_params(cl, "REGISTER"); return; }
-    if (!services_agent(srv)) { send_fail(srv, cl, "REGISTER", "TEMPORARILY_UNAVAILABLE", "Account services are unavailable right now -- try again later"); return; }
-    if (cl->account[0]) { send_fail(srv, cl, "REGISTER", "ALREADY_AUTHENTICATED", "You are already logged in to an account"); return; }
+    if (!services_agent(srv)) { send_fail(srv, cl, "REGISTER", "TEMPORARILY_UNAVAILABLE", account, "Account services are unavailable right now -- try again later"); return; }
+    if (cl->account[0]) { send_fail(srv, cl, "REGISTER", "ALREADY_AUTHENTICATED", account, "You are already logged in to an account"); return; }
     time_t now = time(NULL);
     if (cl->register_attempts >= REGISTER_MAX_PER_CONNECTION) {
-        send_fail(srv, cl, "REGISTER", "REG_UNAVAILABLE", "Too many registrations on this connection -- reconnect to register another account");
+        send_fail(srv, cl, "REGISTER", "TEMPORARILY_UNAVAILABLE", account, "Too many registrations on this connection -- reconnect to register another account");
         return;
     }
     if (cl->register_last && difftime(now, cl->register_last) < REGISTER_COOLDOWN) {
-        send_fail(srv, cl, "REGISTER", "TEMPORARILY_UNAVAILABLE", "You are registering too fast -- wait a few seconds and try again");
+        send_fail(srv, cl, "REGISTER", "TEMPORARILY_UNAVAILABLE", account, "You are registering too fast -- wait a few seconds and try again");
         return;
     }
     cl->register_last = now;
@@ -732,8 +731,8 @@ void cmd_register(server_t *srv, client_t *cl, irc_message_t *msg) {
 /* VERIFY <account> <code> (draft/account-registration): finishes a registration that services hold until its email is
  * confirmed ([nickserv] require_email). Services answer as SVCREGRESULT VERIFIED / VERIFYFAIL. */
 void cmd_verify(server_t *srv, client_t *cl, irc_message_t *msg) {
-    if (!services_agent(srv)) { send_fail(srv, cl, "VERIFY", "TEMPORARILY_UNAVAILABLE", "Account services are unavailable right now -- try again later"); return; }
-    if (cl->account[0]) { send_fail(srv, cl, "VERIFY", "ALREADY_AUTHENTICATED", "You are already logged in to an account"); return; }
+    if (!services_agent(srv)) { send_fail(srv, cl, "VERIFY", "TEMPORARILY_UNAVAILABLE", msg->params[0], "Account services are unavailable right now -- try again later"); return; }
+    if (cl->account[0]) { send_fail(srv, cl, "VERIFY", "ALREADY_AUTHENTICATED", msg->params[0], "You are already logged in to an account"); return; }
     /* no REGISTER cooldown here: the mail can arrive within seconds; services limit wrong codes per IP like wrong passwords */
     cl->auth_style = AUTH_STYLE_DRAFT;
     char cid[40], line[600];
@@ -890,8 +889,8 @@ void svc_command(server_t *srv, client_t *svc, irc_message_t *msg) {
                 client_send(cl, line);
             } else notice_self(srv, cl, text);
             if (!reg) log_info("main", "%s verified account %s", cl->nick[0] ? cl->nick : cl->ip, msg->params[3]);
-        } else if (!strcmp(st, "VERIFYFAIL")) send_fail(srv, cl, "VERIFY", msg->params[2], text);
-        else if (strcmp(st, "SUCCESS") != 0) send_fail(srv, cl, "REGISTER", msg->params[2], text);
+        } else if (!strcmp(st, "VERIFYFAIL")) send_fail(srv, cl, "VERIFY", msg->params[2], msg->params[3], text);
+        else if (strcmp(st, "SUCCESS") != 0) send_fail(srv, cl, "REGISTER", msg->params[2], msg->params[3], text);
         else {
             if (style == AUTH_STYLE_DRAFT) {
                 char line[500];
