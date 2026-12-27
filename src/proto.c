@@ -335,11 +335,11 @@ int irc_glob_match(const char *pattern, const char *text) {
     const char *p = pattern, *t = text;
     const char *star_p = NULL, *star_t = NULL;
     while (*t) {
-        if (*p && (tolower((unsigned char)*p) == tolower((unsigned char)*t) || *p == '?')) {
-            p++; t++;
-        } else if (*p == '*') {
+        if (*p == '*') { /* first: a '*' in the text is an ordinary character, not this one's match */
             star_p = p++;
             star_t = t;
+        } else if (*p && (tolower((unsigned char)*p) == tolower((unsigned char)*t) || *p == '?')) {
+            p++; t++;
         } else if (star_p) {
             p = star_p + 1;
             t = ++star_t;

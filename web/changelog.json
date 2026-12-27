@@ -3,6 +3,8 @@
     "tag": "Unreleased",
     "date": "",
     "changes": [
+      "Opers with the auspex privilege see secret (+s) and private (+p) channels they are not in: in LIST, NAMES, WHO, WHOIS and TOPIC. The documentation already said so for +p. Everyone else, opers without auspex included, sees them as little as before.",
+      "XLINE and ~r: channel bans on real names catch a real name with a * in it: a mask like *spam* did not match \"*my spam\", because the * in the name was taken for the one in the mask. K-lines and host bans were not affected.",
       "HostServ: staff approve the vhost they were shown. A user could change a waiting request after the alert, which nobody was told about, and ACTIVATE approved the new one unseen. ACTIVATE now shows a changed request first and approves it the second time, or at once after WAITING. A requested vhost must start and end with a letter or digit, without two dots in a row, and OFF says when no vhost is on.",
       "GroupServ LISTCHANS is for the group's members and services admins: anyone logged in could read on which channels a group has access, and at what level. LEAVE and SET FOUNDER without a name show their own syntax.",
       "Logging in with PASS (account:password in the client's server password field) could say \"Your login timed out on the server side\" and then log in anyway: the check for logins that never finish took every one still waiting for a lost one. PASS without a password answers 461.",

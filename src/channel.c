@@ -90,6 +90,10 @@ int channel_member_visible(const channel_t *chan, const member_t *subject, const
     return 1;
 }
 
+int channel_hidden_from(channel_t *chan, struct client *cl) {
+    return (chan->modes & (CMODE_S | CMODE_P)) && !OPER_CAN(cl, OPER_PRIV_AUSPEX) && !channel_find_member(chan, cl);
+}
+
 void channel_rank_prefix(int rank, int multi, char *out) {
     static const struct { int bit; char ch; } P[] = {{RANK_OWNER, '~'}, {RANK_ADMIN, '&'}, {RANK_OP, '@'}, {RANK_HALFOP, '%'}, {RANK_VOICE, '+'}};
     size_t n = 0;

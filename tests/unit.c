@@ -205,6 +205,8 @@ static void test_glob_and_masks(void) {
     assert(irc_glob_match("*!*@*.example.com", "nick!user@host.example.com"));
     assert(!irc_glob_match("*!*@*.example.com", "nick!user@other.com"));
     assert(irc_glob_match("a?c", "abc"));
+    assert(irc_glob_match("*", "*.hidden.net") && irc_glob_match("*bot*", "*x bot") && irc_glob_match("*@1.2.3.4", "*x@1.2.3.4")); /* '*' in the text */
+    assert(irc_glob_match("a*c", "a*bc") && !irc_glob_match("*bot", "*x"));
     /* '[' and ']' are LITERAL, never an fnmatch character class -- a nick
      * legally containing brackets (e.g. "work[nick]") must ban/match as-is. */
     assert(irc_glob_match("work[nick]", "work[nick]"));

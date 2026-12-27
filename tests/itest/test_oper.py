@@ -348,3 +348,42 @@ def test_trace_follows_the_rfc():
                 assert me in out and out.count("\n") == 1, (q, out)
     finally:
         n.stop()
+
+
+def test_auspex_shows_secret_and_private_channels():
+    n = Network(cfg=CFG)
+    hub = n.add("hub")
+    leaf = n.add("leaf", parent="hub")
+    try:
+        n.start()
+        jr, boss, user = oper(hub, "jr", "junior", "juniorpw"), oper(hub, "boss"), hub.client("user")
+        vics = {"near": hub.client("near"), "far": leaf.client("far")}
+        for vic, v in vics.items():
+            for c, mode in ((f"#s{vic}", "+s"), (f"#p{vic}", "+p")):
+                for line in (f"JOIN {c}", f"MODE {c} {mode}", f"TOPIC {c} :about {c}"):
+                    v.say(line, 0.2)
+        time.sleep(0.5)
+
+        def check(q, *seen):
+            for c in (boss, jr, user):
+                c.send(q)
+            time.sleep(0.25)
+            for c in (boss, jr, user):
+                r = "\n".join(l for l in c.drain(0.05) if " NOTICE " not in l)
+                for x in seen:
+                    assert (x in r) == (c is boss), (c.nick, q, x, r)
+
+        for vic in vics:
+            chans = (f"#s{vic}", f"#p{vic}")
+            check("LIST", *chans)
+            check(f"WHOIS {vic}", *chans)
+            check(f"WHOIS {vic} {vic}", *chans)
+            check(f"WHO {vic}", "#")
+            for ch in chans:
+                check(f"NAMES {ch}", f"@{vic}")
+                check(f"WHO {ch}", f" {vic} H")
+                check(f"TOPIC {ch}", f"about {ch}")
+                check(f"LIST {ch}", f"about {ch}")
+        assert any(" 442 " in l for l in boss.say("TOPIC #snear :mine")), "seeing it is not being in it"
+    finally:
+        n.stop()

@@ -189,6 +189,8 @@ int channel_rank_level(int rank);
 /* May `viewer` (NULL = a non-member) see that `subject` is in the channel? False for a not-yet-revealed +D member,
  * and under +u for an unranked member seen by an unranked viewer. A member always sees themself. */
 int channel_member_visible(const channel_t *chan, const member_t *subject, const member_t *viewer);
+/* +s / +p: hidden from `cl`, who is neither in the channel nor an oper with auspex. */
+int channel_hidden_from(channel_t *chan, struct client *cl);
 
 void masklist_free(masklist_t *ml);
 int masklist_add(masklist_t *ml, const char *mask); /* 0 ok, -1 dup/full */

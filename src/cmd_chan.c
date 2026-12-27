@@ -552,8 +552,8 @@ void cmd_topic(server_t *srv, client_t *cl, irc_message_t *msg) {
     channel_t *chan = server_find_channel(srv, chan_name);
     if (!chan) { err_no_such_channel(cl, chan_name); return; }
     member_t *m = channel_find_member(chan, cl);
-    /* anyone may read a public channel's topic (as LIST shows it); +s/+p ones and changing it need membership */
-    if (!m && (msg->nparams >= 2 || (chan->modes & (CMODE_S | CMODE_P)))) {
+    /* anyone may read a public channel's topic (as LIST shows it); +s/+p ones (but for auspex opers) and changing it need membership */
+    if ((!m && msg->nparams >= 2) || channel_hidden_from(chan, cl)) {
         const char *p[] = {chan->name};
         client_reply(cl, N_NOTONCHANNEL, p, 1, "You're not on that channel");
         return;
@@ -606,7 +606,7 @@ void cmd_names(server_t *srv, client_t *cl, irc_message_t *msg) {
     while (tok) {
         channel_t *chan = server_find_channel(srv, tok);
         if (chan) {
-            if (((chan->modes & (CMODE_S | CMODE_P)) || (srv->cfg.privacy.names_members_only && !OPER_CAN(cl, OPER_PRIV_AUSPEX))) && !channel_find_member(chan, cl)) {
+            if (channel_hidden_from(chan, cl) || (srv->cfg.privacy.names_members_only && !OPER_CAN(cl, OPER_PRIV_AUSPEX) && !channel_find_member(chan, cl))) {
                 const char *pe[] = {chan->name};
                 client_reply(cl, N_ENDOFNAMES, pe, 1, "End of /NAMES list.");
             } else {
@@ -672,11 +672,11 @@ void cmd_list(server_t *srv, client_t *cl, irc_message_t *msg) {
         int count = channel_member_count(c);
         if (min_users >= 0 && count <= min_users) continue;
         if (max_users >= 0 && count >= max_users) continue;
-        int is_member = channel_find_member(c, cl) != NULL;
-        if ((c->modes & CMODE_S) && !is_member) continue;
+        int hidden = channel_hidden_from(c, cl);
+        if ((c->modes & CMODE_S) && hidden) continue;
         char cnt[16];
         snprintf(cnt, sizeof cnt, "%d", count);
-        if ((c->modes & CMODE_P) && !is_member) {
+        if (hidden) { /* +p: counted, not named */
             const char *p[] = {"*", cnt};
             client_reply(cl, N_LIST, p, 2, "");
             continue;

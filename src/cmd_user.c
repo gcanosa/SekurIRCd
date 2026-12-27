@@ -843,7 +843,7 @@ static void whois_one(server_t *srv, client_t *cl, const char *nick) {
     size_t cp = 0;
     if (!(target->umodes & UMODE_P) || self_or_oper) {
         for (chan_node_t *n = target->channels; n; n = n->next) {
-            if ((n->chan->modes & (CMODE_S | CMODE_P)) && !channel_find_member(n->chan, cl)) continue;
+            if (channel_hidden_from(n->chan, cl)) continue;
             member_t *m = channel_find_member(n->chan, target);
             char rankch[8];
             channel_rank_prefix(m ? m->rank : 0, 0, rankch);
@@ -971,7 +971,7 @@ static int invisible_to(const client_t *u, const client_t *viewer) {
 /* The channel a WHO reply shows for `u`: the first one the asker may see, else NULL ("*"). */
 static channel_t *who_channel_for(client_t *u, client_t *cl) {
     for (chan_node_t *n = u->channels; n; n = n->next)
-        if (!(n->chan->modes & (CMODE_S | CMODE_P)) || channel_find_member(n->chan, cl)) return n->chan;
+        if (!channel_hidden_from(n->chan, cl)) return n->chan;
     return NULL;
 }
 
@@ -1018,7 +1018,7 @@ void cmd_who(server_t *srv, client_t *cl, irc_message_t *msg) {
 
     if (target[0] == '#' || target[0] == '&') {
         channel_t *chan = server_find_channel(srv, target);
-        if (!chan || ((chan->modes & (CMODE_S | CMODE_P)) && !channel_find_member(chan, cl))) { /* the same answer: a secret channel must not stand out */
+        if (!chan || channel_hidden_from(chan, cl)) { /* the same answer: a secret channel must not stand out */
             const char *pe[] = {target};
             client_reply(cl, N_ENDOFWHO, pe, 1, "End of /WHO list.");
             return;
