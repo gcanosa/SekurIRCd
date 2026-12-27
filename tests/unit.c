@@ -81,6 +81,25 @@ static void test_parse_colon_in_middle_param_is_literal(void) {
     assert(strcmp(m.params[1], "spam") == 0);
 }
 
+static void test_parse_join_params(void) {
+    char line[] = "KILL bob being  very :rude: yes";
+    irc_message_t m;
+    assert(irc_parse_line(line, &m) == 0 && m.nparams == 4);
+    assert(strcmp(irc_join_params(&m, 1), "being  very rude: yes") == 0 && m.nparams == 2);
+    assert(strcmp(irc_join_params(&m, 1), "being  very rude: yes") == 0); /* once more changes nothing */
+    /* past the cap, the last parameter is the rest of the line */
+    char big[400] = "X", want[300] = "";
+    for (int i = 1; i <= 40; i++) {
+        char w[8];
+        snprintf(w, sizeof w, " %d", i);
+        strcat(big, w);
+        if (i >= IRC_MAX_PARAMS) strcat(want, i == IRC_MAX_PARAMS ? w + 1 : w);
+    }
+    strcat(big, " :a b"); strcat(want, " a b");
+    assert(irc_parse_line(big, &m) == 0 && m.nparams == IRC_MAX_PARAMS);
+    assert(strcmp(m.params[IRC_MAX_PARAMS - 1], want) == 0);
+}
+
 static void test_parse_rejects_empty_and_bare_prefix(void) {
     irc_message_t m;
     char e1[] = "";
@@ -753,7 +772,7 @@ static void test_eline_address_and_unzline_flood_reset(void) {
     assert(net_connect_flood_hit(&srv.cfg.security, key) == 0);
     assert(net_connect_flood_hit(&srv.cfg.security, key) == 0);
     assert(net_connect_flood_hit(&srv.cfg.security, key) == 1);
-    assert(server_kline_remove_typed(&srv, key, 'Z') == 1);
+    assert(server_kline_remove_typed(&srv, key, 'Z', "x") == 1);
     assert(net_connect_flood_hit(&srv.cfg.security, key) == 0);
 
     server_free_tables(&srv);
@@ -1433,6 +1452,7 @@ int main(void) {
     RUN(test_parse_tags);
     RUN(test_parse_tag_escapes);
     RUN(test_parse_colon_in_middle_param_is_literal);
+    RUN(test_parse_join_params);
     RUN(test_parse_rejects_empty_and_bare_prefix);
     RUN(test_parse_consecutive_spaces_filtered);
     RUN(test_build_basic);

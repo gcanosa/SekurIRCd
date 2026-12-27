@@ -51,7 +51,7 @@ int main(void) {
 
         memcpy(copy, buf, len + 1);                      /* IRC line (mutated in place by the parser) */
         irc_message_t m;
-        irc_parse_line((char *)copy, &m);
+        if (irc_parse_line((char *)copy, &m) == 0 && m.nparams > 0) irc_join_params(&m, (int)(rnd() % (unsigned)m.nparams));
 
         char ip[64]; int port; size_t used;              /* PROXY v1/v2 header */
         irc_proxy_v2_parse(buf, len, ip, sizeof ip, &port, &used);

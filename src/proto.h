@@ -37,6 +37,10 @@ typedef struct {
  * returning None). */
 int irc_parse_line(char *line, irc_message_t *msg);
 
+/* The parameters from `from` on as one text, the words "KILL bob being rude" has when the client left out the ':' (in place: params
+ * must still point into the parsed line, in order). Returns it; `from` must be < msg->nparams. */
+char *irc_join_params(irc_message_t *msg, int from);
+
 /* Build a wire line (no trailing CRLF) into `out` (size `outsz`).
  * `trailing` (may be NULL) is appended as the final ":"-prefixed param.
  * `tags`/`ntags` (may be NULL/0) are prepended as "@k=v;k2 ". Every prefix/

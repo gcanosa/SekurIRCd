@@ -1582,10 +1582,12 @@ static void handle_gline(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
 static void handle_ungline(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (msg->nparams < 1) return;
     if (limited_link(srv, lc)) { log_debug("netsync", "%s %s from %s dropped (oper_scope = local)", msg->command, msg->params[0], lc->peer_name); return; }
-    if (!src_server(srv, lc, msg->prefix) && !(msg->prefix && lc->nserver && strcmp(msg->prefix, lc->nserver->sid) == 0)) return;
+    netserver_t *s = src_server(srv, lc, msg->prefix);
+    if (!s && msg->prefix && lc->nserver && strcmp(msg->prefix, lc->nserver->sid) == 0) s = lc->nserver;
+    if (!s) return;
     const char *c = msg->command;
     char type = !strcmp(c, "UNSHUN") ? 'S' : !strcmp(c, "UNGZLINE") ? 'Z' : !strcmp(c, "UNGELINE") ? 'E' : 'G';
-    server_kline_remove_typed(srv, msg->params[0], type); /* never a K-line with that mask */
+    server_kline_remove_typed(srv, msg->params[0], type, s->name); /* never a K-line with that mask */
     char fl[300];
     irc_build(fl, sizeof fl, NULL, 0, msg->prefix, msg->command, (const char *[]){msg->params[0]}, 1, NULL);
     flood(srv, lc, fl);
@@ -1625,7 +1627,8 @@ static void handle_xln(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (!s || msg->nparams < 5 || !msg->params[0][0] || msg->params[0][1] || !strchr("QRX", msg->params[0][0])) return;
     long exp = atol(msg->params[3]);
     if (exp > 0 && exp <= (long)time(NULL)) return; /* already expired */
-    xline_add(srv, msg->params[0][0], msg->params[1], msg->params[4], msg->params[2], (time_t)exp);
+    if (xline_add(srv, msg->params[0][0], msg->params[1], msg->params[4], msg->params[2], (time_t)exp) && server_synced(s)) /* not the burst's */
+        xline_snote(srv, msg->params[0][0], msg->params[1], msg->params[2], msg->params[4]);
     char fl[700];
     irc_build(fl, sizeof fl, NULL, 0, s->sid, "XLN", (const char *[]){msg->params[0], msg->params[1], msg->params[2], msg->params[3]}, 4, msg->params[4]);
     flood(srv, lc, fl);
@@ -1634,8 +1637,10 @@ static void handle_xln(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
 static void handle_unxln(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (msg->nparams < 2 || !msg->params[0][0] || msg->params[0][1] || !strchr("QRX", msg->params[0][0])) return;
     if (limited_link(srv, lc)) { log_debug("netsync", "UNXLN from %s dropped (oper_scope = local)", lc->peer_name); return; }
-    if (!src_server(srv, lc, msg->prefix) && !(msg->prefix && lc->nserver && strcmp(msg->prefix, lc->nserver->sid) == 0)) return;
-    xline_remove(srv, msg->params[0][0], msg->params[1]);
+    netserver_t *s = src_server(srv, lc, msg->prefix);
+    if (!s && msg->prefix && lc->nserver && strcmp(msg->prefix, lc->nserver->sid) == 0) s = lc->nserver;
+    if (!s) return;
+    if (xline_remove(srv, msg->params[0][0], msg->params[1])) xline_snote(srv, msg->params[0][0], msg->params[1], s->name, NULL);
     char fl[400];
     irc_build(fl, sizeof fl, NULL, 0, msg->prefix, "UNXLN", (const char *[]){msg->params[0], msg->params[1]}, 2, NULL);
     flood(srv, lc, fl);
@@ -1766,13 +1771,13 @@ static void handle_gnotice(server_t *srv, link_conn_t *lc, irc_message_t *msg);
 static void handle_rquery(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     static const struct { const char *name; void (*fn)(server_t *, client_t *, irc_message_t *); } CMDS[] = {
         {"WHOIS", cmd_whois}, {"VERSION", cmd_version}, {"TIME", cmd_time}, {"ADMIN", cmd_admin}, {"MOTD", cmd_motd}, {"INFO", cmd_info},
-        {"STATS", cmd_stats}, {"REHASH", cmd_rehash}, /* REHASH: the oper's own server checked the rehash privilege */
+        {"STATS", cmd_stats}, {"TRACE", cmd_trace}, {"REHASH", cmd_rehash}, /* REHASH: the oper's own server checked the rehash privilege */
     };
     client_t *u = src_user(srv, lc, msg->prefix);
     if (!u || msg->nparams < 2) return;
     netserver_t *dest = netsync_find_sid(srv, msg->params[0]);
     if (!dest) return;
-    if ((u->umodes & UMODE_O) && limited_link(srv, lc) && (!strcasecmp(msg->params[1], "REHASH") || !strcasecmp(msg->params[1], "STATS"))) {
+    if ((u->umodes & UMODE_O) && limited_link(srv, lc) && (!strcasecmp(msg->params[1], "REHASH") || !strcasecmp(msg->params[1], "STATS") || !strcasecmp(msg->params[1], "TRACE"))) {
         scope_deny(srv, lc, u, msg->params[1]); /* another server's config and stats are not a local oper's */
         return;
     }
@@ -1789,6 +1794,7 @@ static void handle_rquery(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
         m.command = msg->params[1];
         for (int k = 2; k < msg->nparams && m.nparams < IRC_MAX_PARAMS; k++) m.params[m.nparams++] = msg->params[k];
         if (CMDS[i].fn == cmd_whois && m.nparams != 1) return; /* exactly the nick: no further forwarding */
+        if (CMDS[i].fn == cmd_trace && !(u->umodes & UMODE_O)) return;
         if (CMDS[i].fn == cmd_rehash && (m.nparams || !(u->umodes & UMODE_O))) return; /* opers only, no further hop */
         cmd_count_remote(srv, CMDS[i].name);
         CMDS[i].fn(srv, u, &m);

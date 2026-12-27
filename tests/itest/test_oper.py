@@ -243,3 +243,107 @@ def test_an_oper_without_auspex_gets_no_real_address_from_any_server():
         assert " 219 " in ask(near, f"STATS p {far}"), "users may still ask"
     finally:
         n.stop()
+
+
+def test_reasons_keep_every_word_without_the_colon():
+    """Clients send "/kline x 1h bad boy" as typed: UnrealIRCd and InspIRCd keep all of it, not one word."""
+    with Server(cfg=CFG) as s:
+        boss, vic, obs = oper(s, "boss"), s.client("vic"), s.client("obs")
+        words = " ".join(f"w{i}" for i in range(40))  # past max_params, and past the parser's own cap
+        for cmd in ("WALLOPS", "GLOBOPS", "LOCOPS"):
+            assert any(l.endswith(f" {cmd} :{words}") for l in boss.say(f"{cmd} {words}")), cmd
+        assert any("(bad boy spam)" in l for l in boss.say("KLINE *@203.0.113.5 1h bad boy :spam"))
+        assert any("(no duration here)" in l for l in boss.say("GLINE *@203.0.113.6 no duration here"))
+        assert any("(evil nick now)" in l for l in boss.say("QLINE evil* 1h evil nick now"))
+        assert any("New Name Here" in l for l in boss.say("CHGNAME vic New Name Here"))
+        vic.say("JOIN #a")
+        obs.say("JOIN #a")
+        boss.say("SAPART vic #a bye bye now")
+        assert obs.saw(r"vic!\S+ PART #a :bye bye now")
+        vic.say("JOIN #a")
+        boss.say("KILL vic being very :rude")
+        assert obs.saw(r"QUIT :Killed \(boss \(being very rude\)\)")
+
+
+def test_a_line_on_a_nick_bans_that_users_address():
+    with Server(cfg=CFG) as s:
+        boss, vic = oper(s, "boss"), s.client("vic")
+        assert any(" 401 " in l for l in boss.say("GLINE nosuch 1h :x")), "no dead line on a nick nobody has"
+        assert any("S-line added: *@127.0.0.1 (quiet you)" in l for l in boss.say("SHUN vic 1h quiet you"))
+        boss.say("UNSHUN *@127.0.0.1")
+        assert any("K-line added: *@127.0.0.1 " in l for l in boss.say("KLINE vic 1h :out"))
+        assert vic.saw("K-Lined: out")
+        assert any("boss removed K-Line '*@127.0.0.1'" in l for l in boss.say("UNKLINE *@127.0.0.1")), "opers see who lifted it"
+
+
+def test_the_oper_hears_what_a_command_did():
+    n = Network(cfg=CFG)
+    hub = n.add("hub")
+    leaf = n.add("leaf", parent="hub")
+    try:
+        n.start()
+        boss, watch = oper(hub, "boss"), oper(leaf, "watch")
+        vic, far = hub.client("vic"), leaf.client("far")
+        vic.say("JOIN #a")
+        far.say("JOIN #a")
+
+        def ask(line):
+            return "\n".join(boss.say(line, 0.6))
+
+        for who in ("vic", "far"):
+            assert " 403 boss notachan " in ask(f"SAJOIN {who} notachan")
+            assert f" 443 boss {who} #a " in ask(f"SAJOIN {who} #a")
+            assert " 403 boss #none " in ask(f"SAPART {who} #none")
+            assert f"{who} joined: #b" in ask(f"SAJOIN {who} #b")
+            assert f"{who} parted: #b" in ask(f"SAPART {who} #b")
+            assert "Invalid hostname: bad!host" in ask(f"CHGHOST {who} bad!host")
+            assert f"{who}'s host is now a.b.c" in ask(f"CHGHOST {who} a.b.c")
+            assert f"{who}'s ident is now idd" in ask(f"CHGIDENT {who} idd")
+            assert f"{who}'s realname is now New Name" in ask(f"CHGNAME {who} New Name")
+        assert "used SAMODE on #a: +o vic" in ask("SAMODE #a +o vic")
+        assert "sekret" not in ask("SAMODE #a +k sekret").replace("MODE #a +k sekret", "", 1), "no key in the oper notice"
+        watch.drain(0.3)
+        for cmd, un, mask, name in (("QLINE", "UNQLINE", "bad*", "Q-line"), ("RESV", "UNRESV", "#bad", "RESV"), ("XLINE", "UNXLINE", "*bad*", "X-line")):
+            assert f"boss added {name} '{mask}' (no way)" in ask(f"{cmd} {mask} 1h no way")
+            assert watch.saw(f"boss added {name}", 0.6)
+            assert f"boss removed {name} '{mask}'" in ask(f"{un} {mask}")
+            assert watch.saw(f"hub.test.net removed {name}", 0.6)
+        out = ask("MODE boss -o+w-w")
+        assert " MODE boss " in out and "+-" not in out, out
+        assert " MODE boss +i" in ask("MODE boss +i") and " MODE boss -i" in ask("MODE boss -i")
+    finally:
+        n.stop()
+
+
+def test_trace_follows_the_rfc():
+    cfg = {**CFG, "classes": [{"name": "local", "hosts": ["127.0.0.1"], "max_clients": 50}]}
+    n = Network(cfg=cfg)
+    hub = n.add("hub")
+    leaf = n.add("leaf", parent="hub")
+    try:
+        n.start()
+        boss, jr = oper(hub, "boss"), oper(hub, "jr", "junior", "juniorpw")
+        vic, far = hub.client("vic"), leaf.client("far")
+        vic.drain(0.5)
+
+        def ask(c, line):
+            return "\n".join(l for l in c.say(line, 0.6) if " NOTICE " not in l)
+
+        user = r" 205 boss User local {0} \[~?\w+@127\.0\.0\.1\] \[127\.0\.0\.1\] \d+"
+        out = ask(boss, "TRACE")
+        assert re.search(user.format("vic"), out) and re.search(r" 204 boss Oper local boss \[", out), out
+        assert re.search(r" 206 boss Serv 0 1S 1C leaf\.test\.net \*!\*@hub\.test\.net", out), out
+        assert re.search(r" 262 boss hub\.test\.net \S+ :End of TRACE", out), out
+        out = ask(boss, "TRACE vic")
+        assert re.search(user.format("vic"), out) and " 204 " not in out and " 206 " not in out and " 262 " in out, out
+        out = ask(boss, "TRACE far")
+        assert re.search(r"^:leaf\S+" + user.format("far"), out, re.M) and out.count(" 205 ") == 1, out
+        out = ask(boss, "TRACE leaf.test.net")
+        assert re.search(user.format("far"), out) and " vic " not in out and " 262 boss leaf.test.net " in out, out
+        assert " 402 boss nosuch " in ask(boss, "TRACE nosuch")
+        for c, me in ((vic, "User local vic"), (jr, "Oper local jr")):  # no auspex: your own connection, whatever you ask
+            for q in ("TRACE", "TRACE boss", "TRACE far", "TRACE leaf.test.net"):
+                out = ask(c, q)
+                assert me in out and out.count("\n") == 1, (q, out)
+    finally:
+        n.stop()

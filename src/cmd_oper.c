@@ -257,7 +257,7 @@ static int check_extra_password(const char *plain, const char *given) {
 
 void cmd_kill(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *target_nick = msg->params[0];
-    const char *reason = msg->nparams > 1 ? msg->params[msg->nparams - 1] : "No reason given";
+    const char *reason = msg->nparams > 1 ? irc_join_params(msg, 1) : "No reason given";
     client_t *target = server_find_user(srv, target_nick);
     if (!target) { err_no_such_nick(cl, target_nick); return; }
     if (target->remote && !target->is_service) { /* someone else's user: their server disconnects them */
@@ -294,7 +294,7 @@ void cmd_kill(server_t *srv, client_t *cl, irc_message_t *msg) {
 }
 
 void cmd_wallops(server_t *srv, client_t *cl, irc_message_t *msg) {
-    const char *text = msg->params[msg->nparams - 1];
+    const char *text = irc_join_params(msg, 0);
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
     char line[600];
@@ -308,7 +308,7 @@ void cmd_wallops(server_t *srv, client_t *cl, irc_message_t *msg) {
 
 /* GLOBOPS: like WALLOPS but only operators receive it. */
 void cmd_globops(server_t *srv, client_t *cl, irc_message_t *msg) {
-    const char *text = msg->params[msg->nparams - 1];
+    const char *text = irc_join_params(msg, 0);
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
     char line[600];
@@ -323,8 +323,7 @@ void cmd_globops(server_t *srv, client_t *cl, irc_message_t *msg) {
 /* GNOTICE: an announcement to every user on the network, as a server notice (WALLOPS only reaches +w, GLOBOPS opers). */
 void cmd_gnotice(server_t *srv, client_t *cl, irc_message_t *msg) {
     if (netsync_scope_refuse(srv, cl, "GNOTICE")) return;
-    /* one parameter only: unquoted words would be cut at max_params, or to the first word, without the oper knowing */
-    if (msg->nparams != 1 || !msg->params[0][0]) { notice_self(srv, cl, "Usage: GNOTICE :<text> (the colon before the text is needed)"); return; }
+    if (!irc_join_params(msg, 0)[0]) { notice_self(srv, cl, "Usage: GNOTICE :<text>"); return; }
     char text[420];
     snprintf(text, sizeof text, "[Announcement] %s", msg->params[0]);
     netsync_global_notice(srv, text);
@@ -336,7 +335,7 @@ void cmd_gnotice(server_t *srv, client_t *cl, irc_message_t *msg) {
 
 /* LOCOPS: like GLOBOPS but only operators on THIS server (a linked network keeps it local). */
 void cmd_locops(server_t *srv, client_t *cl, irc_message_t *msg) {
-    const char *text = msg->params[msg->nparams - 1];
+    const char *text = irc_join_params(msg, 0);
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
     char line[600];
@@ -385,7 +384,7 @@ void cmd_testline(server_t *srv, client_t *cl, irc_message_t *msg) {
 static void set_ident(server_t *srv, client_t *cl, client_t *target, const char *ident, const char *verb) {
     if (!irc_valid_user(ident, USERLEN - 1)) {
         char m[300]; snprintf(m, sizeof m, "Invalid ident: %s", ident);
-        notice_self(srv, cl, m);
+        oper_notice(srv, cl, m);
         return;
     }
     char old_prefix[320];
@@ -395,7 +394,7 @@ static void set_ident(server_t *srv, client_t *cl, client_t *target, const char 
     target->shun_gen = 0; /* the cached SHUN verdict was for the old user@host */
     broadcast_chghost(srv, target, old_prefix);
     char m[300]; snprintf(m, sizeof m, "%s's ident is now %s", target->nick, ident);
-    notice_self(srv, cl, m);
+    oper_notice(srv, cl, m);
     char snote[400];
     snprintf(snote, sizeof snote, "%s used %s on %s -> %s", cl->nick, verb, target->nick, ident);
     log_info("oper", "%s", snote);
@@ -417,12 +416,12 @@ void cmd_setident(server_t *srv, client_t *cl, irc_message_t *msg) { set_ident(s
 void cmd_chgname(server_t *srv, client_t *cl, irc_message_t *msg) {
     client_t *target = server_find_user(srv, msg->params[0]);
     if (!target || !target->registered) { err_no_such_nick(cl, msg->params[0]); return; }
-    if (target->remote) { netsync_encap(srv, cl, target, "CHGNAME", msg->params + 1, msg->nparams - 1); return; }
-    const char *name = msg->params[msg->nparams - 1];
-    if (!name[0]) { notice_self(srv, cl, "The realname can't be empty"); return; }
+    const char *name = irc_join_params(msg, 1);
+    if (target->remote) { netsync_encap(srv, cl, target, "CHGNAME", msg->params + 1, 1); return; }
+    if (!name[0]) { oper_notice(srv, cl, "The realname can't be empty"); return; }
     user_set_realname(srv, target, name);
     char m[500]; snprintf(m, sizeof m, "%s's realname is now %s", target->nick, target->realname);
-    notice_self(srv, cl, m);
+    oper_notice(srv, cl, m);
     char snote[600];
     snprintf(snote, sizeof snote, "%s used CHGNAME on %s -> %s", cl->nick, target->nick, target->realname);
     log_info("oper", "%s", snote);
@@ -474,8 +473,8 @@ void cmd_sanick(server_t *srv, client_t *cl, irc_message_t *msg) {
     server_notify_opers(srv, snote);
 }
 
-/* A NOTICE to the oper, wherever they are (a remote REHASH answers over the link). */
-static void oper_notice(server_t *srv, client_t *cl, const char *text) {
+/* A NOTICE to the oper, wherever they are (a remote REHASH or CHGHOST answers over the link). */
+void oper_notice(server_t *srv, client_t *cl, const char *text) {
     if (!cl->remote) { notice_self(srv, cl, text); return; }
     char line[600];
     irc_build(line, sizeof line, NULL, 0, srv->cfg.server.name, "NOTICE", (const char *[]){cl->nick}, 1, text);
@@ -809,7 +808,7 @@ void cmd_chghost(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *new_host = msg->params[1];
     if (!irc_valid_vhost(new_host)) {
         char m[300]; snprintf(m, sizeof m, "Invalid hostname: %s", new_host);
-        notice_self(srv, cl, m);
+        oper_notice(srv, cl, m);
         return;
     }
     char old_prefix[320];
@@ -817,7 +816,7 @@ void cmd_chghost(server_t *srv, client_t *cl, irc_message_t *msg) {
     snprintf(target->host, sizeof target->host, "%s", new_host);
     broadcast_chghost(srv, target, old_prefix);
     char m[300]; snprintf(m, sizeof m, "%s's host is now %s", target->nick, new_host);
-    notice_self(srv, cl, m);
+    oper_notice(srv, cl, m);
     log_info("oper", "%s used CHGHOST on %s -> %s", cl->nick, target->nick, new_host);
     char snote[400]; snprintf(snote, sizeof snote, "%s used CHGHOST on %s -> %s", cl->nick, target->nick, new_host);
     server_notify_opers(srv, snote);
@@ -893,6 +892,11 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
     }
     char maskbuf[256];
     snprintf(maskbuf, sizeof maskbuf, "%s", msg->params[0]);
+    if (!strpbrk(maskbuf, "@.:*?/!")) { /* a nick, as UnrealIRCd and InspIRCd take it: that user's address (stored as it is it would match nobody) */
+        client_t *t = server_find_user(srv, maskbuf);
+        if (!t || !t->registered || t->is_service) { err_no_such_nick(cl, maskbuf); return; }
+        snprintf(maskbuf, sizeof maskbuf, "*@%s", t->ip);
+    }
     /* A Z-line is enforced at accept(), before any user/host exists, so it
      * can only ever be an IP glob -- reduce a user@host spelling to its host
      * part rather than storing a mask that could never match. K and G keep
@@ -937,7 +941,7 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
         long d = irc_parse_duration(msg->params[argi]);
         if (d >= 0) { duration = d; argi++; }
     }
-    const char *reason = argi < msg->nparams ? msg->params[argi] : "No reason given";
+    const char *reason = argi < msg->nparams ? irc_join_params(msg, argi) : "No reason given";
     server_kline_add(srv, maskbuf, reason, cl->nick, line_type, duration);
     long expires = duration > 0 ? (long)time(NULL) + duration : 0;
     if (line_type[0] == 'G') netsync_gline(srv, maskbuf, cl->nick, expires, reason); /* G and SHUN are network-wide */
@@ -975,7 +979,7 @@ void cmd_shun(server_t *srv, client_t *cl, irc_message_t *msg) { line_common(srv
 void cmd_eline(server_t *srv, client_t *cl, irc_message_t *msg) { line_common(srv, cl, msg, "E"); }
 
 static void unline_common(server_t *srv, client_t *cl, const char *mask) {
-    if (server_kline_remove(srv, mask)) {
+    if (server_kline_remove_typed(srv, mask, 0, cl->nick)) {
         char m[300]; snprintf(m, sizeof m, "Removed line: %s", mask);
         notice_self(srv, cl, m);
     } else {
@@ -985,7 +989,7 @@ static void unline_common(server_t *srv, client_t *cl, const char *mask) {
 }
 static void unline_typed(server_t *srv, client_t *cl, const char *mask, char type) {
     char m[300];
-    snprintf(m, sizeof m, server_kline_remove_typed(srv, mask, type) ? "Removed line: %s" : "No such line: %s", mask);
+    snprintf(m, sizeof m, server_kline_remove_typed(srv, mask, type, cl->nick) ? "Removed line: %s" : "No such line: %s", mask);
     notice_self(srv, cl, m);
 }
 void cmd_unshun(server_t *srv, client_t *cl, irc_message_t *msg) { if (netsync_scope_refuse(srv, cl, "UNSHUN")) return; unline_typed(srv, cl, msg->params[0], 'S'); netsync_unshun(srv, msg->params[0]); }
@@ -1060,7 +1064,7 @@ void cmd_defcon(server_t *srv, client_t *cl, irc_message_t *msg) {
  * dial, see link.c's link_connect_leaf). ------------------------------------ */
 
 void cmd_squit(server_t *srv, client_t *cl, irc_message_t *msg) {
-    const char *reason = msg->nparams > 1 ? msg->params[msg->nparams - 1] : "Requested";
+    const char *reason = msg->nparams > 1 ? irc_join_params(msg, 1) : "Requested";
     if (netsync_find_name(srv, msg->params[0])) { /* a server on the network, near or far */
         log_info("oper", "%s SQUIT %s: %s", cl->nick, msg->params[0], reason);
         netsync_squit_command(srv, cl, msg->params[0], reason);

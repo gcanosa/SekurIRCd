@@ -39,6 +39,19 @@ static char *unescape_tag_value_inplace(char *s) {
  * max_line_length; server.c enforces the real max_params limit afterward. */
 #define MAX_RAW_TOKENS 300
 
+/* Undoes the '\0'-splits between the parameter `a` and the end of the later one `b`. */
+static void unsplit(char *a, char *b) {
+    if (b <= a) return;
+    if (b[-1] == ':') memmove(b - 1, b, strlen(b) + 1), b--; /* the trailing marker */
+    for (char *p = a; p < b; p++) if (!*p) *p = ' ';
+}
+
+char *irc_join_params(irc_message_t *msg, int from) {
+    unsplit(msg->params[from], msg->params[msg->nparams - 1]);
+    msg->nparams = from + 1;
+    return msg->params[from];
+}
+
 int irc_parse_line(char *line, irc_message_t *msg) {
     msg->ntags = 0;
     msg->prefix = NULL;
@@ -107,12 +120,15 @@ int irc_parse_line(char *line, irc_message_t *msg) {
     for (char *c = raw[0]; *c; c++) *c = (char)toupper((unsigned char)*c);
     msg->command = raw[0];
 
-    for (int i = 1; i < nraw && msg->nparams < IRC_MAX_PARAMS; i++) {
-        if (raw[i][0] != '\0') msg->params[msg->nparams++] = raw[i];
+    char *over = NULL; /* past the cap the last parameter is the rest of the line (RFC 2812 2.3.1), not cut */
+    for (int i = 1; i < nraw; i++) {
+        if (raw[i][0] == '\0') continue;
+        if (msg->nparams < IRC_MAX_PARAMS) msg->params[msg->nparams++] = raw[i]; else over = raw[i];
     }
-    if (trailing && msg->nparams < IRC_MAX_PARAMS) {
-        msg->params[msg->nparams++] = trailing;
+    if (trailing) {
+        if (msg->nparams < IRC_MAX_PARAMS) msg->params[msg->nparams++] = trailing; else over = trailing;
     }
+    if (over) unsplit(msg->params[IRC_MAX_PARAMS - 1], over);
     return 0;
 }
 

@@ -178,6 +178,13 @@ static void list_lines(server_t *srv, client_t *cl, char type) {
     if (!any) { char m[64]; snprintf(m, sizeof m, "No %ss", type_name(type)); notice_self(srv, cl, m); }
 }
 
+void xline_snote(server_t *srv, char type, const char *mask, const char *by, const char *reason) {
+    char s[600];
+    if (reason) snprintf(s, sizeof s, "%s added %s '%s' (%s)", by, type_name(type), mask, reason);
+    else snprintf(s, sizeof s, "%s removed %s '%s'", by, type_name(type), mask);
+    server_notify_opers(srv, s);
+}
+
 static void add_common(server_t *srv, client_t *cl, irc_message_t *msg, char type) {
     if (msg->nparams < 1) { list_lines(srv, cl, type); return; }
     char mask[256];
@@ -193,9 +200,9 @@ static void add_common(server_t *srv, client_t *cl, irc_message_t *msg, char typ
         long d = irc_parse_duration(msg->params[argi]);
         if (d >= 0) { duration = d; argi++; }
     }
-    const char *reason = argi < msg->nparams ? msg->params[argi] : "No reason given";
+    const char *reason = argi < msg->nparams ? irc_join_params(msg, argi) : "No reason given";
     time_t expires = duration > 0 ? time(NULL) + duration : 0;
-    xline_add(srv, type, mask, reason, cl->nick, expires);
+    if (xline_add(srv, type, mask, reason, cl->nick, expires)) xline_snote(srv, type, mask, cl->nick, reason);
     int global = !srv->oper_local || cl->remote; /* a leaf the hub limits to itself keeps its lines to itself */
     if (global) netsync_xline(srv, type, mask, cl->nick, (long)expires, reason);
     char m[500], exp[32];
@@ -207,6 +214,7 @@ static void add_common(server_t *srv, client_t *cl, irc_message_t *msg, char typ
 static void del_common(server_t *srv, client_t *cl, irc_message_t *msg, char type) {
     char m[300];
     int had = xline_remove(srv, type, msg->params[0]);
+    if (had) xline_snote(srv, type, msg->params[0], cl->nick, NULL);
     if (!srv->oper_local || cl->remote) netsync_unxline(srv, type, msg->params[0]);
     snprintf(m, sizeof m, had ? "Removed %s: %s" : "No such %s: %s", type_name(type), msg->params[0]);
     notice_self(srv, cl, m);

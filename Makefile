@@ -132,7 +132,7 @@ fuzz: CFLAGS := -std=c11 -O1 -g $(WARN) -fsanitize=address,undefined -fno-omit-f
 fuzz: LDFLAGS += -fsanitize=address,undefined
 fuzz: $(HEADERS)
 	@mkdir -p $(BIN_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(BIN_DIR)/fuzz tests/fuzz.c $(CORE_SRCS) $(VEND_SRCS) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(BIN_DIR)/fuzz tests/fuzz.c $(CORE_SRCS) $(SRC_DIR)/scram.c $(VEND_SRCS) $(LDLIBS)
 	ASAN_OPTIONS=detect_leaks=0 $(BIN_DIR)/fuzz
 
 debug: CFLAGS := -std=c11 -O0 -g $(WARN) -MMD -MP -fsanitize=address,undefined -fno-omit-frame-pointer

@@ -482,9 +482,12 @@ void cmd_sajoin(server_t *srv, client_t *cl, irc_message_t *msg) {
     snprintf(chanlist, sizeof chanlist, "%s", msg->params[1]);
     char *save = NULL;
     for (char *tok = strtok_r(chanlist, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
-        if (!irc_valid_channel(tok, srv->cfg.limits.channel_length)) continue;
+        if (!irc_valid_channel(tok, srv->cfg.limits.channel_length)) { err_no_such_channel(cl, tok); continue; }
         channel_t *existing = server_find_channel(srv, tok);
-        if (existing && channel_find_member(existing, target)) continue;
+        if (existing && channel_find_member(existing, target)) {
+            client_reply(cl, N_USERONCHANNEL, (const char *[]){target->nick, tok}, 2, "is already on channel");
+            continue;
+        }
         cmd_force_join(srv, target, tok);
         if (joined[0]) strncat(joined, ", ", sizeof joined - strlen(joined) - 1);
         strncat(joined, tok, sizeof joined - strlen(joined) - 1);
@@ -492,7 +495,7 @@ void cmd_sajoin(server_t *srv, client_t *cl, irc_message_t *msg) {
     if (joined[0]) {
         char m[700];
         snprintf(m, sizeof m, "%s joined: %s", target->nick, joined);
-        notice_self(srv, cl, m);
+        oper_notice(srv, cl, m);
         log_info("chan", "%s SAJOINed %s to %s", cl->nick, target->nick, joined);
         char snote[800];
         snprintf(snote, sizeof snote, "%s used SAJOIN to put %s in %s", cl->nick, target->nick, joined);
@@ -503,6 +506,7 @@ void cmd_sajoin(server_t *srv, client_t *cl, irc_message_t *msg) {
 void cmd_sapart(server_t *srv, client_t *cl, irc_message_t *msg) {
     client_t *target = server_find_user(srv, msg->params[0]);
     if (!target) { err_no_such_nick(cl, msg->params[0]); return; }
+    if (msg->nparams > 2) irc_join_params(msg, 2);
     if (target->remote) { netsync_encap(srv, cl, target, "SAPART", msg->params + 1, msg->nparams - 1); return; }
     const char *reason = msg->nparams > 2 ? msg->params[2] : cl->nick;
     char parted[600] = "";
@@ -511,7 +515,11 @@ void cmd_sapart(server_t *srv, client_t *cl, irc_message_t *msg) {
     char *save = NULL;
     for (char *tok = strtok_r(chanlist, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
         channel_t *chan = server_find_channel(srv, tok);
-        if (!chan || !channel_find_member(chan, target)) continue;
+        if (!chan) { err_no_such_channel(cl, tok); continue; }
+        if (!channel_find_member(chan, target)) {
+            client_reply(cl, N_USERNOTINCHANNEL, (const char *[]){target->nick, chan->name}, 2, "They aren't on that channel");
+            continue;
+        }
         char prefix[320];
         client_prefix(target, prefix, sizeof prefix);
         char line[500];
@@ -530,7 +538,7 @@ void cmd_sapart(server_t *srv, client_t *cl, irc_message_t *msg) {
     if (parted[0]) {
         char m[700];
         snprintf(m, sizeof m, "%s parted: %s", target->nick, parted);
-        notice_self(srv, cl, m);
+        oper_notice(srv, cl, m);
         log_info("chan", "%s SAPARTed %s from %s", cl->nick, target->nick, parted);
         char snote[800];
         snprintf(snote, sizeof snote, "%s used SAPART to remove %s from %s", cl->nick, target->nick, parted);
@@ -1062,10 +1070,9 @@ static void cmd_mode_user(server_t *srv, client_t *cl, irc_message_t *msg, const
     client_prefix(cl, old_prefix, sizeof old_prefix);
     unsigned had_x = cl->umodes & UMODE_X, had_b = cl->umodes & UMODE_B;
     char sign = '+';
-    char applied[32] = "+";
-    size_t ap = 1;
-    char cursign = '+'; /* applied[] is pre-seeded with '+', so the first
-                          * mode must not re-print the sign */
+    char applied[32] = "";
+    size_t ap = 0;
+    char cursign = 0;
     /* each accepted letter appends at most 2 bytes (sign + letter) */
     for (const char *p = msg->params[1]; *p && ap + 3 <= sizeof applied; p++) {
         char c = *p;
@@ -1105,7 +1112,7 @@ static void cmd_mode_user(server_t *srv, client_t *cl, irc_message_t *msg, const
         applied[ap++] = c;
     }
     applied[ap] = '\0';
-    if (ap <= 1) return;
+    if (!ap) return;
 
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
@@ -1478,5 +1485,9 @@ void cmd_samode(server_t *srv, client_t *cl, irc_message_t *msg) {
     log_info("chan", "%s SAMODEd %s: %s", cl->nick, chan->name, msg->params[1]);
     char snote[400];
     snprintf(snote, sizeof snote, "%s used SAMODE on %s: %s", cl->nick, chan->name, msg->params[1]);
+    for (int i = 0; i < nargs && !strchr(msg->params[1], 'k'); i++) { /* a +k key is not for every oper */
+        size_t l = strlen(snote);
+        snprintf(snote + l, sizeof snote - l, " %s", args[i]);
+    }
     server_notify_opers(srv, snote);
 }

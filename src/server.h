@@ -314,8 +314,7 @@ void server_kline_prune_expired(server_t *srv);
 void server_kline_add(server_t *srv, const char *mask, const char *reason,
                        const char *set_by, const char *line_type, long duration_secs);
 /* Returns 1 and removes+saves, or 0 if no line matched `mask` exactly. */
-int server_kline_remove(server_t *srv, const char *mask);
-int server_kline_remove_typed(server_t *srv, const char *mask, char type); /* type 'S'/'E' for SHUN/ELINE; 0 = ban lines */
+int server_kline_remove_typed(server_t *srv, const char *mask, char type, const char *by); /* type 'S'/'E' for SHUN/ELINE; 0 = ban lines */
 kline_entry_t *server_kline_find(server_t *srv, const char *mask, char type); /* the line of that type on exactly that mask, or NULL */
 int server_is_shunned(server_t *srv, client_t *cl);
 /* First matching line's reason (K-Lined: <reason>), or NULL if `ip` isn't

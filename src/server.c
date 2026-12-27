@@ -1277,7 +1277,7 @@ int server_kline_enforce(server_t *srv, const char *mask, const char *line_type,
 }
 
 /* type 0 = any ban line (K/G/Z) -- never a SHUN/ELINE, so UNKLINE can't silently delete one. */
-int server_kline_remove_typed(server_t *srv, const char *mask, char type) {
+int server_kline_remove_typed(server_t *srv, const char *mask, char type, const char *by) {
     kline_entry_t **pp = &srv->klines;
     while (*pp) {
         char t = (*pp)->line_type[0];
@@ -1290,7 +1290,7 @@ int server_kline_remove_typed(server_t *srv, const char *mask, char type) {
             srv->klines_dirty = 1;
             srv->kline_gen++;
             char snote[350];
-            snprintf(snote, sizeof snote, "removed line on '%s'", mask);
+            snprintf(snote, sizeof snote, "%s removed %c-Line '%s'", by, t, mask);
             server_notify_opers(srv, snote);
             return 1;
         }
@@ -1299,7 +1299,6 @@ int server_kline_remove_typed(server_t *srv, const char *mask, char type) {
     return 0;
 }
 
-int server_kline_remove(server_t *srv, const char *mask) { return server_kline_remove_typed(srv, mask, 0); }
 
 kline_entry_t *server_kline_find(server_t *srv, const char *mask, char type) {
     for (kline_entry_t *k = srv->klines; k; k = k->next)

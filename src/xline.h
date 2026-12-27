@@ -26,6 +26,7 @@ void xline_free(server_t *srv);
 /* 1 = a new line, 0 = an existing one refreshed (the later expiry wins; permanent outranks any expiry) */
 int xline_add(server_t *srv, char type, const char *mask, const char *reason, const char *set_by, time_t expires_at);
 int xline_remove(server_t *srv, char type, const char *mask); /* 1 if it was there */
+void xline_snote(server_t *srv, char type, const char *mask, const char *by, const char *reason); /* tells opers it was added, or removed (reason NULL) */
 /* The reason of the first live line of `type` that matches `subject` (case-insensitive), or NULL. */
 const char *xline_match(server_t *srv, char type, const char *subject);
 

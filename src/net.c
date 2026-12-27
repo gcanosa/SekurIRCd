@@ -1607,7 +1607,7 @@ static int read_client_once(server_t *srv, client_t *cl) {
         int bad_utf8 = srv->cfg.messages.utf8_only && !irc_utf8_valid(line); /* checked before the parse cuts the line up */
         irc_message_t msg;
         if (irc_parse_line(line, &msg) != 0) continue;
-        if (msg.nparams > srv->cfg.security.max_params) msg.nparams = srv->cfg.security.max_params;
+        if (msg.nparams > srv->cfg.security.max_params) irc_join_params(&msg, srv->cfg.security.max_params - 1); /* the last one is the rest of the line */
         if (bad_utf8) { /* UTF8ONLY: never relayed; told once per line, like the spec's example */
             char fl[300];
             const char *fp[] = {msg.command, "INVALID_UTF8"};

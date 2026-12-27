@@ -85,29 +85,50 @@ void cmd_uptime(server_t *srv, client_t *cl, irc_message_t *msg) {
     client_reply(cl, N_STATSUPTIME, NULL, 0, buf);
 }
 
+/* 204/205 "Oper|User <class> <nick>" (RFC 2812), then the address and idle seconds as ircd-hybrid adds them. */
+static void trace_client(server_t *srv, client_t *cl, client_t *c) {
+    char uh[320], ip[80], idle[24];
+    snprintf(uh, sizeof uh, "[%s@%s]", client_ident(c), c->realhost);
+    snprintf(ip, sizeof ip, "[%s]", c->ip);
+    snprintf(idle, sizeof idle, "%ld", (long)difftime(time(NULL), c->last_activity));
+    int oper = (c->umodes & UMODE_O) != 0;
+    const char *class = c->class_idx >= 0 && c->class_idx < srv->n_class_tab ? srv->class_tab[c->class_idx]->name : "default";
+    client_reply(cl, oper ? N_TRACEOPERATOR : N_TRACEUSER, (const char *[]){oper ? "Oper" : "User", class, c->nick, uh, ip, idle}, 6, NULL);
+}
+
+/* TRACE [<nick>|<server>]: this server's connections, or the one named; another server (or its user) answers for itself.
+ * Without auspex it is only ever your own connection. */
 void cmd_trace(server_t *srv, client_t *cl, irc_message_t *msg) {
-    (void)msg;
-    if (OPER_CAN(cl, OPER_PRIV_AUSPEX)) {
-        for (client_t *c = srv->all_clients; c; c = c->all_next) {
-            if (!c->registered) continue;
-            const char *numeric = (c->umodes & UMODE_O) ? N_TRACEOPERATOR : N_TRACEUSER;
-            long idle = (long)difftime(time(NULL), c->last_activity);
-            char idlebuf[16]; snprintf(idlebuf, sizeof idlebuf, "%ld", idle);
-            char prefix[320]; client_prefix(c, prefix, sizeof prefix);
-            const char *p[] = {"Client", prefix, idlebuf};
-            client_reply(cl, numeric, p, 3, NULL);
+    const char *target = msg->nparams > 0 && msg->params[0][0] ? msg->params[0] : NULL;
+    client_t *only = NULL;
+    if (!OPER_CAN(cl, OPER_PRIV_AUSPEX)) only = cl;
+    else if (target) {
+        netserver_t *s = netsync_find_name(srv, target);
+        if (!s && !(only = server_find_user(srv, target))) {
+            client_reply(cl, N_NOSUCHSERVER, (const char *[]){target}, 1, "No such server");
+            return;
         }
-        for (link_conn_t *lc = srv->links; lc; lc = lc->next) {
+        if (only) s = only->nserver;
+        if (s && s != srv->self_srv && !cl->remote) {
+            if (netsync_scope_refuse(srv, cl, "TRACE of another server")) return;
+            netsync_rquery(srv, cl, s, "TRACE", only ? (char *[]){only->nick} : NULL, only ? 1 : 0);
+            return;
+        }
+    }
+    if (only && !only->remote && !only->is_service) trace_client(srv, cl, only);
+    if (!only) {
+        for (client_t *c = srv->all_clients; c; c = c->all_next) if (c->registered) trace_client(srv, cl, c);
+        for (link_conn_t *lc = srv->links; lc; lc = lc->next) { /* 206 "Serv <class> <n>S <n>C <server> <nick!user|*!*>@<host|server>" */
             if (!lc->authenticated) continue;
-            const char *p[] = {"Server", "0", srv->cfg.server.name, lc->peer_name};
-            client_reply(cl, N_TRACESERVER, p, 4, NULL);
+            int servers = 0, users = 0;
+            netserver_t *s, *tmp;
+            HASH_ITER(hh, srv->servers, s, tmp) if (s->route == lc) servers++, users += s->n_users; /* everything behind this link */
+            char ns[16], nc[16], by[CFG_STR + 8];
+            snprintf(ns, sizeof ns, "%dS", servers);
+            snprintf(nc, sizeof nc, "%dC", users);
+            snprintf(by, sizeof by, "*!*@%s", srv->cfg.server.name);
+            client_reply(cl, N_TRACESERVER, (const char *[]){"Serv", "0", ns, nc, lc->peer_name, by}, 6, NULL);
         }
-    } else {
-        long idle = (long)difftime(time(NULL), cl->last_activity);
-        char idlebuf[16]; snprintf(idlebuf, sizeof idlebuf, "%ld", idle);
-        char prefix[320]; client_prefix(cl, prefix, sizeof prefix);
-        const char *p[] = {"Client", prefix, idlebuf};
-        client_reply(cl, N_TRACEUSER, p, 3, NULL);
     }
     const char *pe[] = {srv->cfg.server.name, srv->cfg.server.version};
     client_reply(cl, N_TRACEEND, pe, 2, "End of TRACE");
@@ -185,7 +206,7 @@ static const help_entry_t HELP_TABLE[] = {
     {"KICK", {"KICK <channel> <nick> [:reason]", "Remove a member from a channel. Requires chanop, halfop, or server-oper."}},
     {"KILL", {"KILL <nick> [:reason]", "Disconnect a user from the network. Server-oper only."}},
     {"KLINE", {"KLINE [<mask> [<duration>] [:reason]]",
-               "List, or add, a ban. <mask> may be an IP glob (203.0.113.*), a CIDR range (203.0.113.0/24, "
+               "List, or add, a ban. <mask> may be the nick of someone online (their IP is banned), an IP glob (203.0.113.*), a CIDR range (203.0.113.0/24, "
                "2001:db8::/32 -- write an IPv6 one starting with ':' as 0::...), a host glob (*.example.com), "
                "or user@host. No argument lists all active K/G/Z-lines. Server-oper only."}},
     {"GLINE", {"GLINE [<mask> [<duration>] [:reason]]", "Same as KLINE, but network-wide: every linked server applies it. Server-oper only."}},
@@ -249,7 +270,7 @@ static const help_entry_t HELP_TABLE[] = {
                 "Non-standard, server-oper only: force a channel-mode change, bypassing membership and op/halfop requirements."}},
     {"CONNECT", {"CONNECT <peer name>", "Server-oper only: establish a configured outbound server link on demand."}},
     {"SQUIT", {"SQUIT <peer name> [:reason]", "Server-oper only: drop a server link."}},
-    {"TRACE", {"TRACE", "Show connected clients (and, for a server-oper, linked servers)."}},
+    {"TRACE", {"TRACE [<nick>|<server>]", "Server-oper: this server's clients (class, real address, idle seconds) and linked servers, one user, or another server's. Everyone else sees their own connection."}},
     {"SERVLIST", {"SERVLIST [<mask> [<type>]]", "List services pseudo-users (e.g. ChanServ) currently online."}},
     {"SQUERY", {"SQUERY <servicename> <text>", "Like PRIVMSG, but the target must be a services pseudo-user."}},
     {"REGISTER", {"REGISTER <account> <password> | REGISTER <account|*> <email|*> <password>",

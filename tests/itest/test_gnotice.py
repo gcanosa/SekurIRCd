@@ -19,9 +19,9 @@ def test_reaches_every_user_on_every_server_once():
         boss.send("GNOTICE :" + long)
         for c in (near, far, boss):
             assert len(got(c, long)) == 1, "one full copy each, the sender too"
-        out = boss.say("GNOTICE restart at ten", 0.5)
-        assert any("Usage: GNOTICE" in l for l in out), out
-        assert not far.saw("Announcement", 0.5), "unquoted text is refused, not cut"
+        boss.send("GNOTICE restart at ten")
+        assert len(got(far, "restart at ten")) == 1, "without the ':' the text still arrives whole"
+        assert any("Usage: GNOTICE" in l for l in boss.say("GNOTICE :", 0.5))
         assert any(" 481 " in l for l in near.say("GNOTICE :me too", 0.5)), "opers only"
         assert not far.saw("me too", 0.5)
     finally:

@@ -42,6 +42,7 @@ void err_not_channel_op(client_t *cl, const char *chan);
 /* A system NOTICE to `cl` itself, from the server (not from another user) --
  * matches commands._notice_self. */
 void notice_self(server_t *srv, client_t *cl, const char *text);
+void oper_notice(server_t *srv, client_t *cl, const char *text); /* the same, also to an oper on another server (REHASH, ENCAP) */
 
 /* True if `cl` is silencing `from` (cmd_user.c). Shared with cmd_chan.c so
  * INVITE honours /SILENCE the same way PRIVMSG does. */
