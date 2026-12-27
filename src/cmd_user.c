@@ -64,8 +64,6 @@ static void build_lines(char lines[4][LINE_SZ], client_t *from, const char *pref
  * A client sends BATCH +ref draft/multiline <target>, PRIVMSG/NOTICE lines tagged @batch=ref (an optional
  * draft/multiline-concat tag glues a line onto the previous one), then BATCH -ref. The whole thing is checked
  * and delivered as ONE message: recipients with the cap get it as a batch, everyone else gets plain lines. */
-#define ML_MAX_LINES 24
-#define ML_MAX_BYTES 4096
 #define ML_STR_(x) #x
 #define ML_STR(x) ML_STR_(x)
 typedef struct ml_state {
@@ -730,6 +728,7 @@ void cmd_batch(server_t *srv, client_t *cl, irc_message_t *msg) {
         if (strlen(r + 1) >= sizeof cl->ml->ref || strlen(msg->params[2]) >= sizeof cl->ml->target) { batch_fail(srv, cl, "INVALID", r + 1, "Reference or target too long"); return; }
         cl->ml = calloc(1, sizeof *cl->ml);
         if (!cl->ml) return;
+        cl->flood_ml = 1;
         snprintf(cl->ml->ref, sizeof cl->ml->ref, "%s", r + 1);
         snprintf(cl->ml->target, sizeof cl->ml->target, "%s", msg->params[2]);
         return;

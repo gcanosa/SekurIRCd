@@ -293,14 +293,20 @@ void client_reply(client_t *cl, const char *code, const char **params, int npara
     else client_send(cl, out);
 }
 
+/* At most max_msgs lines per window. A client that started a multiline message may finish it: we advertise ML_MAX_LINES, more than the
+ * default limit, and clients send them at once. Its lines count like any other, and those over the limit are carried into the next
+ * windows, so one message's worth is all it ever gains: over time the limit is the same for everyone. */
 int client_flood_ok(client_t *cl, int max_msgs, double window_seconds) {
     time_t now = time(NULL);
-    if (cl->flood_window_start == 0 || difftime(now, cl->flood_window_start) >= window_seconds) {
+    double dt = difftime(now, cl->flood_window_start);
+    if (cl->flood_window_start == 0 || dt >= window_seconds) {
+        for (double w = window_seconds; cl->flood_count > 0 && w <= dt; w += window_seconds) cl->flood_count -= max_msgs;
+        if (cl->flood_count < 0) cl->flood_count = 0;
         cl->flood_window_start = now;
-        cl->flood_count = 0;
+        if (!cl->flood_count && !cl->ml) cl->flood_ml = 0; /* all paid back */
     }
     cl->flood_count++;
-    return cl->flood_count <= max_msgs;
+    return cl->flood_count <= max_msgs + (cl->flood_ml ? ML_MAX_LINES + 2 : 0); /* 2: BATCH + and BATCH - */
 }
 
 const char *client_invite_key(client_t *cl) {

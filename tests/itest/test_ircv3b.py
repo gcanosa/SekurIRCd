@@ -1,4 +1,4 @@
-import re
+import re, time
 from harness import Server
 
 ACC = {"accounts": {"enabled": True, "store_file": "acc.json"}}
@@ -57,6 +57,34 @@ def test_multiline_batch_delivery():
         assert plain.saw(r"PRIVMSG #ml :first line")
         assert plain.saw(r"PRIVMSG #ml :second half"), "concat fragments are glued for clients without the cap"
         assert sender.saw(r"BATCH \+ml\d+"), "echo-message echoes the batch"
+
+
+def test_a_multiline_message_is_not_a_flood_but_many_are():
+    with Server(cfg={"security": {"flood_max_msgs": 20, "flood_window": 1.0}}) as s:  # the default limit; 24 lines are what we advertise
+        caps = ["draft/multiline", "batch", "message-tags"]
+        rcpt = s.client("rcpt", caps=caps)
+        rcpt.say("JOIN #ml")
+
+        def batch(ref):
+            return [f"BATCH +{ref} draft/multiline #ml", *[f"@batch={ref} PRIVMSG #ml :line {i}" for i in range(24)], f"BATCH -{ref}"]
+
+        a = s.client("one", caps=caps)
+        a.say("JOIN #ml", 1.2)
+        a.send("\r\n".join(batch("a") + ["PING still-here"]))  # and what follows it at once
+        assert a.saw("PONG .*still-here"), "one full message"
+        assert rcpt.saw("PRIVMSG #ml :line 23")
+        time.sleep(3)
+        a.send("PING later")
+        assert a.saw("PONG .*later")
+
+        b = s.client("many", caps=caps)
+        b.say("JOIN #ml", 1.2)
+        b.send("\r\n".join(sum((batch(f"b{i}") for i in range(4)), [])))
+        assert b.saw("Excess Flood"), "one after another is a flood"
+        c = s.client("plain", caps=caps)
+        c.say("JOIN #ml", 1.2)
+        c.send("\r\n".join(f"PRIVMSG #ml :plain {i}" for i in range(45)))
+        assert c.saw("Excess Flood"), "ordinary lines have the ordinary limit"
 
 
 def test_multiline_limits_and_errors():

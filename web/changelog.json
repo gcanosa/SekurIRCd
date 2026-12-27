@@ -3,6 +3,7 @@
     "tag": "Unreleased",
     "date": "",
     "changes": [
+      "Flood guard: one multi-line message (draft/multiline) no longer disconnects its sender with \"Excess Flood\". The server advertises 24 lines, but the default limit is 20 lines a second. A message that was started may be finished; the lines over the limit count in the next seconds, so several in a row are still a flood, and ordinary lines have the same limit as before.",
       "Web chat: it no longer gets itself disconnected with \"Excess Flood\". Joining ten channels at once, pasting 24 lines, logging in with many recent private chats, or a channel op changing modes quickly made it send more lines in a second than the server allows. What it asks on its own now goes out at most 10 lines a second.",
       "Web chat, after a dropped connection: channels with a key are joined again, the tab you were reading stays open, and the tab of a channel that doesn't let you back in can be closed. What you type while disconnected goes back in the box with a notice instead of disappearing.",
       "Web chat: sending a message clears your away status again, also after the automatic one. It did nothing since the notices were moved to the status tab.",

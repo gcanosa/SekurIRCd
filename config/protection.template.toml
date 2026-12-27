@@ -61,6 +61,8 @@ new_users_startup_grace = "5m"
 # =============================================================================
 [flood]
 # [optional] More than max_msgs lines within `window` seconds = disconnected.
+# One multi-line message (draft/multiline, up to 24 lines) may go over it; what
+# is over counts in the next windows.
 max_msgs = 20
 window = 1.0
 # [optional] Per-command rate limits: "<COMMAND> <most>/<seconds>"; past it

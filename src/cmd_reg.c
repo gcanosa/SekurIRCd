@@ -337,7 +337,7 @@ static int supported_cap_tokens(server_t *srv, client_t *cl, char tok[][CAP_TOKE
     int n = 0, v302 = cl->cap_version >= 302;
     for (int i = 0; i < N_CAP_ATTRS && n < MAX_CAP_TOKENS; i++) {
         if (!cap_offered(srv, CAP_ATTRS[i].bit)) continue;
-        if (CAP_ATTRS[i].bit == CAP_MULTILINE && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "draft/multiline=max-bytes=%d,max-lines=%d", 4096, 24);
+        if (CAP_ATTRS[i].bit == CAP_MULTILINE && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "draft/multiline=max-bytes=%d,max-lines=%d", ML_MAX_BYTES, ML_MAX_LINES);
         else if (CAP_ATTRS[i].bit == CAP_METADATA && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "draft/metadata-2=" METADATA_CAP_VALUE);
         else if (CAP_ATTRS[i].bit == CAP_SASL && v302) snprintf(tok[n++], CAP_TOKEN_LEN, "sasl=%s", sasl_mechs(srv));
         /* custom-account-name: the account needn't match the nick; no before-connect (REGISTER needs a registered connection) */

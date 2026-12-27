@@ -57,6 +57,10 @@ struct link_conn;
 #define OPER_NO_AUSPEX(cl) (((cl)->umodes & UMODE_O) && !OPER_CAN(cl, OPER_PRIV_AUSPEX))
 #define UMODE_OPERONLY (UMODE_Q | UMODE_H | UMODE_WHOISNOTE | UMODE_FARCONN) /* dropped with +o */
 
+/* draft/multiline: the largest message, advertised in CAP LS. */
+#define ML_MAX_LINES 24
+#define ML_MAX_BYTES 4096
+
 struct accept_entry { char nick[NICKLEN]; char account[64]; uint64_t conn_id; };
 #define MAX_ACCEPT 20
 
@@ -212,6 +216,7 @@ typedef struct client {
 
     time_t flood_window_start;
     int flood_count;
+    unsigned char flood_ml; /* a multiline message was started: it may go over the limit once, see client_flood_ok */
     struct { time_t start; int count; } cmd_rate[CFG_MAX_CMD_LIMITS]; /* [flood] command_limits: windows in the order the config lists them */
 
     /* Spam protection (spam.c): recent (target, text) sends, deduped per pair. */

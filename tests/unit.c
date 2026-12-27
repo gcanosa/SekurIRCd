@@ -996,6 +996,33 @@ static void test_proc_stats(void) {
  * with a few hundred letters then wrote every one of them into a 64-byte
  * stack array -- reachable by any channel operator, and creating a channel
  * makes you one. */
+/* The flood guard: a multiline message may go over the limit once, and pays it back. */
+static void test_flood_multiline(void) {
+    client_t *c = client_new(-1, NULL);
+    for (int i = 0; i < 20; i++) assert(client_flood_ok(c, 20, 1.0));
+    assert(!client_flood_ok(c, 20, 1.0)); /* no multiline message: 20 and no more */
+    c->flood_window_start -= 5;
+    assert(client_flood_ok(c, 20, 1.0) && c->flood_count == 1);
+
+    c->flood_ml = 1; /* BATCH + */
+    for (int i = 0; i < 45; i++) assert(client_flood_ok(c, 20, 1.0));
+    assert(!client_flood_ok(c, 20, 1.0)); /* 20 + 24 + 2 is the most */
+    c->flood_window_start -= 1;
+    assert(client_flood_ok(c, 20, 1.0) && c->flood_count >= 8 && c->flood_ml); /* 47 - 20, + this one (less if the clock just ticked) */
+    c->flood_window_start -= 10;
+    assert(client_flood_ok(c, 20, 1.0) && c->flood_count == 1 && !c->flood_ml); /* paid back: the plain limit again */
+
+    int windows = 0, ok = 1; /* one full message in every window is still a flood */
+    while (ok && windows < 20) {
+        c->flood_ml = 1;
+        for (int i = 0; i < 26 && ok; i++) ok = client_flood_ok(c, 20, 1.0);
+        c->flood_window_start -= 1;
+        windows++;
+    }
+    assert(!ok && windows > 1 && windows < 10);
+    client_free(c);
+}
+
 static void test_channel_mode_piece(void) {
     const char *args[] = {"m0", "m1", "m2", "key", "9"}, *modes = "+bnb-b+k-tl+l", *out[2];
     char sign = '+', flags[64];
@@ -1580,6 +1607,7 @@ int main(void) {
     RUN(test_connect_flood_throttle);
     RUN(test_eline_address_and_unzline_flood_reset);
     RUN(test_channel_mode_piece);
+    RUN(test_flood_multiline);
     RUN(test_channel_mode_string_cannot_overflow);
     RUN(test_line_mask_hits);
     RUN(test_spam_config_defaults_and_template);
