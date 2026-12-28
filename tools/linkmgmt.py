@@ -24,8 +24,8 @@ password (scrypt hash on the accepting side), and the steps to bring the link up
 import argparse, contextlib, difflib, fnmatch, io, hashlib, json, os, re, secrets, shutil, socket, ssl, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from upgrade import ROOT, SEC_RE, KEY_RE, bold, dim, red, green, yellow, cyan  # noqa: E402
-from confcheck import is_comment, is_setting, value_end, toml_str, insert_at  # noqa: E402 -- same line surgery as --fix
+from upgrade import ROOT, KEY_RE, is_comment, is_setting, scan, strip_comment, value_end, bold, dim, red, green, yellow, cyan  # noqa: E402
+from confcheck import insert_at, replace_file, toml_str  # noqa: E402 -- same line surgery as --fix
 
 try:
     import tomllib  # 3.11+
@@ -54,22 +54,24 @@ Certificates for TLS links
 
 
 def read_config(path):
-    """{section: {key: value}} plus 'peers': [ {..}, .. ].
-    ponytail: single-line values only -- every [server]/[tls]/[links] key is; use tomllib if that ever changes."""
-    cfg: dict = {"peers": []}
-    sec = None
-    for ln in open(path, encoding="utf-8"):
-        ln = ln.strip()
-        if ln.startswith("[[links.peers]]"):
-            sec = {}; cfg["peers"].append(sec); continue
-        m = re.match(r"\[([\w.]+)\]$", ln)
-        if m:
-            sec = cfg.setdefault(m[1], {}); continue
-        m = re.match(r"(\w+)\s*=\s*(.+?)\s*(#[^\"\]]*)?$", ln)
-        if m and sec is not None:
-            v = m[2]
-            try: sec[m[1]] = json.loads(v)
-            except ValueError: sec[m[1]] = v
+    """{section: {key: value}} plus 'peers': [ {..}, .. ] (the [[links.peers]] blocks)."""
+    text = open(path, encoding="utf-8").read()
+    if tomllib:
+        try:
+            cfg = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as e:
+            sys.exit(red(f"{path} is not valid TOML: {e}"))
+        return {**cfg, "links": {k: v for k, v in cfg.get("links", {}).items() if k != "peers"}, "peers": cfg.get("links", {}).get("peers", [])}
+    cfg: dict = {"links": {}, "peers": []}  # ponytail: before 3.11, strings, numbers, booleans and arrays of them only
+    sec, lines = cfg, text.splitlines()
+    for i, e, s, k in scan(lines):
+        if is_comment(lines[i]): continue
+        if s and s[1] == "[[links.peers]]": sec = {}; cfg["peers"].append(sec)
+        elif s: sec = cfg.setdefault(s[1].strip("[]"), {})
+        elif k:
+            v = " ".join([strip_comment(k[3]), *map(strip_comment, lines[i + 1:e + 1])]).strip()
+            try: sec[k[2]] = json.loads(re.sub(r",\s*\]$", "]", v))
+            except ValueError: sec[k[2]] = v if toml_str(v) is None else toml_str(v)
     return cfg
 
 
@@ -86,8 +88,10 @@ def scrypt_hash(pw):
 
 def cert_fingerprint(pem_path):
     """'sha256:<hex>' of the first certificate in a PEM file, the form [[links.peers]] fingerprint takes."""
-    with open(pem_path) as f:
-        return "sha256:" + hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
+    with open(pem_path) as f:  # a Let's Encrypt fullchain.pem holds the chain too: PEM_cert_to_DER_cert would run them together
+        m = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", f.read(), re.S)
+    if not m: raise ValueError("no certificate in it")
+    return "sha256:" + hashlib.sha256(ssl.PEM_cert_to_DER_cert(m[0])).hexdigest()
 
 
 def tls_paths(cfg, path):
@@ -119,16 +123,22 @@ def mode_for(dials, accepts):
     return "hub"
 
 
+def quote(s): return json.dumps(s, ensure_ascii=False)  # a TOML basic string has JSON's escapes
+
+
+def is_local(a): return a.startswith("127.") or a in ("::1", "localhost")
+
+
 def peer_block(name, pw=None, pw_hash=None, host=None, port=None, ips=None, fp=None, old=None):
-    out = ["[[links.peers]]", f'name = "{name}"']
+    out = ["[[links.peers]]", f"name = {quote(name)}"]
     if pw_hash: out.append(f'password_hash = "{pw_hash}"')
-    elif pw: out.append(f'password = "{pw}"')
+    elif pw: out.append(f"password = {quote(pw)}")
     if fp: out.append(f'fingerprint = "{fp}"')
     if host: out += [f'host = "{host}"', f"port = {port}"]
     if ips: out.append("allowed_ips = " + json.dumps(ips))
-    if old and not host:  # an edit rewrites the block: keep what the hub says about this leaf's opers (set by hand, see the template)
-        if old.get("oper_scope"): out.append("oper_scope = " + json.dumps(old["oper_scope"]))
-        if old.get("oper_deny"): out.append("oper_deny = " + json.dumps(old["oper_deny"]))
+    # an edit rewrites the block: keep what was set by hand (see the template). oper_* only go on the accepting side
+    for k in ("introduces", "leaf") + (() if host else ("oper_scope", "oper_deny")):
+        if old and k in old: out.append(f"{k} = {json.dumps(old[k], ensure_ascii=False)}")
     return "\n".join(out)
 
 
@@ -145,7 +155,7 @@ def links_block(mode, port, tls, pinned=False, bind="0.0.0.0"):
 # template's #[[links.peers]] examples are never touched.
 
 def headers(lines):
-    return [(i, SEC_RE.match(l)[1]) for i, l in enumerate(lines) if SEC_RE.match(l) and not is_comment(l)]
+    return [(i, s[1]) for i, _, s, _ in scan(lines) if s and not is_comment(lines[i])]
 
 
 def body_end(lines, start, stop):
@@ -230,17 +240,14 @@ def write_config(path, new):
     n = 1
     while os.path.exists(bak):  # two writes in the same second keep both backups
         n += 1; bak = f"{path}.pre-linkmgmt-{time.strftime('%Y%m%d-%H%M%S')}-{n}"
+    old = open(path, encoding="utf-8").read()
     shutil.copy2(path, bak); os.chmod(bak, 0o600)
-    tmp = path + ".linkmgmt-tmp"
-    with open(tmp, "w") as f:
-        f.write(new)
-    shutil.copymode(path, tmp)
-    os.replace(tmp, path)
+    replace_file(path, new)
     binary = os.path.join(ROOT, "bin/sekurircd")
     if os.path.exists(binary):
         r = subprocess.run([binary, "--check", "-c", path], capture_output=True, text=True)
         if r.returncode:
-            os.replace(bak, path)
+            replace_file(path, old); os.remove(bak)
             msg = (r.stdout + r.stderr).strip().splitlines()
             print(red(f"bin/sekurircd --check refused it: {msg[-1] if msg else r.returncode} -- your config was restored."))
             return None
@@ -249,7 +256,7 @@ def write_config(path, new):
     return bak
 
 
-def apply_local(path, edit, restart):
+def apply_local(path, edit):
     """Run `edit(lines)` on a copy of the config, show the diff, ask, write. False if nothing was written."""
     old = open(path, encoding="utf-8").read()
     lines = old.splitlines()
@@ -268,10 +275,7 @@ def apply_local(path, edit, restart):
     print(green(f"Written.") + dim(f"  Backup: {rel(bak)} (delete it once the link works: it may hold the old password)"))
     pidfile = os.path.join(ROOT, "sekurircd.pid")
     default = os.path.abspath(path) == os.path.join(ROOT, "config/sekurircd.toml")  # what ./sekurircd and the pidfile run
-    if restart:
-        how = "./sekurircd restart" if default else f"restart the ircd started with -c {rel(path)}"
-        print(yellow(f"This change needs an ircd restart (the link listener / TLS / enabling links): {how}\n"))
-    elif default and os.path.exists(pidfile) and yes("Rehash the running ircd now?"):
+    if default and os.path.exists(pidfile) and yes("Rehash the running ircd now?"):
         r = subprocess.run([os.path.join(ROOT, "bin/sekurircd"), "--rehash", "--pidfile", pidfile], capture_output=True, text=True)
         print(green("Rehashed.\n") if r.returncode == 0 else red(f"Rehash failed: {(r.stdout + r.stderr).strip()} -- /REHASH by hand.\n"))
     else:
@@ -440,6 +444,10 @@ def wizard(cfg, path, old=None, dry_run=False):
         kv["tls"] = "true" if tls else "false"
         print(yellow(f"[links] tls = {kv['tls']} applies to ALL links of this server."))
     if need_mode != "leaf" and "port" not in lk: kv["port"] = str(lport)
+    if not we_dial and is_local(lk.get("bind", "0.0.0.0")) and not is_local(rhost):  # makeconf's default next to services
+        kv["bind"] = '"0.0.0.0"'
+        print(yellow(f"The link listener is on {lk['bind']} (this machine only), where {name} can't reach it: opening it on all "
+                     "interfaces. The services link stays limited to its own allowed_ips."))
     tls_kv, blocked = {}, False
     if tls and need_mode != "leaf" and not cfg.get("tls", {}).get("enabled"):  # the TLS link listener reuses [tls]
         fp, why = own_fingerprint(cfg, path)
@@ -453,12 +461,11 @@ def wizard(cfg, path, old=None, dry_run=False):
             print(CERT_HELP + "\n")
     changes = [f"{k} = {v}" for k, v in kv.items()]
     if we_dial:
-        mine = peer_block(name, pw=pw, host=rhost, port=rport, fp=their_fp)
+        mine = peer_block(name, pw=pw, host=rhost, port=rport, fp=their_fp, old=old)
     elif pw:
         mine = peer_block(name, pw_hash=scrypt_hash(pw), ips=ips, fp=their_fp, old=old)
     else:  # edit, password kept: keep whatever it has (hash, plain, or only a fingerprint)
         mine = peer_block(name, pw_hash=old.get("password_hash"), pw=old.get("password"), ips=ips, fp=their_fp, old=old)
-    restart = (not lk.get("enabled")) or "tls" in kv or bool(tls_kv) or (lk.get("mode", "hub") == "leaf" and need_mode != "leaf")
 
     # cloaks are made by each user's own server: every server needs the same key, or a user's cloak (and a ban on it)
     # changes with the server they connect to
@@ -475,7 +482,7 @@ def wizard(cfg, path, old=None, dry_run=False):
         if new_secret: set_keys(lines, "security", {"host_masking_secret": f'"{new_secret}"'})
         put_peer(lines, mine.splitlines(), old["name"] if old else None)
 
-    if dry_run or blocked or not apply_local(path, edit, restart):
+    if dry_run or blocked or not apply_local(path, edit):
         print("Not written. To do it by hand (once [tls] has a certificate):" if blocked else
               "Not written. To do it by hand:" if not dry_run else "")
         if tls_kv: snippet("In [tls], set:\nenabled = true")
@@ -524,8 +531,8 @@ def wizard(cfg, path, old=None, dry_run=False):
     steps = [
         f"Check both configs:  tools/confcheck.py",
         f"Open TCP {rport} on {listen_side}'s firewall to the other server.",
-        f"{me}: {'restart the ircd (link listener / TLS / enabling links needs it)' if restart else '/REHASH (if not done above)'}",
-        f"{name}: restart its ircd (or /REHASH if links were already on with the same port/tls)",
+        f"{me}: /REHASH (if not done above); it opens the link listener and turns links and TLS on without dropping anyone",
+        f"{name}: /REHASH, or start its ircd",
         f"Bring it up: /CONNECT {name if we_dial else me}  on {me if we_dial else name}"
         + "  (autoconnect does it by itself unless set to false)",
         "Verify: /MAP and /LINKS on either side.",
@@ -551,7 +558,7 @@ def probe(host, port, tls=False, timeout=5.0):
             s = socket.create_connection((ip, port), timeout)
         except ConnectionRefusedError:
             out.append((False, f"{where}: refused -- the host answers but nothing listens on that port "
-                               "(ircd not running, links off / not restarted, or another port)")); continue
+                               "(ircd not running, links off / not rehashed, or another port)")); continue
         except socket.timeout:
             out.append((False, f"{where}: no answer in {timeout:.0f}s -- a firewall drops it (ufw/firewalld/pf, "
                                "or the provider's security group) or the host is down")); continue
@@ -589,7 +596,7 @@ def listening(lk, port):
     try:
         socket.create_connection(("127.0.0.1" if bind in ("0.0.0.0", "::", "") else bind, port), 2).close()
     except OSError:
-        return (False, f"LOCAL  nothing listens on link port {port} here yet -- paste the config and restart the ircd")
+        return (False, f"LOCAL  nothing listens on link port {port} here yet -- write the config and /REHASH")
     if not lk.get("enabled"):
         return (False, f"LOCAL  port {port} is already taken by another program (links are off here) -- pick another port")
     return (True, f"LOCAL  link listener is up on port {port}")
@@ -612,12 +619,12 @@ def nettest(cfg, name, we_dial, host, port, tls, ips=None, fresh=False):
     rows = []
     if we_dial:
         rows += probe(host, port, tls)
-        if fresh: rows.append((None, f"Until {name} has its config pasted and is restarted, 'refused' is expected."))
+        if fresh: rows.append((None, f"Until {name} has its config pasted and rehashed, 'refused' is expected."))
     else:
         rows.append(listening(cfg.get("links", {}), port))
         rows += probe(host, port, tls)
         if ips: rows.append(allowed(name, ips))
-        rows.append((None, f"This is only from inside. The real test is from {name}, after copying this tool there: "
+        rows.append((None, f"This is only from inside. The real test is from {name}, with its own copy of the tools: "
                            f"tools/linkmgmt.py test {host} {port}{' --tls' if tls else ''}"))
     for ok, t in rows:
         print(f"  {green('OK  ') if ok else red('FAIL') if ok is False else yellow('NOTE')} {t}")
@@ -657,7 +664,7 @@ def delete(cfg, path, dry_run=False):
         drop_peer(lines, name)
         if kv: set_keys(lines, "links", kv)
 
-    if dry_run or not apply_local(path, edit, restart=False):
+    if dry_run or not apply_local(path, edit):
         print(f"Delete the [[links.peers]] block with name = \"{name}\".")
         if kv: snippet("In [links]: " + ", ".join(f"{k} = {v}" for k, v in kv.items()) + ("   (no links left)" if not rest else ""))
         else: print()
@@ -712,7 +719,7 @@ def hubify(cfg, path, dry_run=False):
             if tls_kv: set_keys(lines, "tls", tls_kv)
 
         heading(f"1) On THIS server ({me}) -- {rel(path)}")
-        if dry_run or blocked or not apply_local(path, edit, restart=True):
+        if dry_run or blocked or not apply_local(path, edit):
             print("Not written. To do it by hand:" if not dry_run else "")
             snippet("In [links], set:\n" + "\n".join(f"{k} = {v}" for k, v in kv.items()))
             if tls_kv: snippet("In [tls], set:\nenabled = true")
@@ -749,7 +756,7 @@ def hubify(cfg, path, dry_run=False):
     print(HUB_TREE.format(up=up["name"]) + "\n")
     steps = [f"Check both configs:  tools/confcheck.py",
              f"Open TCP {port} on {name}'s firewall, for its leaves' addresses only.",
-             f"{name}: restart its ircd (a new mode and listener need a restart, /REHASH can't switch them). It re-links to {up['name']} by itself.",
+             f"{name}: /REHASH (if not done above): it opens the listener, and nobody is disconnected.",
              f"Verify the uplink: /LINKS on {name} (and {up['name']}) still shows both; then tools/linkmgmt.py test {name} {port}{' --tls' if tls else ''} from where its leaves are.",
              f"First leaf: on {name}, tools/linkmgmt.py add  (choose \"<leaf> dials {name}\"), and paste the other side on the leaf.",
              "Every server of the network needs the same [security] host_masking_secret (the tool prints it when it adds a leaf)."]
@@ -771,6 +778,17 @@ def selftest():
     assert c["server"]["name"] == "a.b" and c["links"] == {"enabled": True, "mode": "hub", "port": 7070}
     assert [p["name"] for p in c["peers"]] == ["x.y", "z.y"] and c["peers"][0]["allowed_ips"] == ["1.2.3.4"]
     assert c["peers"][1]["port"] == 7000 and c["tls"]["enabled"] is False
+    global tomllib
+    keep = tomllib
+    for tomllib in {keep, None} - {0}:  # what tomllib reads, the fallback for an older Python reads too
+        with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
+            f.write("[links]  # hub\n[[links.peers]] # a leaf\nname = 'x.y' # it\nallowed_ips = [\n  \"1.2.3.4\", # home\n  \"5.6.7.8\",\n]\n"
+                    + "password = " + quote('a"b\\c#d') + "\n")
+        p = read_config(f.name)["peers"][0]; os.unlink(f.name)
+        assert p == {"name": "x.y", "allowed_ips": ["1.2.3.4", "5.6.7.8"], "password": 'a"b\\c#d'}, p
+    tomllib = keep
+    b = peer_block("x.y", pw='a"b', host="h", port=1, old={"introduces": ["services.*"], "leaf": True, "oper_scope": "local"})
+    assert 'password = "a\\"b"' in b and 'introduces = ["services.*"]' in b and "leaf = true" in b and "oper_scope" not in b, b
     assert probe("nonexistent.invalid", 7000)[0][0] is False
     srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1); port = srv.getsockname()[1]
     r = probe("127.0.0.1", port); srv.close()

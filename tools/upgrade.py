@@ -75,8 +75,8 @@ def fail(s): out(f"  {red('✘')} {s}")
 
 
 def step(title):
-    global _step
-    _step += 1
+    global _step, _total
+    _step += 1; _total = max(_total, _step)  # a rollback at the end of an upgrade is one more than planned
     f = int(12 * _step / _total)
     out(); out(bold(cyan(f"━━ [{'█' * f}{'░' * (12 - f)}] Step {_step}/{_total}: {title}")))
 
@@ -250,23 +250,75 @@ def latest_release() -> Any:
 
 
 # ---------------------------------------------------------------- config news
-SEC_RE = re.compile(r"^\s*#?\s*(\[\[?[A-Za-z0-9_.-]+\]\]?)\s*$")
+SEC_RE = re.compile(r"^\s*#?\s*(\[\[?[A-Za-z0-9_.-]+\]\]?)\s*(?:#.*)?$")  # "[tls]   # a comment" is a header too
 KEY_RE = re.compile(r"^\s*(#\s*)?([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*?)\s*$")
 VAL_RE = re.compile(r"""^("|'|-?\d|\[|\{|true\b|false\b)""")
 
 
+def is_comment(ln): return ln.lstrip().startswith("#")
+
+
+def is_setting(ln):
+    """KEY_RE's match when `ln` sets a key; a commented '# key = value' counts, prose that looks like one doesn't."""
+    k = KEY_RE.match(ln)
+    return k if k and (not k[1] or (VAL_RE.match(k[3]) and not k[3].endswith("."))) else None
+
+
+def strip_comment(s):
+    """`s` up to its trailing comment: a # inside quotes is no comment."""
+    return re.match(r"""(?:[^"'#]|"(?:\\.|[^"\\])*"|'[^']*')*""", s)[0].rstrip()
+
+
+def value_end(lines, i):
+    """Last line of the setting starting at lines[i]: arrays, inline tables and triple-quoted strings span lines."""
+    v, com = KEY_RE.match(lines[i])[3], is_comment(lines[i])
+    more = lambda j: j + 1 < len(lines) and (not com or is_comment(lines[j + 1]))  # a commented value ends with its comment
+    text = lambda j: lines[j].lstrip().lstrip("#") if com else lines[j]
+    j = i
+    for q in ('"""', "'''"):
+        if v.startswith(q):
+            rest = v[3:]
+            while q not in rest and more(j):
+                j += 1; rest = text(j)
+            return j
+    def depth(s):
+        s = re.sub(r""""(?:\\.|[^"\\])*"|'[^']*'""", "", strip_comment(s))
+        return sum(s.count(c) for c in "[{") - sum(s.count(c) for c in "]}")
+    d = depth(v)
+    while d > 0 and more(j):
+        j += 1; d += depth(text(j))
+    return j
+
+
+def scan(lines):
+    """(first line, last line, header match or None, setting match or None) of each header, setting or other line. What
+    stands inside a value that spans lines is part of that setting, whatever it looks like."""
+    i = 0
+    while i < len(lines):
+        s = SEC_RE.match(lines[i]); k = None if s else is_setting(lines[i])
+        e = value_end(lines, i) if k else i
+        yield i, e, s, k
+        i = e + 1
+
+
 def parse_settings(text):
     """{(section, key): {value, active, doc}}, {sections}. Commented example
-    settings ('# key = value') count too -- templates document options that way."""
-    d, secs, sec, doc = {}, set(), "", []
-    for ln in (text or "").splitlines():
-        s = SEC_RE.match(ln)
+    settings ('# key = value') count too -- templates document options that way.
+    A setting in force belongs to the last header in force (a commented one above it changes nothing), and wins over a
+    commented example of the same key."""
+    d, secs, sec, act, doc = {}, set(), "", "", []
+    lines = (text or "").splitlines()
+    for i, _, s, k in scan(lines):
+        ln = lines[i]
         if s:
-            sec = s[1].strip("[]"); secs.add(sec); doc = []; continue
-        k = KEY_RE.match(ln)
-        if k and (not k[1] or (VAL_RE.match(k[3]) and not k[3].endswith("."))):
-            d[(sec, k[2])] = {"value": k[3], "active": not k[1], "doc": doc[-6:]}; doc = []
-        elif ln.strip().startswith("#"):
+            sec = s[1].strip("[]"); secs.add(sec); doc = []
+            if not is_comment(ln): act = sec
+        elif k:
+            at = (sec if k[1] else act, k[2])
+            if not (k[1] and d.get(at, {}).get("active")):
+                d[at] = {"value": k[3], "active": not k[1], "doc": doc[-6:]}
+            doc = []
+        elif is_comment(ln):
             t = ln.strip().lstrip("#").strip()
             if t and not set(t) <= set("-= "): doc.append(t)
         else:
@@ -339,13 +391,22 @@ def show_config_news(news, limit=25):
 def daemon_status():
     p = run(["./sekurircd", "status"], check=False)
     return {m[1]: m[2] == "running" for ln in p.stdout.splitlines()
-            if (m := re.match(r"(sekurircd|services|chanserv|netstats):\s+(\w+)", ln))}
+            if (m := re.match(r"(sekurircd|services|chanserv|netstats):\s+(?!not run here)(\w+)", ln))}
+
+
+def services_box():
+    """This machine runs the services daemon alone, linked to a hub elsewhere (what ./sekurircd calls services_only)."""
+    return not os.path.exists("config/sekurircd.toml") and os.path.exists("services/services.toml")
 
 
 def restart_daemons(services_only=False):
-    """services_only: the ircd code didn't change, so only bin/services restarts and nobody is disconnected."""
+    """services_only: only bin/services restarts and nobody is disconnected -- the ircd code didn't change, or there is
+    no ircd on this machine."""
+    services_only = services_only or services_box()
     out()
-    if services_only:
+    if services_box():
+        ok(bold("This machine runs services only: NickServ, ChanServ and the others restart -- nobody is disconnected"))
+    elif services_only:
         ok(bold("The ircd is unchanged: only services (NickServ, ChanServ, MemoServ, GroupServ, HostServ, BotServ) restart -- nobody is disconnected"))
         info("NickServ/ChanServ leave and re-link within seconds; SASL/IDENTIFY wait for them meanwhile.")
     else:
@@ -360,7 +421,7 @@ def restart_daemons(services_only=False):
         warn("Not restarting. The daemons keep running the " + bold("OLD") + " version until you do:")
         info(bold("./sekurircd restart-services" if services_only else "./sekurircd stop && ./sekurircd start"))
         return False
-    if shutil.which("systemctl") and run(["systemctl", "--user", "is-active", "--quiet", "sekurircd"], check=False).returncode == 0:
+    if shutil.which("systemctl") and run(["systemctl", "--user", "is-active", "--quiet", "services" if services_box() else "sekurircd"], check=False).returncode == 0:
         # systemd owns the daemons: a wrapper stop would just get them respawned (Restart=on-failure)
         ud = unit_dir()
         if os.path.exists(f"{ud}/services.service") and os.path.exists(f"{ud}/chanserv.service"):
@@ -421,7 +482,7 @@ def restart_daemons(services_only=False):
 
 # ---------------------------------------------------------------- backups
 def backup_dir():
-    d = os.path.expanduser(ARGS.backup_dir or prompt("Where should backups be saved?", "~/sekurircd-backups"))
+    d = os.path.abspath(os.path.expanduser(ARGS.backup_dir or prompt("Where should backups be saved?", "~/sekurircd-backups")))
     if not ARGS.dry_run:
         os.makedirs(d, exist_ok=True)
         if not os.access(d, os.W_OK): die(f"{d} is not writable")
@@ -430,7 +491,9 @@ def backup_dir():
 
 def config_backup(dest):
     p = run(["tools/backup-config.sh", dest], check=False)
-    m = re.search(r"(\S*sekurircd-backup-\S+\.tar\.gz)", p.stdout)
+    m = re.search(r"^ *(/.*/sekurircd-backup-\S+\.tar\.gz)$", p.stdout, re.M)  # the directory may have spaces in it
+    if p.returncode == 3:
+        ok("No live config yet, so no config backup"); return None
     if p.returncode or not m: die("Config backup failed -- aborting before touching anything.")
     ok(f"Config backup: {bold(m[1])}")
     return m[1]
@@ -439,7 +502,7 @@ def config_backup(dest):
 def full_backup(dest, cur):
     files = []
     for dp, dn, fn in os.walk(ROOT):
-        dn[:] = [d for d in dn if d not in BACKUP_EXCLUDE and not d.endswith(".dSYM")]
+        dn[:] = [d for d in dn if d not in BACKUP_EXCLUDE and not d.endswith(".dSYM") and os.path.join(dp, d) != dest]
         files += [os.path.join(dp, f) for f in fn
                   if not f.endswith((".pid", ".o", ".d", ".prev")) and f not in ("sekurircd-debug", "unit")]
     path = os.path.join(dest, f"sekurircd-full-{cur['version']}-{cur['short']}-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz")
@@ -448,7 +511,8 @@ def full_backup(dest, cur):
         with tarfile.open(path, "w:gz") as tf:
             for i, f in enumerate(files, 1):
                 rel = os.path.relpath(f, ROOT)
-                tf.add(f, arcname=f"sekurircd-{cur['version']}/{rel}", recursive=False)
+                try: tf.add(f, arcname=f"sekurircd-{cur['version']}/{rel}", recursive=False)
+                except FileNotFoundError: continue  # the running daemons replace their data files (a .tmp that was renamed)
                 LOG.w(f"full backup + {rel}"); bar(i, len(files), rel)
     finally:
         os.umask(old)
@@ -488,7 +552,13 @@ def switch(steps, target_sha, park=True):
             if up is not None and up.encode() != data:  # identical to the target: not really a local edit
                 open(f"{f}.upstream-{ver}", "w").write(up)
                 parked.append(f)
-            open(f, "wb").write(data)
+            try:
+                os.makedirs(os.path.dirname(f) or ".", exist_ok=True)  # the target may have deleted its directory
+                open(f, "wb").write(data)
+            except OSError as e:  # a directory where the file was, or the reverse: never lose the edit, nor the ones after it
+                mine = f.replace("/", "-") + ".mine"
+                open(mine, "wb").write(data)
+                warn(f"{f}: your edited copy can't go back there ({e.strerror}); it is in {bold(mine)}")
     return sorted(parked) if park else sorted(f for f in keep if f in changed)
 
 
@@ -548,7 +618,7 @@ def install_binaries():
 # driven by ./sekurircd (config/sekurircd.toml, services/services.toml, pidfiles
 # sekurircd.pid + services/services.pid), so render the templates for that layout.
 # services.service replaced chanserv.service (bin/services hosts NickServ, ChanServ, MemoServ, GroupServ, HostServ, BotServ); the old unit is retired below.
-UNITS = {"sekurircd": None, "services": "services/services.toml", "netstats": "stats/stats.toml"}  # unit -> config it needs
+UNITS = {"sekurircd": "config/sekurircd.toml", "services": "services/services.toml", "netstats": "stats/stats.toml"}  # unit -> config it needs
 
 
 def unit_dir():
@@ -600,7 +670,7 @@ def ensure_linger():
 
 
 def units_enabled():
-    return run(["systemctl", "--user", "is-enabled", "--quiet", "sekurircd"], check=False).returncode == 0
+    return run(["systemctl", "--user", "is-enabled", "--quiet", "services" if services_box() else "sekurircd"], check=False).returncode == 0
 
 
 def systemd_step():
@@ -609,7 +679,7 @@ def systemd_step():
     if not (sys.platform.startswith("linux") and shutil.which("systemctl")):
         info(dim("No systemd here -- skipping.")); return
     ud = unit_dir()
-    units = [n for n, cfg in UNITS.items() if os.path.exists(f"systemd/{n}.service") and (not cfg or os.path.exists(cfg))]
+    units = [n for n, cfg in UNITS.items() if os.path.exists(f"systemd/{n}.service") and os.path.exists(cfg)]
     for n in units:
         dst = f"{ud}/{n}.service"
         state = "not installed" if not os.path.exists(dst) else "up to date" if open(dst).read() == render_unit(n) else "differs from this install"
@@ -905,7 +975,8 @@ def upgrade(cur, st, tgt):
     backups = []
 
     step("Backing up")
-    backups.append(config_backup(dest))
+    b = config_backup(dest)
+    if b: backups.append(b)
     if do_full: backups.append(full_backup(dest, cur))
 
     step("Updating source")
@@ -958,9 +1029,9 @@ def upgrade(cur, st, tgt):
     fix_config()
     result = restart_daemons(svc_only) if any(st.values()) else None
     if not any(st.values()): info("No daemons were running -- start them with ./sekurircd start")
-    what = "services" if svc_only else "ircd"
+    what = "services" if svc_only or services_box() else "ircd"
     if result is None and any(st.values()) and not ARGS.no_restart and ask(f"The new {what} did not come up. Roll back now?", True):
-        rollback(); return
+        rollback(start=True); sys.exit(1)  # back on the old version: the upgrade did not happen
 
     out(); out(bold(green("━━ Upgrade complete")))
     info(f"v{cur['full']} → {bold('v' + tgt['full'])} in {time.monotonic() - t0:.0f}s")
@@ -1000,8 +1071,8 @@ def revert(prev):
     shutil.rmtree("bin.new", ignore_errors=True); shutil.rmtree("build.new", ignore_errors=True)
 
 
-def rollback():
-    global _step
+def rollback(start=False):
+    """start: the daemons ran before the upgrade and are down now, so they are started again whatever is left running."""
     if not os.path.exists(STATE_FILE): die("No previous upgrade recorded (logs/upgrade-state.json missing).")
     s = json.load(open(STATE_FILE))
     step("Roll back")
@@ -1032,12 +1103,35 @@ def rollback():
             ok("restored chanserv.service in place of services.service")
         else:
             run(["systemctl", "--user", "daemon-reload"], check=False)
-    st = daemon_status()
-    if any(st.values()): restart_daemons(bool(s.get("services_only")) and bool(st.get("sekurircd")))
+    st, up = daemon_status(), True
+    if start or any(st.values()):
+        bad = config_refused()
+        if bad:
+            up = False
+            fail(f"The version you went back to rejects your config -- NOT restarting: {bad}")
+            stamp = lambda f: re.sub(r"\D", "", f.rsplit(".pre-fix-", 1)[-1])
+            olds = [f for f in sorted(glob.glob("*/*.pre-fix-*")) if stamp(f) >= re.sub(r"\D", "", s["time"])]
+            if olds: info("The upgrade's config tidy-up kept your files as they were: " + ", ".join(olds))
+            info(f"Put the old file back (or restore a config backup), then {bold('./sekurircd restart')}")
+        else:
+            if start: ARGS.restart, ARGS.no_restart = True, False  # they are down: there is nobody left to disconnect
+            up = restart_daemons(bool(s.get("services_only")) and bool(st.get("sekurircd"))) is not None
     for f in s.get("parked", []):
         if os.path.exists(f): os.remove(f)
     os.remove(STATE_FILE)
-    ok(bold("Rolled back.")); info(f"log: {LOG.path}"); LOG.w("RESULT: ROLLED BACK")
+    (ok if up else warn)(bold("Rolled back" + ("." if up else ", but the daemons need you: see above."))); info(f"log: {LOG.path}")
+    LOG.w("RESULT: ROLLED BACK" + ("" if up else ", daemons not restarted"))
+    if not up: sys.exit(1)
+
+
+def config_refused():
+    """The error of the first daemon whose installed binary rejects its live config, or None."""
+    for binary, path in (("bin/sekurircd", "config/sekurircd.toml"), ("bin/services", "services/services.toml")):
+        if os.path.exists(binary) and os.path.exists(path):
+            p = run([binary, "--check", "-c", path], check=False)
+            if p.returncode and "unrecognized argument" not in p.stdout + p.stderr:  # that one predates --check
+                return ((p.stdout + p.stderr).strip().splitlines() or [f"{binary} --check exited {p.returncode}"])[-1]
+    return None
 
 
 def check():

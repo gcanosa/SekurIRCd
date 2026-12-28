@@ -18,7 +18,10 @@
 /config/ircd.smotd
 /config/ircd.rules
 /config/spamfilters.conf
+/config/services-remote.toml
 /services/services.toml
+/services/services.toml.disabled
+/services/tls/
 /services/*.json
 /services/*.json.bak*
 /services/*.pid
@@ -43,6 +46,7 @@ plans/
 /dist/
 __pycache__/
 /ircop-levels.md
+*.toml.bak*
 *.pre-fix-*
 *.pre-linkmgmt-*
 *.linkmgmt-tmp

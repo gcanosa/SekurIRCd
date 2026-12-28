@@ -151,7 +151,7 @@ def render_services(a):
         S += ["", "[groupserv]", "# Groups of accounts (!staff) for ChanServ access lists (/msg GroupServ HELP).", "enabled = true", "max_groups = 5"]
         S += ["", "[hostserv]", "# Vhosts users request (staff approve) or take from an offer (/msg HostServ HELP).", "enabled = true", "cooldown = \"1d\""]
         S += ["", "[botserv]", "# Bots staff make and channel owners put in their channels (/msg BotServ HELP).", "enabled = true"]
-    S += ["", "[storage]", "# Relative to the directory bin/services runs from.", 'path = "chanserv.json"', "backup_count = 5"]
+    S += ["", "[storage]", "# Relative to this file.", 'path = "chanserv.json"', "backup_count = 5"]
     return "\n".join(S) + "\n"
 
 
@@ -440,7 +440,9 @@ def interview():
         section("stats panel (stats/stats.toml)")
         print(dim("  A web page for admins: world map of the servers, users over time, splits and their reasons, uptime,\n"
                   "  services, protection (DNSBL, proxy scanner, spam filter), bans and health checks. Collected by services."))
-        a["stats"] = yes("Enable the network stats panel?", False)
+        if sys.version_info < (3, 11):
+            print(dim(f"  Skipped: the panel needs Python 3.11 or newer, and this is {sys.version_info[0]}.{sys.version_info[1]}."))
+        a["stats"] = sys.version_info >= (3, 11) and yes("Enable the network stats panel?", False)
         if a["stats"]:
             a["statsline"] = True
             a["stats_port"] = int(ask("Panel port", "8089", chk_port))
@@ -476,8 +478,8 @@ def check(binary, path):
         exe = shutil.which(binary)
     if not exe:
         print(yellow(f"  ! {binary} not built, skipped its --check (run make)")); return True
-    r = subprocess.run([exe, "--config", path, "--check"], capture_output=True, text=True,
-                       cwd=os.path.dirname(os.path.abspath(path)))
+    path = os.path.abspath(path)  # it runs from the config's directory: a relative path would not be found there
+    r = subprocess.run([exe, "--config", path, "--check"], capture_output=True, text=True, cwd=os.path.dirname(path))
     print(("  " + green("✔ ") if r.returncode == 0 else "  " + red("✘ ")) + (r.stdout + r.stderr).strip())
     return r.returncode == 0
 
@@ -505,11 +507,11 @@ def write_all(files, svc_path, has_ircd=True):
     backups = []
     for path, text in files:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        bak = None
+        bak = mode = None
         if os.path.exists(path):
-            bak = f"{path}.bak-{stamp}"
-            shutil.copy2(path, bak)
-        backups.append((path, bak))
+            bak, mode = f"{path}.bak-{stamp}", os.stat(path).st_mode & 0o777
+            shutil.copy2(path, bak); os.chmod(bak, 0o600)  # it may hold plain-text passwords
+        backups.append((path, bak, mode))
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
             fh.write(text)
         os.chmod(path, 0o600)
@@ -522,11 +524,11 @@ def write_all(files, svc_path, has_ircd=True):
             print(("  " + green("✔ ") if r.returncode == 0 else "  " + red("✘ ")) + (r.stdout + r.stderr).strip())
             ok = ok and r.returncode == 0
     if not ok:
-        for path, bak in backups:
-            if bak: shutil.move(bak, path)
+        for path, bak, mode in backups:
+            if bak: shutil.move(bak, path); os.chmod(path, mode)
             else: os.remove(path)
         sys.exit(red("confcheck did not accept the generated config, so nothing was changed. Please report this as a bug."))
-    for path, bak in backups:
+    for path, bak, _ in backups:
         print(green(f"  wrote {path}") + (dim(f"  (old file kept as {bak})") if bak else ""))
 
 
@@ -606,16 +608,17 @@ def selftest():
         assert r.returncode == 0 and " ! " not in r.stdout, r.stdout  # confcheck has nothing to say about our output
     assert render(dict(a, svc=False))[1] is None and render_protection(dict(a, protect=False)) is None
     assert render_stats(dict(a, stats=False)) is None
-    sys.path.insert(0, os.path.join(ROOT, "stats"))
-    import netstats
-    with tempfile.TemporaryDirectory() as d:
-        p = os.path.join(d, "stats.toml")
-        open(p, "w").write(render_stats(a))
-        c = netstats.load_config(p)
-        assert c["users"][0]["role"] == "admin" and c["http"]["public"] and c["network"] == "TestNet"
-        assert c["health"]["ports"] == [6667] and c["http"]["tls_cert"].endswith("config/tls/cert.pem")
-        open(p, "w").write(render_stats(dict(a, stats_bind="127.0.0.1", stats_host="stats.test.org")))
-        assert netstats.load_config(p)["http"]["hostname"] == "stats.test.org"
+    if sys.version_info >= (3, 11):  # the panel needs tomllib
+        sys.path.insert(0, os.path.join(ROOT, "stats"))
+        import netstats
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "stats.toml")
+            open(p, "w").write(render_stats(a))
+            c = netstats.load_config(p)
+            assert c["users"][0]["role"] == "admin" and c["http"]["public"] and c["network"] == "TestNet"
+            assert c["health"]["ports"] == [6667] and c["http"]["tls_cert"].endswith("config/tls/cert.pem")
+            open(p, "w").write(render_stats(dict(a, stats_bind="127.0.0.1", stats_host="stats.test.org")))
+            assert netstats.load_config(p)["http"]["hostname"] == "stats.test.org"
     if "tomllib" in sys.modules:
         assert tomllib.loads(ircd)["debug_channel"]["stats_interval"] == 300
         assert tomllib.loads(render(dict(a, dbg="", statsline=False))[0]).get("debug_channel") is None
@@ -702,7 +705,8 @@ def main():
         print(f"  the hub:       its operator adds this machine to the hub's [[links.peers]] entry for {a['svc_name']} (allowed_ips) and opens the link port")
         if a.get("svc_cert"):
             print(f"  certificate:   openssl req -x509 -newkey rsa:2048 -nodes -days 825 -keyout {a['svc_key']} -out {a['svc_cert']} -subj /CN={a['svc_name']}")
-            print(f"                 openssl x509 -in {a['svc_cert']} -noout -fingerprint -sha256   {dim('(give the hub operator this fingerprint: fingerprint = \"...\" on the entry)')}")
+            give = dim('(give the hub operator this fingerprint: fingerprint = "..." on the entry)')  # no \ inside {}: Python < 3.12
+            print(f"                 openssl x509 -in {a['svc_cert']} -noout -fingerprint -sha256   {give}")
         if a.get("hub_pin_want"):
             print(yellow(f"  ! fill in the hub certificate's fingerprint in {o.services} ([link] fingerprint), or services refuse to link"))
         print(f"  start:         ./sekurircd start   {dim('(no config/sekurircd.toml here, so it manages services only)')}")

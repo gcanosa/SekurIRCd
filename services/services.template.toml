@@ -277,8 +277,7 @@ realname = "Channel Registration Service"
 #  [storage] -- ChanServ's registrations
 # =============================================================================
 [storage]
-# [optional] Channel database, relative to the directory bin/services runs
-# from (not this file).
+# [optional] Channel database, relative to this file.
 path = "chanserv.json"
 # [optional] Rotating backups (<path>.bak1 = newest); a missing or corrupt
 # file falls back to the newest readable one.

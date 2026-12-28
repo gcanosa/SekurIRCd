@@ -33,7 +33,8 @@ Exit status: 0 = OK (warnings allowed), 1 = errors found (--fix: refused / not a
 import argparse, contextlib, difflib, glob, grp, io, json, os, pwd, re, shutil, stat, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from upgrade import ROOT, TEMPLATES, SEC_RE, KEY_RE, VAL_RE, parse_settings, bold, dim, red, green, yellow, cyan  # noqa: E402
+from upgrade import (ROOT, TEMPLATES, SEC_RE, KEY_RE, is_comment, is_setting, parse_settings, scan, strip_comment, value_end,  # noqa: E402
+                     bold, dim, red, green, yellow, cyan)
 
 try:
     import tomllib  # 3.11+
@@ -101,13 +102,15 @@ def check_syntax(path):
 
 def check_daemon(path, binary):
     if binary.endswith(".py"):  # the stats panel: Python, `-c FILE check`; exit 3 = valid but no login can open it
+        if tomllib is None:  # the panel is optional: it must not make the ircd's config look refused
+            warn("not validated: the stats panel needs Python 3.11 or newer, and this is " + ".".join(map(str, sys.version_info[:2]))); return
         p = subprocess.run([sys.executable, binary, "-c", path, "check"], capture_output=True, text=True)
         msg = (p.stdout + p.stderr).strip().splitlines()
         if p.returncode == 0:
             ok(f"{os.path.basename(binary)} check")
             for m in msg:
-                if m.startswith("netstats: WARNING: "): warn(m.removeprefix("netstats: WARNING: "))
-        elif p.returncode == 3: warn(msg[-1].removeprefix("netstats: ") if msg else "the panel has no logins")
+                if m.startswith("netstats: WARNING: "): warn(m[len("netstats: WARNING: "):])
+        elif p.returncode == 3: warn(re.sub("^netstats: ", "", msg[-1]) if msg else "the panel has no logins")
         else: err(msg[-1] if msg else f"{binary} check exited {p.returncode}")
         return
     if not os.path.exists(binary):
@@ -191,7 +194,7 @@ def check_template(path, tpl, quiet, issues=None):
         issues.append(("unknown", sec, key, why))
 
     name = live.get(("server", "name"), {})
-    if name.get("active") and "." not in name["value"].split("#")[0]:
+    if name.get("active") and "." not in strip_comment(name["value"]):
         warn(f"[server] name = {name['value'].strip()}: has no dot -- clients (TheLounge, irc-framework) "
              "read it as a nick, so oper notices land in the active channel; use a hostname like irc.example.org")
 
@@ -215,49 +218,10 @@ def check_template(path, tpl, quiet, issues=None):
 NOTE = "# confcheck --fix:"
 
 
-def is_setting(ln):
-    k = KEY_RE.match(ln)
-    return bool(k and (not k[1] or (VAL_RE.match(k[3]) and not k[3].endswith("."))))
-
-
-def is_comment(ln): return ln.lstrip().startswith("#")
-
-
-def bracket_delta(s):
-    d, q, i = 0, None, 0
-    while i < len(s):
-        ch = s[i]
-        if q:
-            if ch == "\\" and q == '"': i += 1
-            elif ch == q: q = None
-        elif ch in "\"'": q = ch
-        elif ch == "#": break
-        elif ch in "[{": d += 1
-        elif ch in "]}": d -= 1
-        i += 1
-    return d
-
-
-def value_end(lines, i):
-    """Last line of the setting starting at lines[i]: arrays, inline tables and triple-quoted strings span lines."""
-    v = KEY_RE.match(lines[i])[3]
-    uncomment = (lambda s: s.lstrip().lstrip("#")) if is_comment(lines[i]) else (lambda s: s)
-    for q in ('"""', "'''"):
-        if v.startswith(q):
-            j, rest = i, v[3:]
-            while q not in rest and j + 1 < len(lines):
-                j += 1; rest = uncomment(lines[j])
-            return j
-    j, depth = i, bracket_delta(v)
-    while depth > 0 and j + 1 < len(lines):
-        j += 1; depth += bracket_delta(uncomment(lines[j]))
-    return j
-
-
 def span(lines, sec, active=True):
     """(header line or -1 for the top level, next header of any kind, next active header) of the first [sec],
     or None. `active`: only an uncommented header counts as [sec]."""
-    hs = [(i, SEC_RE.match(l)[1].strip("[]"), not is_comment(l)) for i, l in enumerate(lines) if SEC_RE.match(l)]
+    hs = [(i, s[1].strip("[]"), not is_comment(lines[i])) for i, _, s, _ in scan(lines) if s]
     for n, (i, s, act) in enumerate(hs):
         if (sec == "" and n == 0) or (s == sec and (act or not active)):
             start = -1 if sec == "" else i
@@ -267,16 +231,13 @@ def span(lines, sec, active=True):
 
 
 def settings_in(lines, sec):
-    """[(key, first line, last line)] of the active settings in [sec]."""
-    sp, res = span(lines, sec), []
-    if not sp:
-        return res
-    i = sp[0] + 1
-    while i < sp[2]:
-        if is_setting(lines[i]) and not is_comment(lines[i]):
-            e = value_end(lines, i); res.append((KEY_RE.match(lines[i])[2], i, e)); i = e + 1
-        else:
-            i += 1
+    """[(key, first line, last line)] of the active settings in [sec], in every [[sec]] block when it repeats."""
+    res, cur = [], ""
+    for i, e, s, k in scan(lines):
+        if is_comment(lines[i]):
+            continue
+        if s: cur = s[1].strip("[]")
+        elif k and cur == sec: res.append((k[2], i, e))
     return res
 
 
@@ -299,6 +260,13 @@ def insert_at(lines, sec, active=True):
 
 def comment_out(lines, a, b, why):
     lines[a:b + 1] = [f"{NOTE} {why}", *commented(lines[a:b + 1])]
+
+
+def drop_section(lines, sec, why):
+    """Comment out [sec], every block of it when it repeats."""
+    while span(lines, sec):
+        s, _, end = span(lines, sec)
+        comment_out(lines, s, end - 1, why)
 
 
 def set_key(lines, sec, val):
@@ -341,20 +309,15 @@ def toml_str(raw):
 def plain_passwords(lines):
     """[(line, label, password)] for each plain-text password in a sekurircd.toml the server could check as a hash
     instead. A link peer with a host dials out and has to send the real password, so it's left alone."""
-    res = []
-    hs = [(n, SEC_RE.match(l)[1].strip("[]")) for n, l in enumerate(lines) if SEC_RE.match(l) and not is_comment(l)]
-    count = {}
-    for n, (start, sec) in enumerate(hs):
-        end = hs[n + 1][0] if n + 1 < len(hs) else len(lines)
+    res, blocks, count = [], [["", {}]], {}
+    for i, e, s, k in scan(lines):
+        if is_comment(lines[i]): continue
+        if s: blocks.append([s[1].strip("[]"), {}])
+        elif k: blocks[-1][1][k[2]] = (i, e)
+    for sec, keys in blocks:
         idx = count[sec] = count.get(sec, -1) + 1
         if sec not in HASHABLE:
             continue
-        keys, j = {}, start + 1
-        while j < end:
-            if is_setting(lines[j]) and not is_comment(lines[j]):
-                e = value_end(lines, j); keys[KEY_RE.match(lines[j])[2]] = (j, e); j = e + 1
-            else:
-                j += 1
         if sec == "links.peers" and "host" in keys:
             continue
         for key in HASHABLE[sec]:
@@ -401,7 +364,7 @@ def secret_files():
     if os.path.exists(S):
         v = parse_settings(open(S).read())[0].get(("tls", "key_file"))
         if v and v["active"]:
-            out.append((os.path.normpath(os.path.join(os.path.dirname(S), v["value"].split("#")[0].strip().strip("\"'"))),
+            out.append((os.path.normpath(os.path.join(os.path.dirname(S), toml_str(v["value"]) or "")),
                         "the TLS private key"))
     out += [(f, "account password hashes and e-mails") for f in sorted(glob.glob("config/accounts.json*"))]
     out += [(f, "channel password hashes") for f in sorted(glob.glob("services/*.json*"))]
@@ -409,6 +372,10 @@ def secret_files():
     out += [(f, "stats history: server addresses, ban masks") for f in sorted(glob.glob("stats/stats.db*"))]
     out += [(f, "a --fix backup: may hold the old plain-text passwords") for f in sorted(glob.glob("*/*.pre-fix-*"))]
     out += [(f, "a linkmgmt backup: may hold link passwords") for f in sorted(glob.glob("*/*.pre-linkmgmt-*"))]
+    out += [(f, "a makeconf/mkcert backup: may hold passwords") for f in sorted(glob.glob("*/*.toml.bak*"))]
+    out += [(f, "an included config file: may hold passwords") for f in sorted(glob.glob("config/*/*.toml"))]
+    out += [(f, "the services daemon's private key") for f in sorted(glob.glob("services/tls/*.key") + glob.glob("services/tls/*key.pem"))]
+    out += [("config/services-remote.toml", "makeconf's file for the services machine: holds the link password")]
     out += [(f, "linkmgmt's part for another server: holds the link password") for f in sorted(glob.glob("link-for-*.toml"))]
     return [(f, what) for f, what in dict(out).items() if os.path.isfile(f)]
 
@@ -457,7 +424,7 @@ def sudo_for(path, me):
 def protection_path(lines):
     """Where sekurircd.toml's protection file is (relative to ROOT), or None when it's turned off."""
     v = parse_settings("\n".join(lines))[0].get(("security", "protection_file"))
-    f = v["value"].split("#")[0].strip().strip("\"'") if v and v["active"] else "protection.toml"
+    f = toml_str(v["value"]) if v and v["active"] else "protection.toml"
     return os.path.normpath(os.path.join(os.path.dirname(S), f)) if f else None
 
 
@@ -495,8 +462,13 @@ def fill_missing(lines, tpl):
     """Every option the template documents that `lines` lacks, added commented out (the built-in default applies)
     to its section; sections it lacks are appended whole, commented out."""
     t = open(tpl).read().splitlines()
-    live, secs = parse_settings("\n".join(lines))
     ref, _ = parse_settings("\n".join(t))
+    while add_missing(lines, t, ref): pass  # again after a new section: a [[table]] documents some options in a later example
+
+
+def add_missing(lines, t, ref):
+    """One round of fill_missing; True when it added a whole section."""
+    live, secs = parse_settings("\n".join(lines))
     by_sec = {}
     for s, k in ref:
         if (s, k) not in live:
@@ -512,6 +484,7 @@ def fill_missing(lines, tpl):
             prev = len(blk)
         i = insert_at(lines, s, active=False)
         lines[i:i] = body
+    return any(s and s not in secs for s in by_sec)
 
 
 def fix_dnsbl(F, prot):
@@ -534,7 +507,15 @@ def fix_dnsbl(F, prot):
 def move_section(F, src, sec, dst, nsec, keymap=None):
     """Copy [sec]'s settings into [nsec] of dst where dst doesn't set them (dst's own values win there already),
     then comment [sec] out. keymap: key -> (new key, new value lines) or None to drop it."""
-    have = parse_settings("\n".join(F[dst]))[0]
+    have, why = parse_settings("\n".join(F[dst]))[0], f"[{sec}] moved to [{nsec}] in {dst} (values already set there were kept)"
+    s, _, end = span(F[src], sec)
+    if F[src][s].lstrip().startswith("[["):  # it repeats: whole blocks, unless dst has some of its own
+        if not span(F[dst], nsec):
+            blocks = list(F[src])
+            while span(blocks, sec):
+                s, _, end = span(blocks, sec)
+                F[dst] += ["", *blocks[s:end]]; del blocks[s:end]
+        return drop_section(F[src], sec, why)
     for key, a, e in settings_in(F[src], sec):
         val = F[src][a:e + 1]
         if keymap:
@@ -544,8 +525,7 @@ def move_section(F, src, sec, dst, nsec, keymap=None):
             key, val = m
         if not have.get((nsec, key), {}).get("active"):
             set_key(F[dst], nsec, renamed(val, key))
-    s, _, end = span(F[src], sec)
-    comment_out(F[src], s, end - 1, f"[{sec}] moved to [{nsec}] in {dst} (values already set there were kept)")
+    drop_section(F[src], sec, why)
 
 
 def plan_fix():
@@ -587,8 +567,7 @@ def plan_fix():
             elif kind == "legacy_sec" and sec == "dnsbl" and prot and tomllib:
                 load(prot)
                 why = fix_dnsbl(F, prot)
-                s, _, end = span(F[path], sec)
-                comment_out(F[path], s, end - 1, f"[dnsbl] {why}")
+                drop_section(F[path], sec, f"[dnsbl] {why}")
             elif kind == "retired" and sec in RETIRED_TO and os.path.exists(RETIRED_TO[sec][0]):
                 dst, nsec = RETIRED_TO[sec]
                 load(dst)
@@ -598,7 +577,7 @@ def plan_fix():
                     if key not in known:
                         return None
                     if key == "store_file":  # was relative to sekurircd.toml's directory, is to services.toml's
-                        f = KEY_RE.match(val[0])[3].split("#")[0].strip().strip("\"'")
+                        f = toml_str(KEY_RE.match(val[0])[3]) or ""
                         f = os.path.relpath(os.path.join(os.path.dirname(path), f), os.path.dirname(dst))
                         val = [f"store_file = {json.dumps(f)}"]
                     return key, val
@@ -609,11 +588,10 @@ def plan_fix():
                     load(dst)
                     move_section(F, path, sec, dst, sec)
             elif kind == "unknown_sec":
-                s, _, end = span(F[path], sec)
-                comment_out(F[path], s, end - 1, f"{rest[0]} -- the server ignores it")
+                drop_section(F[path], sec, f"{rest[0]} -- the server ignores it")
             elif kind == "unknown":
-                a, e = next((a, e) for k, a, e in settings_in(F[path], sec) if k == rest[0])
-                comment_out(F[path], a, e, rest[1].replace(" (likely ignored)", "") + " -- the server ignores it")
+                for k, a, e in reversed(settings_in(F[path], sec)):
+                    if k == rest[0]: comment_out(F[path], a, e, rest[1].replace(" (likely ignored)", "") + " -- the server ignores it")
 
     if prot and prot in F and orig[prot] is None:
         if not F[prot]:
@@ -641,6 +619,39 @@ def show_diff(changes):
             print("  " + (green(l) if l.startswith("+") else red(l) if l.startswith("-") else cyan(l) if l.startswith("@@") else dim(l)))
 
 
+def flat(d, sec=""):
+    """{(section, key): [value in each block]} of parsed TOML."""
+    res = {}
+    for k, v in d.items():
+        blocks = [v] if isinstance(v, dict) else v if isinstance(v, list) and v and all(isinstance(x, dict) for x in v) else None
+        if blocks is None:
+            res.setdefault((sec, k), []).append(v)
+        for b in blocks or []:
+            for at, vals in flat(b, f"{sec}.{k}" if sec else k).items(): res.setdefault(at, []).extend(vals)
+    return res
+
+
+def lost_settings(old, new, tpl):
+    """The settings the template documents that `new` no longer has as `old` had them, by a real TOML parser and not by the
+    line surgery above: --fix must leave every one of them alone. (Passwords become hashes, checked by the daemon.)"""
+    a, b, ref = flat(tomllib.loads(old)), flat(tomllib.loads(new)), parse_settings(open(tpl).read())[0]
+    skip = {(s, k + end) for s, ks in HASHABLE.items() for k in ks for end in ("", "_hash")}
+    return [f"[{s}] {k}" if s else k for (s, k), v in a.items() if (s, k) in ref and (s, k) not in skip and b.get((s, k)) != v]
+
+
+def replace_file(path, text, like=None):
+    """Atomic write that keeps the file's mode and owner (a config written as root must stay readable to the daemon) and
+    follows a symlink. `like`: the file to take them from when `path` is new."""
+    real = os.path.realpath(path)
+    st, tmp = os.stat(like or real), real + ".tmp-write"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(text)
+    with contextlib.suppress(PermissionError):
+        os.chown(tmp, st.st_uid, st.st_gid)
+    os.chmod(tmp, stat.S_IMODE(st.st_mode))
+    os.replace(tmp, real)
+
+
 def apply_fix(changes):
     """Write `changes` (backups first), have the daemons validate the result, restore everything if they refuse."""
     if tomllib:
@@ -655,20 +666,17 @@ def apply_fix(changes):
         if bak:
             shutil.copy2(p, bak)
             os.chmod(bak, 0o600)  # it may hold the plain-text passwords --fix just hashed
-        tmp = p + ".fix-tmp"
-        with open(tmp, "w") as f:
-            f.write(new)
-        shutil.copymode(p if old is not None else S, tmp)
-        os.replace(tmp, p)
+        replace_file(p, new, None if old is not None else S)
         done.append((p, bak))
     for path, binary in CHECKERS.items():
-        if os.path.exists(path) and os.path.exists(binary):
+        if os.path.exists(path) and os.path.exists(binary) and not binary.endswith(".py"):  # --fix never touches stats.toml
             r = subprocess.run([binary, "--check", "-c", path], capture_output=True, text=True)
             if r.returncode and "unrecognized argument" not in r.stdout + r.stderr:
                 msg = (r.stdout + r.stderr).strip().splitlines()
                 err(f"{binary} --check rejects the fixed {path}: {msg[-1] if msg else r.returncode} -- restored your files")
                 for p, bak in done:
-                    os.replace(bak, p) if bak else os.remove(p)
+                    if bak: replace_file(p, changes[p][0]); os.remove(bak)
+                    else: os.remove(p)
                 return False
     for p, bak in done:
         ok(f"wrote {p}" + (dim(f"  (backup: {bak})") if bak else dim("  (new file)")))
@@ -718,16 +726,33 @@ def selftest():
             s, pr, sv = (open(p).read() for p in (S, P, SV))
         finally:
             os.chdir(cwd)
-    assert "# bogus = [\n#   1,\n# ]" in s and '#motd = "m"' in s and "# flood_max_msgs = 7" in s and "# [dnsbl]" in s, s
+    assert "# bogus = [\n#   1,\n# ]" in s and '#motd = "m"' in s and "# flood_max_msgs = 7" in s, s
+    assert "# [dnsbl]" in s or not tomllib, s  # converting it takes a TOML parser: an older Python leaves it alone
     assert '  password_hash = "scrypt$16384$8$1$' in s and "s3cr#t" not in s and 'password = "p1"' not in s, s
     assert 'password = "p2"' in s and len(re.findall(r"password_hash = ", s)) == 2, s  # the dialing peer keeps its own
     import hashlib
     salt, dig = re.search(r'scrypt\$16384\$8\$1\$(\w+)\$(\w+)', s).groups()
     assert hashlib.scrypt(b"s3cr#t", salt=bytes.fromhex(salt), n=16384, r=8, p=1, dklen=64).hex() == dig
-    assert "max_msgs = 7\n" in pr and '[[blacklist.zone]]\nname = "z.org"' in pr and 'action = "zline"' in pr, pr
+    assert "max_msgs = 7\n" in pr, pr
+    assert not tomllib or ('[[blacklist.zone]]\nname = "z.org"' in pr and 'action = "zline"' in pr), pr
     assert "max_accounts = 3\n" in sv and 'store_file = "../config/accounts.json"' in sv, sv  # services' own value wins
     if tomllib:
         tomllib.loads(s); tomllib.loads(pr); tomllib.loads(sv)
+    # what the line surgery must read as TOML does: a header with a comment after it, a setting below a commented header, a
+    # commented example under the setting in force, headers and settings inside a string, and every block of a [[table]]
+    lines = ('[server]   # who we are\nname = "a.b"\n#name = "x.y"\n[links] # hub\n#[[links.peers]]\nport = 7 # "x"\n[messages]\n'
+             'motd = """\n[links]\nport = 1\n"""\n[[operators]]\nname = "a"\nodd = 1\n[[operators]]\nname = "b"\nodd = [\n 2]\n').splitlines()
+    d = parse_settings("\n".join(lines))[0]
+    assert d[("server", "name")]["value"] == '"a.b"' and d[("links", "port")]["active"] and ("links.peers", "port") not in d, d
+    assert [k for k, *_ in settings_in(lines, "messages")] == ["motd"] and len(settings_in(lines, "links")) == 1
+    assert [(a, e) for k, a, e in settings_in(lines, "operators") if k == "odd"] == [(13, 13), (16, 17)]
+    drop_section(lines, "operators", "x"); assert not span(lines, "operators") and settings_in(lines, "links")
+    if tomllib:  # the net under it: a documented setting that would be lost is named, a moved or unknown one is not
+        with tempfile.TemporaryDirectory() as d:
+            tpl = os.path.join(d, "t"); open(tpl, "w").write("[tls]\nport = 1\n[[operators]]\nname = \"x\"\n")
+            assert lost_settings("tls = {port = 2}\n[a]\nx = 1", "[a]\n", tpl) == ["[tls] port"]
+            two = '[[operators]]\nname = "a"\n[[operators]]\nname = "b"\n'
+            assert lost_settings(two, two + "[tls]\nport = 3", tpl) == [] and lost_settings(two, two.replace('"b"', '"c"'), tpl) == ["[operators] name"]
     with tempfile.TemporaryDirectory() as d:  # permissions: the warning carries the exact fix
         f = os.path.join(d, "s.toml"); open(f, "w").write("")
         for mode, expect in ((0o644, f"everyone on this machine (644) -- fix: chmod 600 {f}"), (0o600, "private")):
@@ -746,8 +771,11 @@ def report(config, quiet):
     errors = warnings = 0
     tpl_of = {live: tpl for tpl, live in TEMPLATES.items()}
     targets = [config] if config else list(tpl_of)
+    services_box = not config and not os.path.exists(S) and os.path.exists(SV)
     for path in targets:
         print(f"\n{bold(path)}")
+        if path == S and services_box:
+            note("not installed: this machine runs the services daemon only, linked to a hub elsewhere"); continue
         if not os.path.exists(path):
             (note if path in OPTIONAL else err)(
                 "not installed" + (" (optional)" if path in OPTIONAL else "")
@@ -811,6 +839,16 @@ def fix(write, quiet):
             print(f"  {len(left)} warning(s) need you:")
             for l in left: print("  " + l)
         return 0
+    tpl_of = {live: tpl for tpl, live in TEMPLATES.items()}
+    for p, (old, new) in changes.items():
+        try:
+            lost = lost_settings(old, new, tpl_of.get(p, tpl_of[P])) if tomllib and old is not None else []
+        except tomllib.TOMLDecodeError as e:
+            lost = [f"the file into one that doesn't parse ({e})"]
+        if lost:  # a bug in --fix, never the user's file
+            print(f"\n  {red('✘')} {p}: --fix would change {', '.join(lost)}, which it must not -- nothing written. Please report "
+                  "this as a bug, with that part of the file.")
+            return 1
     show_diff(changes)
     print()
     if not write:
@@ -844,6 +882,8 @@ def main():
         ap.error("--write goes with --fix")
     if a.config:
         a.config = os.path.abspath(a.config)
+        live = os.path.relpath(os.path.realpath(a.config), os.path.realpath(ROOT))
+        if live in CHECKERS: a.config = live  # each live file has its own checker and template
     os.chdir(ROOT)
     if not a.no_banner:
         subprocess.run(["sh", "-c", ". tools/lib.sh; banner"])

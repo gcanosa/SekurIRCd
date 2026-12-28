@@ -11,7 +11,7 @@
 #   --webroot DIR    use HTTP-01 against this web root instead of DNS (port 80 must be open)
 #   --email ADDR     Let's Encrypt expiry notices
 #   --config FILE    sekurircd.toml (default config/sekurircd.toml)
-#   --pidfile FILE   daemon pidfile (default $SEKURIRCD_PIDFILE or ./sekurircd.pid)
+#   --pidfile FILE   daemon pidfile (default $SEKURIRCD_PIDFILE or sekurircd.pid next to ./sekurircd)
 #   --staging        use the Let's Encrypt staging CA (untrusted certs; for testing)
 #   --dry-run        show what would happen, change nothing
 set -eu
@@ -28,7 +28,7 @@ usage() { sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2; }
 
 domains= primary= dns=dns_duckdns webroot= email= staging= dry=
 config="$ROOT/config/sekurircd.toml"
-pidfile="${SEKURIRCD_PIDFILE:-$PWD/sekurircd.pid}"
+pidfile="${SEKURIRCD_PIDFILE:-$ROOT/sekurircd.pid}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --domain)  [ $# -ge 2 ] || usage
@@ -49,14 +49,21 @@ done
 [ -f "$config" ] || die "config not found: $config"
 config="$(cd "$(dirname "$config")" && pwd)/$(basename "$config")"
 cfgdir=$(dirname "$config")
+case "$pidfile" in /*) ;; *) pidfile="$PWD/$pidfile";; esac  # cron's renewal runs from another directory
 run() { if [ -n "$dry" ]; then printf '  [dry-run] %s\n' "$*"; else "$@"; fi; }
 
 # --- where does [tls] want the files? (paths are relative to the config's directory) ---
-tomlval() { # key within [tls]
-  awk -v k="$1" '/^\[/{s=($0=="[tls]")} s && $1==k && $2=="=" {v=$0; sub(/^[^=]*=[ \t]*/,"",v); sub(/[ \t]*#.*$/,"",v); gsub(/"/,"",v); print v; exit}' "$config"
+# a header line, with or without a comment after it; sets s when it opens [sec]
+hdr='/^[ \t]*\[\[?[A-Za-z0-9_.-]+\]\]?[ \t]*(#.*)?$/ {h=$0; sub(/#.*/,"",h); gsub(/[ \t]/,"",h); s=(h=="[" sec "]"); opened=s}'
+tomlval() { # SECTION KEY: its value without quotes or comment, nothing when it isn't set
+  awk -v sec="$1" -v k="$2" "$hdr"' s && match($0, /^[ \t]*[A-Za-z0-9_-]+[ \t]*=[ \t]*/) {
+    n=substr($0,1,RLENGTH); v=substr($0,RLENGTH+1); gsub(/[ \t=]/,"",n); if (n!=k) next
+    q=substr(v,1,1)
+    if (q=="\"" || q=="\047") { v=substr(v,2); sub(q ".*","",v) } else sub(/[ \t]*#.*$/,"",v)
+    sub(/[ \t\r]+$/,"",v); print v; exit }' "$config"
 }
-grep -q '^\[tls\]' "$config" || die "no [tls] section in $config (copy it from config/sekurircd.template.toml first)"
-cert=$(tomlval cert_file); key=$(tomlval key_file)
+grep -Eq '^[[:space:]]*\[tls\][[:space:]]*(#.*)?$' "$config" || die "no [tls] section in $config (copy it from config/sekurircd.template.toml first)"
+cert=$(tomlval tls cert_file); key=$(tomlval tls key_file)
 cert=${cert:-tls/cert.pem}; key=${key:-tls/key.pem}
 case "$cert" in /*) ;; *) cert="$cfgdir/$cert";; esac
 case "$key"  in /*) ;; *) key="$cfgdir/$key";; esac
@@ -128,15 +135,16 @@ umask 077
 set -- --install-cert --ecc -d "$primary" --key-file "$key" --fullchain-file "$cert" --reloadcmd "$reload"
 if [ -n "$dry" ]; then echo "  [dry-run] $ACME $*"
 else "$ACME" "$@" >/dev/null || die "install-cert failed"; chmod 600 "$key"; fi
-ok "certificate installed (old ones kept as *.bak)"
+[ -n "$dry" ] || ok "certificate installed (old ones kept as *.bak)"
 
-# --- make sure [tls] is enabled (sed -> temp -> mv: GNU and BSD sed disagree on -i) ---
-if [ "$(tomlval enabled)" != true ]; then
+# --- make sure [tls] is enabled (written in place: the config keeps its owner and mode, also when root runs this) ---
+if [ "$(tomlval tls enabled)" != true ]; then
   if [ -n "$dry" ]; then echo "  [dry-run] set enabled = true in [tls]"
   else
     cp -p "$config" "$config.bak"
-    awk '/^\[/{s=($0=="[tls]")} s && $1=="enabled" && $2=="=" {print "enabled = true"; next} {print}' "$config" > "$config.new" \
-      && mv "$config.new" "$config"
+    awk -v sec=tls -v have="$(tomlval tls enabled)" "$hdr"' s && /^[ \t]*enabled[ \t]*=/ {print "enabled = true"; next}
+      {print} opened && have=="" {print "enabled = true"} {opened=0}' "$config.bak" > "$config" && [ "$(tomlval tls enabled)" = true ] \
+      || { cat "$config.bak" > "$config"; die "could not enable [tls] in $config: set enabled = true there, then /REHASH"; }
     ok "[tls] enabled in $config (backup: $config.bak)"
   fi
 else ok "[tls] already enabled in $config"; fi
@@ -148,9 +156,9 @@ elif [ -r "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
 else warn "ircd not running (no live pid in $pidfile); start it, or /REHASH once it is"; fi
 
 # --- web chat needs the [websocket] listener over TLS: check, never edit ---
-wsval() { awk -v k="$1" '/^\[/{s=($0=="[websocket]")} s && $1==k && $2=="=" {v=$0; sub(/^[^=]*=[ \t]*/,"",v); sub(/[ \t]*#.*$/,"",v); print v; exit}' "$config"; }
-if [ "$(wsval enabled)" = true ] && [ "$(wsval tls)" = true ]; then
-  ok "[websocket] enabled with tls = true (port $(wsval port)): browser clients can use wss://$primary:$(wsval port)"
+if [ "$(tomlval websocket enabled)" = true ] && [ "$(tomlval websocket tls)" = true ]; then
+  port=$(tomlval websocket port)
+  ok "[websocket] enabled with tls = true (port ${port:-8080}): browser clients can use wss://$primary:${port:-8080}"
 else
   warn "web chat needs this in $config, then /REHASH (no restart):"
   printf '      [websocket]\n      enabled = true\n      port = 12155\n      tls = true\n      allowed_origins = ["https://gcanosa.github.io"]\n'
