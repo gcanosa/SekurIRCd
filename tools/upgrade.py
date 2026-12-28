@@ -399,6 +399,19 @@ def services_box():
     return not os.path.exists("config/sekurircd.toml") and os.path.exists("services/services.toml")
 
 
+_systemd = None
+
+
+def systemd_runs_them():
+    """Did systemd start the daemons? Asked once, before anything is stopped: after a start that failed the unit is
+    "activating" or "failed", and the rollback has to go through systemd all the same."""
+    global _systemd
+    if _systemd is None:
+        _systemd = bool(shutil.which("systemctl")) and run(["systemctl", "--user", "is-active", "services" if services_box() else "sekurircd"],
+                                                           check=False).stdout.strip() in ("active", "activating", "reloading")
+    return _systemd
+
+
 def restart_daemons(services_only=False):
     """services_only: only bin/services restarts and nobody is disconnected -- the ircd code didn't change, or there is
     no ircd on this machine."""
@@ -421,7 +434,7 @@ def restart_daemons(services_only=False):
         warn("Not restarting. The daemons keep running the " + bold("OLD") + " version until you do:")
         info(bold("./sekurircd restart-services" if services_only else "./sekurircd stop && ./sekurircd start"))
         return False
-    if shutil.which("systemctl") and run(["systemctl", "--user", "is-active", "--quiet", "services" if services_box() else "sekurircd"], check=False).returncode == 0:
+    if systemd_runs_them():
         # systemd owns the daemons: a wrapper stop would just get them respawned (Restart=on-failure)
         ud = unit_dir()
         if os.path.exists(f"{ud}/services.service") and os.path.exists(f"{ud}/chanserv.service"):
@@ -432,6 +445,7 @@ def restart_daemons(services_only=False):
         units = [u for u in (("services", "netstats") if services_only else ("sekurircd", "services", "chanserv", "netstats"))
                  if os.path.exists(f"{ud}/{u}.service")
                  and (u != "netstats" or run(["systemctl", "--user", "is-active", "--quiet", u], check=False).returncode == 0)]
+        run(["systemctl", "--user", "reset-failed", *units], check=False)  # else it refuses a unit that failed too often
         run(["systemctl", "--user", "restart", *units], check=False)
         time.sleep(2)
         st = daemon_status()
@@ -1116,6 +1130,8 @@ def rollback(start=False):
         else:
             if start: ARGS.restart, ARGS.no_restart = True, False  # they are down: there is nobody left to disconnect
             up = restart_daemons(bool(s.get("services_only")) and bool(st.get("sekurircd"))) is not None
+    else:
+        info(f"No daemon was running, so none was started: {bold('./sekurircd start')}")
     for f in s.get("parked", []):
         if os.path.exists(f): os.remove(f)
     os.remove(STATE_FILE)

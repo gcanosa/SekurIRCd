@@ -176,7 +176,7 @@ def test_backup_and_restore():
 def test_upgrade_keeps_edits_and_brings_the_daemons_back():
     if not shutil.which("git"): return
     with Tree() as t:
-        m, cwd = load(f"{t.d}/tools/upgrade.py"), os.getcwd()
+        m, cwd, env = load(f"{t.d}/tools/upgrade.py"), os.getcwd(), dict(os.environ)
         r = f"{t.root}/repo"
         os.makedirs(f"{r}/doc")
         g = lambda *a: subprocess.run(["git", "-c", "user.email=t@example.org", "-c", "user.name=t", *a], cwd=r, check=True,
@@ -205,5 +205,21 @@ def test_upgrade_keeps_edits_and_brings_the_daemons_back():
                          "prev_binaries": ["sekurircd"]}, open(m.STATE_FILE, "w"))
             m.rollback(start=True)
             assert os.path.exists("up") and "start" in open("calls").read().split(), "nothing ran any more: started again"
+
+            # the same when systemd runs them: after the failed start its unit is no longer "active"
+            os.makedirs("fake"); os.makedirs("cfg/systemd/user"); put("cfg/systemd/user/sekurircd.service", ""); put("state", "active\n")
+            put("fake/systemctl", '#!/bin/sh\necho "systemctl $2" >> calls\n[ "$2" != is-active ] || cat state\n[ "$2" != restart ] || touch up\n', 0o755)
+            os.environ.update(PATH=f"{r}/fake:{env['PATH']}", XDG_CONFIG_HOME=f"{r}/cfg")
+            m._systemd = None
+            assert m.systemd_runs_them()
+            put("state", "failed\n"); os.remove("up"); os.remove("calls")
+            put("bin/sekurircd.prev", "#!/bin/sh\n", 0o755)
+            m.json.dump({"time": "2026-01-01 00:00", "from": {"sha": one, "branch": None, "version": "1"}, "to": {"version": "2"},
+                         "prev_binaries": ["sekurircd"]}, open(m.STATE_FILE, "w"))
+            m.rollback(start=True)
+            calls = open("calls").read().splitlines()
+            assert os.path.exists("up") and "systemctl restart" in calls and "start" not in calls, calls
+            assert calls.index("systemctl reset-failed") < calls.index("systemctl restart"), calls
         finally:
             os.chdir(cwd)
+            os.environ.clear(); os.environ.update(env)
