@@ -53,6 +53,7 @@ account_store_t *ns_accounts(void); /* the account database (MemoServ keeps memo
 void ns_each_login(const char *account, void (*cb)(const char *nick, void *ctx), void *ctx);
 const char *ns_nick_of_uid(const char *uid); /* a user's current nick, or NULL */
 int ns_is_admin_account(const char *account); /* [nickserv] admins */
+int ns_autoop(const char *account); /* 0 = SET AUTOOP OFF: ChanServ gives this account no mode by itself */
 /* The account vhosts, for HostServ (NickServ VHOST uses the same). */
 void ns_vhost_expand(const char *fmt, const char *account, char *out, size_t outsz); /* $account/{account}, {network} */
 void ns_vhost_list(const char *account, char *out, size_t outsz); /* "a.example, b.example [in use]" */

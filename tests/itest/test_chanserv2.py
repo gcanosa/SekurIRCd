@@ -273,3 +273,97 @@ def test_access_lists_are_for_those_on_them():
         r = cs(out, "INFO #cs")
         assert any("Founder account: founder1" in l for l in r) and not any("Successor" in l for l in r), r
         assert any("=vicacct -- v" in l for l in cs(out, "ACCESS #cs LIST chanpass1", 1.3))
+
+
+def test_noauto_access_joins_without_the_mode():
+    """ACCESS ADD =account|!group <level> NOAUTO: the level is theirs to use, but nothing is given on join or in a sweep."""
+    s = net()
+    with s:  # [accounts] on: the server brings its own services, NickServ and ChanServ
+        f = setup(s, None)
+        alice = account_client(s, "alice", "alice")
+        rank = lambda: next((n for l in f.say("NAMES #cs", 0.6) if " 353 " in l for n in l.replace(":", " ").split() if n.lstrip("~&@%+") == "alice"), None)
+        r = cs(f, "ACCESS #cs ADD *!*@host.example o NOAUTO")
+        assert any("NOAUTO is for an =account or a !group" in l for l in r), r
+        x = s.client("anon")  # the password still works after the option
+        r = cs(s.client("guess"), "ACCESS #cs ADD =alice o noauto wrongpass")
+        assert not any("now has" in l for l in r), r
+        r = cs(x, "ACCESS #cs ADD =alice o noauto chanpass1")
+        assert any("=alice now has o access on #cs, without the mode on join" in l for l in r), r
+        assert any("=alice -- o noauto" in l for l in cs(f, "ACCESS #cs LIST"))
+        cs(f, "SET #cs RESTRICTED ON")
+        alice.say("JOIN #cs", 1.2)
+        assert rank() == "alice", f"on the access list, so let in, but without the mode: {rank()}"
+        cs(f, "ACCESS #cs ADD *!*@host.example v")  # any change to the list goes over everyone who is inside
+        assert rank() == "alice", rank()
+        assert any("#cs" in l and "o noauto" in l for l in ns(alice, "LISTCHANS"))
+        cs(alice, "OP #cs")
+        assert rank() == "@alice", rank()
+        cs(f, "ACCESS #cs ADD *!*@host.example h")  # SECUREOPS is on for a new channel: her own @ is backed by the entry
+        assert rank() == "@alice", rank()
+        cs(alice, "DEOP #cs")
+        s.services.proc.terminate(); s.services.proc.wait(5)
+        s.services.start()
+        s.wait_services()
+        time.sleep(1.0)
+        assert rank() == "alice", "services coming back give nothing either"
+        cs(alice, "OP #cs")
+        cs(f, "ACCESS #cs DEL =alice", 1.2)
+        assert rank() in (None, "alice"), "the @ she took goes with her access"
+        cs(f, "SET #cs RESTRICTED OFF")
+        f.say("MODE #cs -b *!*@127.0.0.1", 0.5)
+        # a second entry that matches stands on its own; and the option goes when the entry is added again without it
+        cs(f, "ACCESS #cs ADD =alice o NOAUTO")
+        cs(f, "ACCESS #cs ADD *!*@127.0.0.1 v")
+        f.say("MODE #cs -b " + " ".join(l.split()[4] for l in f.say("MODE #cs +b") if " 367 " in l), 0.5)
+        alice.say("PART #cs", 0.4)
+        alice.say("JOIN #cs", 1.2)
+        assert rank() == "+alice", rank()
+        cs(f, "ACCESS #cs ADD =alice o")
+        assert rank() in ("@alice", "@+alice"), rank()
+
+
+def test_noauto_for_a_group():
+    s = net()
+    with s:
+        f = setup(s, None)
+        alice = account_client(s, "alice", "alice")
+        f.say("PRIVMSG GroupServ :REGISTER !crew", 1.0)
+        f.say("PRIVMSG GroupServ :ADD !crew alice", 1.0)
+        r = cs(f, "ACCESS #cs ADD !crew h NOAUTO")
+        assert any("!crew now has h access on #cs, without the mode" in l for l in r), r
+        alice.say("JOIN #cs", 1.2)
+        assert "%alice" not in " ".join(f.say("NAMES #cs"))
+        cs(alice, "HALFOP #cs")
+        assert "%alice" in " ".join(f.say("NAMES #cs"))
+
+
+def test_nickserv_set_autoop_off():
+    """The user's own switch: no mode by itself in any channel, the founder's included; the access stays."""
+    s = net()
+    with s:
+        f = setup(s, None)
+        alice = account_client(s, "alice", "alice")
+        cs(f, "ACCESS #cs ADD =alice o")
+        anon = s.client("anon")
+        assert any("must IDENTIFY" in l for l in ns(anon, "SET AUTOOP OFF"))
+        assert any("Auto-op is on" in l for l in ns(alice, "SET AUTOOP"))
+        assert any("Syntax: SET AUTOOP" in l for l in ns(alice, "SET AUTOOP maybe"))
+        for c in (alice, f):
+            assert any("Auto-op is now off" in l for l in ns(c, "SET AUTOOP OFF"))
+        assert any("Auto-op is off" in l for l in ns(alice, "SET AUTOOP"))
+        f.say("PART #cs", 0.4)
+        alice.say("JOIN #cs", 1.2)
+        f.say("JOIN #cs", 1.2)
+        names = " ".join(f.say("NAMES #cs"))
+        assert "@alice" not in names and "@fnd" not in names, names
+        cs(f, "ACCESS #cs ADD *!*@host.example v")  # still the founder; and the sweep gives neither of them anything
+        names = " ".join(f.say("NAMES #cs"))
+        assert "@alice" not in names and "@fnd" not in names, names
+        cs(alice, "OP #cs")
+        cs(f, "OP #cs")
+        names = " ".join(f.say("NAMES #cs"))
+        assert "@alice" in names and "@fnd" in names, names
+        assert any("Auto-op is now on" in l for l in ns(alice, "SET AUTOOP ON"))
+        alice.say("PART #cs", 0.4)
+        alice.say("JOIN #cs", 1.2)
+        assert "@alice" in " ".join(f.say("NAMES #cs"))

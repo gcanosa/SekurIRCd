@@ -521,19 +521,23 @@ static int entry_matches(const char *entry, const char *nick, const char *user,
     return irc_mask_match(nick, user, host, entry, ident_confirmed);
 }
 
-/* Strongest access level whose mask/account matches, or "" if none. */
+/* Strongest access level whose mask/account matches, or "" if none. `autolvl` is the strongest one to give without
+ * being asked: 0 if every match is a NOAUTO entry (stored as "o noauto"), or the account has NickServ SET AUTOOP OFF. */
 static const char *access_level_for(cJSON *rec, const char *nick, const char *user,
-                                     const char *host, const char *account, int ident_confirmed) {
+                                     const char *host, const char *account, int ident_confirmed, char *autolvl) {
     cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access");
+    *autolvl = 0;
     if (!access) return "";
     static char best[2];
-    int best_rank = -1;
+    int best_rank = -1, auto_rank = ns_autoop(account) ? -1 : 99;
     cJSON *entry;
     cJSON_ArrayForEach(entry, access) {
         if (!cJSON_IsString(entry)) continue;
         if (!entry_matches(entry->string, nick, user, host, account, ident_confirmed)) continue;
-        int r = access_level_rank(entry->valuestring);
-        if (r > best_rank) { best_rank = r; snprintf(best, sizeof best, "%s", entry->valuestring); }
+        char lv[2] = {entry->valuestring[0], '\0'};
+        int r = access_level_rank(lv);
+        if (r > best_rank) { best_rank = r; memcpy(best, lv, sizeof best); }
+        if (r > auto_rank && !entry->valuestring[1]) { auto_rank = r; *autolvl = lv[0]; }
     }
     return best_rank >= 0 ? best : "";
 }
@@ -1553,14 +1557,20 @@ static void cmd_access(const char *from_nick, char *args) {
     } else if (strcasecmp(sub, "ADD") == 0) {
         char *mask = strtok_r(NULL, " ", &save);
         char *level = strtok_r(NULL, " ", &save);
-        if (!mask || !level) { reply(from_nick, "Syntax: ACCESS <#channel> ADD <mask> <v|h|o|a|q> [password]"); return; }
+        if (!mask || !level) { reply(from_nick, "Syntax: ACCESS <#channel> ADD <mask> <v|h|o|a|q> [NOAUTO] [password]"); return; }
         char levelbuf[2]; levelbuf[0] = (char)tolower((unsigned char)level[0]); levelbuf[1] = '\0';
         if (access_level_rank(levelbuf) < 0) { reply(from_nick, "Level must be one of: v h o a q"); return; }
+        while (save && *save == ' ') save++;
+        int noauto = save && strncasecmp(save, "NOAUTO", 6) == 0 && (!save[6] || save[6] == ' ');
+        if (noauto) save += 6; /* authorize() below takes the rest as the password */
         char got = 0;
         if (!authorize(from_nick, chan, save, 'a', &got)) return;
         if (lvl_rank(levelbuf[0]) >= lvl_rank(got)) { reply(from_nick, "You can only give access levels below your own."); return; }
         char norm[300];
         if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host (a nick alone never grants access): =name is an account, *!*@host an address -- see HELP ACCESS"); return; }
+        if (noauto && norm[0] != '=' && norm[0] != '!') {
+            reply(from_nick, "NOAUTO is for an =account or a !group: a host mask only gives its mode on join, so nothing would be left of it."); return;
+        }
         if (norm[0] == '!') {
             if (!gs_enabled() || !gs_exists(norm)) { reply(from_nick, "No such group -- groups are made with /msg GroupServ REGISTER !name"); return; }
             snprintf(norm, sizeof norm, "%s", gs_display_name(norm));
@@ -1576,9 +1586,11 @@ static void cmd_access(const char *from_nick, char *args) {
             reply(from_nick, "That access list is full."); return;
         }
         cJSON_DeleteItemFromObject(access, norm); /* case-insensitive, like DEL -- no *!*@Host + *!*@host twins */
-        cJSON_AddStringToObject(access, norm, levelbuf);
+        char value[16]; snprintf(value, sizeof value, "%s%s", levelbuf, noauto ? " noauto" : "");
+        cJSON_AddStringToObject(access, norm, value);
         store_save();
-        char msg[300]; snprintf(msg, sizeof msg, "%s now has %s access on %s", norm, levelbuf, chan);
+        char msg[500]; snprintf(msg, sizeof msg, "%s now has %s access on %s%s", norm, levelbuf, chan,
+                                noauto ? ", without the mode on join: they take it when they need it" : "");
         reply(from_nick, msg);
         wire_svcmembers(chan); /* apply it to whoever is already in the channel (handle_svcmember) */
     } else if (strcasecmp(sub, "DEL") == 0) {
@@ -2285,8 +2297,8 @@ static const svc_help_t CS_HELP[] = {
      "PRIVATE channels are left out unless they are yours. At most 50 are shown.\n"
      "Examples: /msg ChanServ LIST\n"
      "          /msg ChanServ LIST #sekur*", 0},
-    {"ACCESS|ACCESS ADD|ACCESS DEL|ACCESS LIST", "who gets +v/+h/+o/+a/+q automatically",
-     "Syntax: ACCESS #channel ADD <mask> <v|h|o|a|q> [password]\n"
+    {"ACCESS|ACCESS ADD|ACCESS DEL|ACCESS LIST|NOAUTO", "who gets +v/+h/+o/+a/+q, on join or when they ask",
+     "Syntax: ACCESS #channel ADD <mask> <v|h|o|a|q> [NOAUTO] [password]\n"
      "        ACCESS #channel DEL <mask> [password]\n"
      "        ACCESS #channel LIST [password]\n"
      "ADD gives everyone matching <mask> that rank on every JOIN, and lets them use the ChanServ commands of\n"
@@ -2295,7 +2307,11 @@ static const svc_help_t CS_HELP[] = {
      "host masking is on, since a cloaked host changes and a hostmask can stop matching. !group matches every\n"
      "member of a GroupServ group (HELP in GroupServ): manage a team once, use it in many channels. You can only\n"
      "add or remove levels below your own (level a and up). LIST needs level v.\n"
+     "NOAUTO, for an =account or !group: they join without the mode and take it when they need it (OP #channel,\n"
+     "HALFOP #channel ...). If another entry matches them too, that one still gives its own mode on join.\n"
+     "To change an entry, ADD it again with or without NOAUTO.\n"
      "Examples: /msg ChanServ ACCESS #mychan ADD =alice o\n"
+     "          /msg ChanServ ACCESS #mychan ADD =bob h NOAUTO\n"
      "          /msg ChanServ ACCESS #mychan ADD !staff o\n"
      "          /msg ChanServ ACCESS #mychan ADD *!*@*.example.com v\n"
      "          /msg ChanServ ACCESS #mychan DEL =alice\n"
@@ -2522,7 +2538,8 @@ static void handle_svcjoin(irc_message_t *msg) {
     /* The founder's account is recognised on join: no password, no IDENTIFY. */
     const char *fa = rec_str(rec, "founder");
     int is_founder = fa[0] && account[0] && account[0] != '*' && strcasecmp(fa, account) == 0;
-    const char *level = access_level_for(rec, nick, user, host, account, ident_confirmed);
+    char autolvl;
+    const char *level = access_level_for(rec, nick, user, host, account, ident_confirmed, &autolvl);
 
     if (rec_bool(rec, "restricted") && !is_founder && !level[0] && !is_identified(chan, nick)) {
         /* RESTRICTED: only the access list (and the founder) may be here. Ban the host too, so it can't rejoin in a loop. */
@@ -2544,15 +2561,14 @@ static void handle_svcjoin(irc_message_t *msg) {
         mark_identified(chan, nick);
         granted_mark(chan, nick);
         char fm[3] = {'+', g_cfg.founder_mode, '\0'};
-        wire_mode(chan, fm, nick);
+        if (ns_autoop(account)) wire_mode(chan, fm, nick);
         return;
     }
-    if (level[0]) {
-        char modestring[4];
-        snprintf(modestring, sizeof modestring, "+%s", level);
+    if (autolvl) {
+        char modestring[3] = {'+', autolvl, '\0'};
         wire_mode(chan, modestring, nick);
-        granted_mark(chan, nick);
     }
+    if (level[0]) granted_mark(chan, nick); /* also without a mode now: the one they take goes when their access does */
 }
 
 /* SVCNEW: a channel was just created on the ircd. If it's registered, restore what the ircd forgets when a channel
@@ -2635,13 +2651,14 @@ static void enforce_member(irc_message_t *msg, int takeover) {
     }
     const char *fa = rec_str(rec, "founder");
     if (fa[0] && account[0] && account[0] != '*' && strcasecmp(fa, account) == 0) {
-        if (!strchr(ranks, g_cfg.founder_mode)) { char fm[3] = {'+', g_cfg.founder_mode, '\0'}; wire_mode(chan, fm, nick); }
+        if (ns_autoop(account) && !strchr(ranks, g_cfg.founder_mode)) { char fm[3] = {'+', g_cfg.founder_mode, '\0'}; wire_mode(chan, fm, nick); }
         mark_identified(chan, nick);
         granted_mark(chan, nick);
         return;
     }
     if (is_identified(chan, nick)) return; /* IDENTIFY'd with the channel password: founder-equivalent */
-    const char *level = access_level_for(rec, nick, user, host, account, ident_confirmed);
+    char autolvl;
+    const char *level = access_level_for(rec, nick, user, host, account, ident_confirmed, &autolvl);
     int allowed = level[0] ? access_level_rank(level) : -1;
     int was_granted = granted_has(chan, nick);
     int secure = takeover || rec_bool(rec, "secureops");
@@ -2666,9 +2683,9 @@ static void enforce_member(irc_message_t *msg, int takeover) {
         strncat(args, args[0] ? " " : "", sizeof args - strlen(args) - 1);
         strncat(args, nick, sizeof args - strlen(args) - 1);
     }
-    if (level[0] && !strchr(ranks, level[0])) {
+    if (autolvl && !strchr(ranks, autolvl)) {
         ms[n++] = '+';
-        ms[n++] = level[0];
+        ms[n++] = autolvl;
         strncat(args, args[0] ? " " : "", sizeof args - strlen(args) - 1);
         strncat(args, nick, sizeof args - strlen(args) - 1);
     }

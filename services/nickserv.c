@@ -289,6 +289,10 @@ const char *ns_account_of(const char *nick) {
 
 account_store_t *ns_accounts(void) { return C.enabled ? &g_acc : NULL; }
 
+int ns_autoop(const char *account) {
+    return !C.enabled || !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(accounts_record(&g_acc, account), "noautoop"));
+}
+
 int ns_online(const char *nick) { return !C.enabled || user_by_nick(nick) != NULL; }
 
 const char *ns_nick_of_uid(const char *uid) {
@@ -1336,6 +1340,20 @@ static void cmd_set_ajoin(nsuser_t *u, const char *list) {
     log_info("nickserv", "%s set the AJOIN list of %s to %s", u->nick, u->account, out);
 }
 
+/* SET AUTOOP ON | OFF: whether ChanServ gives this account its rank by itself ("noautoop" on its record, absent = it does). */
+static void cmd_set_autoop(nsuser_t *u, const char *v) {
+    cJSON *rec = accounts_record(&g_acc, u->account);
+    int off = strcasecmp(v, "OFF") == 0;
+    if (!rec) return;
+    if (!off && strcasecmp(v, "ON") != 0) { say(u->nick, "Syntax: SET AUTOOP ON|OFF"); return; }
+    cJSON_DeleteItemFromObjectCaseSensitive(rec, "noautoop");
+    if (off) cJSON_AddTrueToObject(rec, "noautoop");
+    accounts_changed(&g_acc, rec);
+    say(u->nick, off ? "Auto-op is now off: ChanServ gives you no mode when you join. Take it when you need it: /msg ChanServ OP #channel (or HALFOP, VOICE ...)"
+                     : "Auto-op is now on: ChanServ gives you your mode when you join a channel you have access to");
+    log_info("nickserv", "%s turned auto-op %s for %s", u->nick, off ? "off" : "on", u->account);
+}
+
 /* SET GREET <text> | OFF: what a BotServ bot says when this account joins a channel with greets on (the "greet" of its record). */
 #define GREET_MAX 200
 static void cmd_set_greet(nsuser_t *u, const char *text) {
@@ -1570,6 +1588,13 @@ static const svc_help_t NS_HELP[] = {
      "OFF clears the list. Needs you logged in.\n"
      "Examples: /msg NickServ SET AJOIN #sekurnet,#help\n"
      "          /msg NickServ SET AJOIN OFF", 0},
+    {"SET AUTOOP|AUTOOP", "get your channel modes on join, or only when you ask",
+     "Syntax: SET AUTOOP [ON|OFF]\n"
+     "OFF: ChanServ no longer gives you op, halfop, voice or any other mode by itself, in any channel. You keep\n"
+     "your access and take the mode when you need it, with /msg ChanServ OP #channel (or HALFOP, VOICE ...).\n"
+     "ON (the default) gives it on join. Without ON or OFF it shows whether it is on. Needs you logged in.\n"
+     "For one channel only, its owner can do this with ChanServ ACCESS ADD ... NOAUTO.\n"
+     "Example: /msg NickServ SET AUTOOP OFF", 0},
     {"SET GREET|GREET", "a line the channel's bot says when you join",
      "Syntax: SET GREET <text>\n"
      "        SET GREET OFF\n"
@@ -1778,6 +1803,10 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!b) say(u->nick, "Syntax: SET AJOIN <#channel[,#channel...]> | SET AJOIN OFF");
         else cmd_set_ajoin(u, strcasecmp(b, "OFF") == 0 ? b : svc_skip_words(text, 2)); /* "#a #b" as well as "#a,#b" */
+    } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "AUTOOP") == 0) {
+        if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
+        else if (!b) sayf(u->nick, "Auto-op is %s. Syntax: SET AUTOOP ON|OFF", ns_autoop(u->account) ? "on" : "off");
+        else cmd_set_autoop(u, b);
     } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "GREET") == 0) {
         const char *now = u->account[0] ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(accounts_record(&g_acc, u->account), "greet")) : NULL;
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
@@ -1824,7 +1853,7 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!a || accounts_group_del(&g_acc, u->account, a) != 0) say(u->nick, a ? "That is not a nick in your group (INFO lists them)" : "Syntax: UNGROUP <nick> (a nick in your group)");
         else say(u->nick, "Nick removed from your account");
-    } else if (strcasecmp(cmd, "SET") == 0) say(u->nick, "Syntax: SET PASSWORD|EMAIL|AJOIN|GREET|ALWAYS-ON <value> -- HELP SET explains each");
+    } else if (strcasecmp(cmd, "SET") == 0) say(u->nick, "Syntax: SET PASSWORD|EMAIL|AJOIN|AUTOOP|GREET|ALWAYS-ON <value> -- HELP SET explains each");
     else say(u->nick, "Unknown command -- /msg NickServ HELP");
     OPENSSL_cleanse(buf, sizeof buf);
     return 1;

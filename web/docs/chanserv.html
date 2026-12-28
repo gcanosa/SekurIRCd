@@ -112,7 +112,7 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 <pre>/msg NickServ REGISTER &lt;password&gt; [email]       # the account is named after your nick
 /msg NickServ IDENTIFY [account] &lt;password&gt;     # or log in with SASL while connecting
 /msg NickServ GHOST &lt;nick&gt;  |  REGAIN &lt;nick&gt;   # free your nick, on any server
-/msg NickServ SET PASSWORD &lt;old&gt; &lt;new&gt;  |  SET EMAIL &lt;address&gt;  |  SET AJOIN &lt;#chan,...&gt;|OFF  |  SET GREET &lt;text&gt;|OFF  |  SET ALWAYS-ON ON|OFF  |  VHOST [&lt;host&gt;|DEFAULT|OFF]  |  VERIFY &lt;code&gt;
+/msg NickServ SET PASSWORD &lt;old&gt; &lt;new&gt;  |  SET EMAIL &lt;address&gt;  |  SET AJOIN &lt;#chan,...&gt;|OFF  |  SET AUTOOP ON|OFF  |  SET GREET &lt;text&gt;|OFF  |  SET ALWAYS-ON ON|OFF  |  VHOST [&lt;host&gt;|DEFAULT|OFF]  |  VERIFY &lt;code&gt;
 /msg NickServ RESETPASS &lt;account&gt;               # mails a code to the verified address
 /msg NickServ VERIFY [account] &lt;code&gt;          # confirms the email; with require_email, activates a new account and logs you in
 /msg NickServ GROUP  |  UNGROUP &lt;nick&gt;  |  CERT ADD|DEL|INFO  |  INFO [account]  |  DROP &lt;password&gt;
@@ -228,7 +228,7 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 /msg ChanServ TOPICSWAP #chan &lt;search&gt;:&lt;replace&gt; [password]     # first match only
 /msg ChanServ BAN #chan &lt;nick|mask&gt; [reason] [password]   # ban and kick (level h)
 /msg ChanServ INFO #chan
-/msg ChanServ ACCESS #chan ADD|DEL|LIST [&lt;mask&gt; &lt;v|h|o&gt;] [password]
+/msg ChanServ ACCESS #chan ADD|DEL|LIST [&lt;mask&gt; &lt;v|h|o|a|q&gt; [NOAUTO]] [password]
 /msg ChanServ AKICK #chan ADD|DEL|LIST [&lt;mask&gt;] [password]
 /msg ChanServ SUCCESSOR #chan SET &lt;mask&gt; [password]
 /msg ChanServ SUCCESSOR #chan CLAIM &lt;new-password&gt;
@@ -249,6 +249,10 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 </table>
 <p>Protection: KICK and the DE* commands never work on someone whose access is at or above yours, so an <code>o</code> can't deop or kick
   the founder or an admin. The founder can act on anyone.</p>
+<p><b>Access without the mode on join.</b> <code>ACCESS #chan ADD =alice o NOAUTO</code> gives alice level <code>o</code>, but alice joins without
+  <code>@</code> and takes it with <code>/msg ChanServ OP #chan</code> when it is needed (HALFOP, VOICE and so on for the other levels). It works for
+  <code>=account</code> and <code>!group</code> entries; if another entry matches too, that one still gives its own mode. A user can do the same for
+  themselves, in every channel, with <code>/msg NickServ SET AUTOOP OFF</code>.</p>
 <p>Hostmask ACCESS entries still give modes on join, but never command access: only an account does. If you type the channel password
   anyway, ChanServ removes it before using the rest, so it never ends up in a topic or kick reason. A channel registered without an account has no founder
   account until you run <code>SET #chan FOUNDER &lt;account&gt; &lt;password&gt;</code> once.</p>
@@ -282,6 +286,7 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 </ul>
 <pre>/msg ChanServ ACCESS #chan ADD *@trusted.example h &lt;password&gt;   # auto +h on JOIN from that host
 /msg ChanServ ACCESS #chan ADD =alice o &lt;password&gt;               # auto +o once alice is identified
+/msg ChanServ ACCESS #chan ADD =bob o NOAUTO &lt;password&gt;          # bob joins without @; OP #chan gives it when needed
 /msg ChanServ AKICK  #chan ADD *@bad.example &lt;password&gt;</pre>
 
 <h2>brute-force protection</h2>
