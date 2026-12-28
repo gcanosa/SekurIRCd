@@ -554,6 +554,14 @@ def check_quiet(binary, path):
     return subprocess.run([exe, "--config", path, "--check"], capture_output=True, cwd=os.path.dirname(os.path.abspath(path))).returncode == 0
 
 
+def self_signed(cert, key, cn):
+    """openssl's result. With a config of our own: NetBSD has no system openssl.cnf, and `openssl req` fails without one."""
+    with tempfile.NamedTemporaryFile("w", suffix=".cnf") as f:
+        f.write("[req]\ndistinguished_name = dn\nx509_extensions = v3\n[dn]\n[v3]\nbasicConstraints = critical,CA:TRUE\n"); f.flush()
+        return subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "825", "-config", f.name,
+                               "-keyout", key, "-out", cert, "-subj", f"/CN={cn}"], capture_output=True, text=True)
+
+
 def extras(a, cfg):
     """A self-signed TLS certificate next to the config, if there's none yet and the user wants one."""
     d = os.path.dirname(os.path.abspath(cfg))
@@ -562,8 +570,7 @@ def extras(a, cfg):
         if not (os.path.exists(cert) and os.path.exists(key)) and shutil.which("openssl") and \
                 yes(f"\nNo certificate at {a['cert']} yet. Make a self-signed one now?", True):
             os.makedirs(os.path.dirname(cert), exist_ok=True)
-            r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "825",
-                                "-keyout", key, "-out", cert, "-subj", f"/CN={a['name']}"], capture_output=True, text=True)
+            r = self_signed(cert, key, a["name"])
             if r.returncode == 0:
                 os.chmod(key, 0o600)
                 print(green(f"  wrote {cert} and {key}") + dim(f"  (trusted cert instead: tools/mkcert.sh --domain {a['name']})"))
@@ -625,8 +632,8 @@ def selftest():
     # services on another machine: this server is the hub (links over TLS), and the services machine gets its own file
     with tempfile.TemporaryDirectory() as d:
         if shutil.which("openssl"):
-            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", os.path.join(d, "k.pem"),
-                            "-out", os.path.join(d, "c.pem"), "-subj", "/CN=irc.test.org"], capture_output=True, check=True)
+            c = self_signed(os.path.join(d, "c.pem"), os.path.join(d, "k.pem"), "irc.test.org")
+            assert c.returncode == 0, c.stderr
             fp = cert_fingerprint(os.path.join(d, "c.pem"))
             assert fp and norm_fp(fp.upper().replace("SHA256:", "")) == fp
         r = dict(a, svc_where="remote", tls=True, tls_port=6697, cert="c.pem", key="k.pem", link_bind="0.0.0.0", link_port=17000,

@@ -732,7 +732,8 @@ def selftest():
     assert 'password = "p2"' in s and len(re.findall(r"password_hash = ", s)) == 2, s  # the dialing peer keeps its own
     import hashlib
     salt, dig = re.search(r'scrypt\$16384\$8\$1\$(\w+)\$(\w+)', s).groups()
-    assert hashlib.scrypt(b"s3cr#t", salt=bytes.fromhex(salt), n=16384, r=8, p=1, dklen=64).hex() == dig
+    if hasattr(hashlib, "scrypt"):  # Python on LibreSSL has none: scrypt_hash used the ircd's
+        assert hashlib.scrypt(b"s3cr#t", salt=bytes.fromhex(salt), n=16384, r=8, p=1, dklen=64).hex() == dig
     assert "max_msgs = 7\n" in pr, pr
     assert not tomllib or ('[[blacklist.zone]]\nname = "z.org"' in pr and 'action = "zline"' in pr), pr
     assert "max_accounts = 3\n" in sv and 'store_file = "../config/accounts.json"' in sv, sv  # services' own value wins
@@ -755,6 +756,7 @@ def selftest():
             assert lost_settings(two, two + "[tls]\nport = 3", tpl) == [] and lost_settings(two, two.replace('"b"', '"c"'), tpl) == ["[operators] name"]
     with tempfile.TemporaryDirectory() as d:  # permissions: the warning carries the exact fix
         f = os.path.join(d, "s.toml"); open(f, "w").write("")
+        os.chdir(d)  # it looks at ./config and the like too: not this checkout's
         for mode, expect in ((0o644, f"everyone on this machine (644) -- fix: chmod 600 {f}"), (0o600, "private")):
             os.chmod(f, mode)
             buf = io.StringIO()
@@ -762,6 +764,7 @@ def selftest():
                 check_permissions([(f, "x")])
             assert expect in buf.getvalue(), buf.getvalue()
             assert perm_fixes == ([(f, 0o600)] if mode == 0o644 else []), perm_fixes  # what --fix --write would chmod
+        os.chdir(cwd)
     print("selftest ok")
 
 

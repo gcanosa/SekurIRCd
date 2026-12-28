@@ -768,7 +768,8 @@ def selftest():
     assert mode_for(0, 1) == "hub" and mode_for(1, 0) == "leaf" and mode_for(2, 0) == "both" and mode_for(1, 1) == "both"
     h = scrypt_hash("s3cret").split("$")
     assert h[:4] == ["scrypt", "16384", "8", "1"] and len(h[4]) == 32 and len(h[5]) == 128
-    assert hashlib.scrypt(b"s3cret", salt=bytes.fromhex(h[4]), n=16384, r=8, p=1, dklen=64, maxmem=1 << 25).hex() == h[5]
+    if hasattr(hashlib, "scrypt"):  # Python on LibreSSL has none: scrypt_hash used the ircd's
+        assert hashlib.scrypt(b"s3cret", salt=bytes.fromhex(h[4]), n=16384, r=8, p=1, dklen=64, maxmem=1 << 25).hex() == h[5]
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
         f.write('[server]\nname = "a.b"\n[links]\nenabled = true # on\nmode = "hub"\nport = 7070\n'

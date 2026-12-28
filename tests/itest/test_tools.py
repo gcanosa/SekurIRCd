@@ -76,7 +76,8 @@ def load(path):
 
 
 def test_selftests():
-    ps = {f: subprocess.Popen([sys.executable, f"{REPO}/tools/{f}.py", "--selftest"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    env = {**os.environ, "OPENSSL_CONF": "/nonexistent"}  # as on NetBSD, which has no openssl.cnf
+    ps = {f: subprocess.Popen([sys.executable, f"{REPO}/tools/{f}.py", "--selftest"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
           for f in ("confcheck", "linkmgmt", "makeconf", "upgrade")}
     for f, p in ps.items():
         out = p.communicate(timeout=120)[0]

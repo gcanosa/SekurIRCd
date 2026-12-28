@@ -100,7 +100,8 @@ jobs:
             apk add --no-cache build-base linux-headers openssl-dev openssl python3 git procps &&
             ! command -v bash &&
             adduser -D -u $UID_ ci &&
-            su ci -c "make && make check && ITEST_JOBS=$ITEST_JOBS make itest && ./sekurircd status && tools/backup-config.sh /tmp </dev/null"'
+            su ci -c "make && make check && ITEST_JOBS=$ITEST_JOBS make itest && ./sekurircd status &&
+                      cp config/ircd.template.motd config/ircd.motd && tools/backup-config.sh /tmp </dev/null"'
 
   # AddressSanitizer (leaks included) and UndefinedBehaviorSanitizer over the unit tests and the whole integration suite.
   # Reports go to files, since a daemon's stderr is read by nobody, and any report fails the job. clang, because gcc's UBSan
