@@ -1,5 +1,5 @@
 import os, re, stat, tempfile, time
-from harness import Server
+from harness import Network, Server
 from test_accounts import register
 from test_accounts2 import ns, sasl_plain
 
@@ -102,6 +102,34 @@ def test_whois_nickserv_and_service_aliases():
     with Server() as s:
         c = s.client("al2")
         assert any(" 401 " in l for l in c.say("WHOIS NickServ")), "no NickServ without the services daemon"
+
+def test_service_shortcuts_are_not_echoed():
+    """/NS is not a PRIVMSG of the client's: an echo of one opens a private chat (The Lounge), password and all."""
+    n = Network(cfg={"accounts": {"enabled": True, "store_file": "acc.json"}, "security": {"reserved_nicks": []}})
+    n.add("hub")
+    n.add("leaf", parent="hub")
+    with n:
+        users = [n["hub"].client("ec1", caps=["echo-message", "batch", "labeled-response"]),
+                 n["leaf"].client("ec2", caps=["echo-message", "batch", "labeled-response"])]
+        for c in users:
+            c.drain(0.5)  # the welcome
+            for cmd, bot in (("NS HELP", "NickServ"), ("CHANSERV HELP", "ChanServ"), ("MS HELP", "MemoServ")):
+                got = c.say(cmd, 0.8)
+                assert got and all(l.startswith(f":{bot}!") and " NOTICE " in l for l in got), (cmd, got)
+            c.send("@label=ns NS HELP")
+            assert c.saw(r"^@label=ns :.* ACK", 1), "a label is answered all the same"
+            c.drain(0.6)
+            got = c.say("PRIVMSG NickServ :HELP", 0.8)  # this one is a PRIVMSG, and the client asked to have it back
+            assert any(" PRIVMSG NickServ :HELP" in l for l in got) and any(" NOTICE " in l for l in got), got
+
+        n["hub"].services.stop()
+        time.sleep(1)
+        fake = n["hub"].client("NickServ")
+        for c in users:
+            got = c.say("NS IDENTIFY hunter22", 0.6)
+            assert any(f" 440 {c.nick} NickServ :Services are currently down" in l for l in got), got
+        assert not any("hunter22" in l for l in fake.drain(0.4)), "a password for NickServ went to a user with its nick"
+
 
 def test_last_login_note_on_identify_and_sasl():
     import base64

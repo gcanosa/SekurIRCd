@@ -349,6 +349,7 @@ size_t irc_time_tag_insert(const char *line, char *tag, size_t tagsz, size_t *at
 #define N_ERRONEUSNICKNAME "432"
 #define N_NICKNAMEINUSE    "433"
 #define N_UNAVAILRESOURCE  "437"
+#define N_SERVICESDOWN     "440"
 #define N_USERNOTINCHANNEL "441"
 #define N_USERIP           "340"
 #define N_LOGGEDOUT        "901"

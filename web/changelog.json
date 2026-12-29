@@ -109,7 +109,9 @@
       "/HELP NS was longer than an IRC line may be, so clients could cut it.",
       "Ident lookups ([security] ident_enabled) left a \"~\" on people whose identd did answer: when the server has several addresses and asked from another one than they connected to, when the answer came in pieces, and when the name held a character an ident may not (john.doe is johndoe now, as with USER). ident_timeout is for the whole lookup.",
       "Always-on: a session that began without a confirmed ident kept its \"~\" for good, also after its user set up an identd. The next login whose ident is confirmed replaces it now, and the channels see a host change.",
-      "WEBIRC, PROXY protocol and WebSocket gateways: when the gateway's own machine ran an identd, its answer could become the ident of the gateway's users, shown as confirmed. It is dropped now."
+      "WEBIRC, PROXY protocol and WebSocket gateways: when the gateway's own machine ran an identd, its answer could become the ident of the gateway's users, shown as confirmed. It is dropped now.",
+      "/NS, /CS, /MS, /GS, /HS, /BS and their long names work as UnrealIRCd's do. The command is no longer sent back to clients with echo-message: The Lounge opened a private chat for it, with the password of an /NS IDENTIFY in it, and the service's notices followed it there. /msg NickServ is echoed as before.",
+      "While services are away these commands say so (440, Services are currently down), and never go to a user who took the service's nick."
     ]
   },
   {

@@ -762,7 +762,9 @@ void cmd_batch(server_t *srv, client_t *cl, irc_message_t *msg) {
 }
 void cmd_tagmsg(server_t *srv, client_t *cl, irc_message_t *msg) { send_msg(srv, cl, msg, "TAGMSG", 1); }
 
-/* NS/NICKSERV/CS/CHANSERV/BS/BOTSERV... <text>: shorthand for PRIVMSG to that service, which most networks accept. */
+/* NS/NICKSERV/CS/CHANSERV/BS/BOTSERV... <text>: PRIVMSG to that service, as UnrealIRCd's services aliases: only ever to the
+ * service itself, not to a user who has its nick while it is away (this is how passwords are sent), and not echoed. The client
+ * sent no PRIVMSG, and an echo of one opened a private chat in The Lounge, with the password in it, where the notices then went. */
 void cmd_service_alias(server_t *srv, client_t *cl, irc_message_t *msg) {
     char text[512] = "";
     for (int i = 0; i < msg->nparams; i++) {
@@ -774,7 +776,15 @@ void cmd_service_alias(server_t *srv, client_t *cl, irc_message_t *msg) {
     m.params[0] = (char *)(c0 == 'N' ? "NickServ" : c0 == 'M' ? "MemoServ" : c0 == 'G' ? "GroupServ" : c0 == 'H' ? "HostServ" : c0 == 'B' ? "BotServ" : "ChanServ");
     m.params[1] = text;
     m.nparams = 2;
+    client_t *svc = server_find_user(srv, m.params[0]);
+    if (!svc || !svc->is_service) {
+        client_reply(cl, N_SERVICESDOWN, (const char *[]){m.params[0]}, 1, "Services are currently down. Please try again later.");
+        return;
+    }
+    unsigned echo = cl->caps & CAP_ECHO_MESSAGE;
+    cl->caps &= ~CAP_ECHO_MESSAGE;
     send_msg(srv, cl, &m, "PRIVMSG", 0);
+    cl->caps |= echo;
 }
 
 static void whois_one(server_t *srv, client_t *cl, const char *nick) {
