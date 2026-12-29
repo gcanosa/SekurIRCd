@@ -303,6 +303,10 @@ static void cmd_add(const char *to, const char *me, const char *name, const char
     if (cur == GS_ROLE_FOUNDER) { sayf(to, "%s is the founder of %s", account, g_str(g, "name")); return; }
     if (cur == want) { sayf(to, "%s is already a %s of %s", account, role_name(want), g_str(g, "name")); return; }
     if (cur == GS_ROLE_MANAGER && mine < GS_ROLE_FOUNDER) { say(to, "Only the founder can change a manager's role"); return; }
+    if (!cur && strcasecmp(account, me) != 0 && ns_refuses(account, NS_NEVERGROUP)) {
+        sayf(to, "%s doesn't want to be added to groups (NickServ SET NEVERGROUP), so only they can change that", account);
+        return;
+    }
     if (!cur && count_members(g) >= G.max_members) { sayf(to, "%s is full (%d members)", g_str(g, "name"), G.max_members); return; }
     set_role(g, account, want);
     accounts_changed(&g_gs, g);

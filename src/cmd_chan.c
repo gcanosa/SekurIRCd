@@ -985,6 +985,16 @@ void cmd_knock(server_t *srv, client_t *cl, irc_message_t *msg) {
     log_info("chan", "%s knocked on %s", cl->nick, chan->name);
 }
 
+void cmd_force_kick(server_t *srv, client_t *by, channel_t *chan, client_t *target, const char *reason) {
+    char prefix[320], line[500];
+    client_prefix(by, prefix, sizeof prefix);
+    irc_build(line, sizeof line, NULL, 0, prefix, "KICK", (const char *[]){chan->name, target->nick}, 2, reason);
+    server_broadcast_channel(chan, line, NULL);
+    netsync_chan_kick(srv, chan, by, target, reason);
+    channel_remove_member(chan, target);
+    server_detach_membership(target, chan);
+}
+
 void cmd_kick(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *chan_name = msg->params[0];
     const char *target_nick = msg->params[1];
@@ -1036,21 +1046,12 @@ void cmd_kick(server_t *srv, client_t *cl, irc_message_t *msg) {
         return;
     }
 
-    char prefix[320];
-    client_prefix(cl, prefix, sizeof prefix);
-    char line[500];
-    const char *p[] = {chan->name, target->nick};
-    irc_build(line, sizeof line, NULL, 0, prefix, "KICK", p, 2, reason);
-    server_broadcast_channel(chan, line, NULL);
-    netsync_chan_kick(srv, chan, cl, target, reason);
-
     /* server_maybe_drop_channel frees chan once it's empty (e.g. the kicker
      * kicking themself from a channel they're alone in) -- log using the
      * name captured before that, not chan->name after. */
     char chan_name_buf[CHAN_NAMELEN];
     snprintf(chan_name_buf, sizeof chan_name_buf, "%s", chan->name);
-    channel_remove_member(chan, target);
-    server_detach_membership(target, chan);
+    cmd_force_kick(srv, cl, chan, target, reason);
     server_maybe_drop_channel(srv, chan);
     log_info("chan", "%s kicked %s from %s: %s", cl->nick, target->nick, chan_name_buf, reason);
 }

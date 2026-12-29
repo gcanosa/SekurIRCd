@@ -107,6 +107,8 @@ void cmd_eline(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_uneline(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_locops(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_testline(server_t *srv, client_t *cl, irc_message_t *msg);
+void cmd_clearchan(server_t *srv, client_t *cl, irc_message_t *msg);
+void cmd_clones(server_t *srv, client_t *cl, irc_message_t *msg);
 void cmd_userip(server_t *srv, client_t *cl, irc_message_t *msg);
 /* After a rehash flipped sasl / chathistory on or off: tell cap-notify clients with CAP NEW / CAP DEL. */
 void cmd_cap_notify_changes(server_t *srv, int old_accounts, int old_history, int old_metadata);
@@ -157,6 +159,9 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
  * [channels] auto_join (same "bypass the usual join gate" role as
  * commands.force_join in the Python daemon). */
 void cmd_force_join(server_t *srv, client_t *cl, const char *chan_name);
+/* `target`, a member, out of the channel, as `by` (an oper or a service: nothing is checked). The channel may be empty afterwards:
+ * server_maybe_drop_channel() is the caller's. */
+void cmd_force_kick(server_t *srv, client_t *by, channel_t *chan, client_t *target, const char *reason);
 void cmd_svsjoin(server_t *srv, client_t *cl, const char *list); /* SVSJOIN: a login's AJOIN list, through the JOIN checks */
 
 /* User handlers (cmd_user.c) */

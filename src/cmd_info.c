@@ -238,6 +238,10 @@ static const help_entry_t HELP_TABLE[] = {
     {"LOCOPS", {"LOCOPS :<text>", "IRC operators only: message the operators on this server."}},
     {"OPERWALL", {"OPERWALL :<text>", "IRC operators only: same as GLOBOPS."}},
     {"TESTLINE", {"TESTLINE <nick|user@host|ip>", "IRC operators only: show which K/G/Z/SHUN/ELINE lines match that address."}},
+    {"CLEARCHAN", {"CLEARCHAN <#channel> KICK|KILL|GLINE [duration] [:reason]",
+                   "IRC operators only: everybody out of a channel (a flood of bots), on every linked server. Opers and services stay. "
+                   "KICK: they can come back. KILL disconnects them. GLINE also bans each address, for a day unless you give a duration (needs the kline privilege)."}},
+    {"CLONES", {"CLONES [<number>]", "IRC operators with auspex only: addresses with at least that many users on the network (2 if left out), and who they are. An IPv6 /64 counts as one address."}},
     {"RENAME", {"RENAME <old> <new> [:reason]", "Rename a channel you operate (not a registered one), keeping members, modes and topic."}},
     {"USERIP", {"USERIP <nick> [nick...]", "IRC operators only: like USERHOST but shows the real IP address."}},
     {"ISON", {"ISON <nick> [nick...]", "Check which of the given nicks are currently online."}},

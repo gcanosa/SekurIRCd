@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-#define SERVICES_VERSION "1.7.0"
+#define SERVICES_VERSION "1.8.0"
 
 /* chanserv.c: queue one line for the hub. */
 void svc_queue_line(const char *line);
@@ -56,6 +56,11 @@ void ns_each_login(const char *account, void (*cb)(const char *nick, void *ctx),
 const char *ns_nick_of_uid(const char *uid); /* a user's current nick, or NULL */
 int ns_is_admin_account(const char *account); /* [nickserv] admins */
 int ns_autoop(const char *account); /* 0 = SET AUTOOP OFF: ChanServ gives this account no mode by itself */
+/* SET NEVEROP / NEVERGROUP ON: nobody else puts this account on a channel's access list (or makes it founder), or in a group. */
+enum { NS_NEVEROP, NS_NEVERGROUP };
+int ns_refuses(const char *account, int what);
+/* cb(account) for every [nickserv] admins and [[opers]] account, each once (it may not be registered). */
+void ns_each_staff_account(void (*cb)(const char *account, void *ctx), void *ctx);
 /* The account vhosts, for HostServ (NickServ VHOST uses the same). */
 void ns_vhost_expand(const char *fmt, const char *account, char *out, size_t outsz); /* $account/{account}, {network} */
 void ns_vhost_list(const char *account, char *out, size_t outsz); /* "a.example, b.example [in use]" */
@@ -175,6 +180,7 @@ void bs_session_start(int hub_ok);     /* introduce BotServ and every bot, if th
 int bs_privmsg(const char *target, const char *from_nick, const char *text); /* 1 if `target` is BotServ or one of its bots */
 /* A line said in a channel ChanServ or a bot sits in: kickers, then fantasy commands. */
 void bs_chan_msg(const char *chan, const char *prefix, const char *nick, const char *account, const char *text, int is_notice);
+void bs_registered(cJSON *rec, const char *founder);     /* a channel was registered: [botserv] default_bot goes there */
 void bs_joined(cJSON *rec, const char *chan, const char *nick, const char *account); /* someone on the access list joined: their greet */
 int bs_prefix(const char *bot, char *out, size_t outsz); /* nick!user@host of a bot that is on the network now, else 0 */
 int bs_is_bot(const char *nick);                         /* the name belongs to one of the bots (or to BotServ) */

@@ -184,15 +184,24 @@ static int mask_hit_any_host(const char *mask, const char *nick, const char *use
     return 0;
 }
 
+/* One +b entry: is it a "[~]<letter>:<mask>" action ban that hits the user? */
+static int action_mask_hit(const char *entry, char letter, const char *nick, const char *user, const char *host,
+                           const char *realhost, const char *ip, const char *account, int ident_confirmed) {
+    const char *mask = mask_body(entry), *e = mask[0] == '~' ? mask + 1 : mask;
+    return tolower((unsigned char)e[0]) == letter && e[1] == ':' &&
+           mask_hit_any_host(e + 2, nick, user, host, realhost, ip, account, ident_confirmed);
+}
+
+int channel_mute_hit(const char *entry, const char *nick, const char *user, const char *host, const char *realhost, const char *ip,
+                     const char *account, int ident_confirmed) {
+    return action_mask_hit(entry, 'm', nick, user, host, realhost, ip, account, ident_confirmed);
+}
+
 /* Any "[~]<letter>:<mask>" action ban in +b that hits the user. */
 static int action_ban_hit(channel_t *chan, char letter, const char *nick, const char *user, const char *host,
                           const char *realhost, const char *ip, const char *account, int ident_confirmed) {
-    for (int i = 0; i < chan->bans.n; i++) {
-        const char *mask = mask_body(chan->bans.masks[i]);
-        const char *e = mask[0] == '~' ? mask + 1 : mask;
-        if (tolower((unsigned char)e[0]) != letter || e[1] != ':') continue;
-        if (mask_hit_any_host(e + 2, nick, user, host, realhost, ip, account, ident_confirmed)) return 1;
-    }
+    for (int i = 0; i < chan->bans.n; i++)
+        if (action_mask_hit(chan->bans.masks[i], letter, nick, user, host, realhost, ip, account, ident_confirmed)) return 1;
     return 0;
 }
 

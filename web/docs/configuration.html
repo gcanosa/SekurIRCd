@@ -109,11 +109,11 @@ hosts = ["*@*"]                                       # or restrict, e.g. ["*@20
   <code>/OPER admin &lt;password&gt;</code>. Rotating a password is the same edit in place. Removing an entry does not deop clients
   that are already opered under it until they reconnect.</p>
 <p>An optional <code>privileges</code> list limits which oper commands a login may use (without it, everything is allowed):
-  <code>kill</code>, <code>kline</code> (KLINE/GLINE/ZLINE, SPAMFILTER, PROTECT), <code>sa</code> (SAJOIN/SAPART/SAMODE/SANICK),
+  <code>kill</code> (KILL, CLEARCHAN), <code>kline</code> (KLINE/GLINE/ZLINE, SPAMFILTER, PROTECT), <code>sa</code> (SAJOIN/SAPART/SAMODE/SANICK),
   <code>host</code> (CHGHOST/SETHOST/CHGIDENT/SETIDENT/CHGNAME/USERIP), <code>wallops</code>, <code>rehash</code>, <code>die</code>,
   <code>link</code> (SQUIT/CONNECT), <code>override</code> (act past channel rules: join through +i/+k/+l/bans, talk through +m/+n/bans,
   kick anyone, MODE and TOPIC without ops, message users past +D/+R/+g/+Z), <code>auspex</code> (see what is hidden: real hosts and IPs,
-  +i users, <code>+p</code> and <code>+s</code> channels in LIST, NAMES, WHO, WHOIS and TOPIC, +H opers, idle times, channel keys, TRACE), <code>immune</code> (exempt from SHUN, spam filters and channel
+  +i users, <code>+p</code> and <code>+s</code> channels in LIST, NAMES, WHO, WHOIS and TOPIC, +H opers, idle times, channel keys, TRACE, CLONES), <code>immune</code> (exempt from SHUN, spam filters and channel
   +f/+j limits) and <code>all</code>. NickServ and ChanServ SUSPEND, FDROP and the like are for services admins
   (<code>[nickserv] admins</code>, by account), not an oper privilege. <code>privileges = []</code> makes a helper oper with none of them.</p>
 <p>Opers can also come from services: an <code>[[opers]]</code> entry in <code>services.toml</code> makes an account an oper on whichever server it logs in to (see

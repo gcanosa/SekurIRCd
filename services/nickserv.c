@@ -297,6 +297,17 @@ int ns_autoop(const char *account) {
     return !C.enabled || !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(accounts_record(&g_acc, account), "noautoop"));
 }
 
+/* On the record as true; absent = off. */
+static const struct { const char *opt, *key, *on, *off; } REFUSE[] = {
+    [NS_NEVEROP] = {"NEVEROP", "neverop", "Nobody but you can give your account access to a channel now, or make it founder. What you have stays: ACCESS #channel DEL =account in ChanServ gives it up",
+                    "Channel owners can give your account access again"},
+    [NS_NEVERGROUP] = {"NEVERGROUP", "nevergroup", "Nobody can add your account to a GroupServ group now. The groups you are in stay: LEAVE !group in GroupServ",
+                       "Your account can be added to groups again"},
+};
+int ns_refuses(const char *account, int what) {
+    return C.enabled && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(accounts_record(&g_acc, account), REFUSE[what].key));
+}
+
 int ns_online(const char *nick) { return !C.enabled || user_by_nick(nick) != NULL; }
 
 const char *ns_nick_of_uid(const char *uid) {
@@ -1355,6 +1366,8 @@ static void cmd_info(nsuser_t *u, const char *a) {
     sayf(u->nick, "Email: %s%s", em ? em : "(none)", em ? (accounts_email_verified(&g_acc, who) ? " (verified)" : " (unverified)") : "");
     if ((pe = pending_email(who, &ago))) sayf(u->nick, "Waiting for the code mailed to %s (RESEND mails a new one)", pe);
     sayf(u->nick, "Nick protection: %s", is_protected(who) ? "on" : "off");
+    if (ns_refuses(who, NS_NEVEROP)) say(u->nick, "NEVEROP: nobody else can give this account channel access");
+    if (ns_refuses(who, NS_NEVERGROUP)) say(u->nick, "NEVERGROUP: nobody can add this account to a group");
     int gn = accounts_group_count(&g_acc, who);
     if (gn) {
         char list[300] = "";
@@ -1588,6 +1601,22 @@ static void cmd_set_autoop(nsuser_t *u, const char *v) {
     log_info("nickserv", "%s turned auto-op %s for %s", u->nick, off ? "off" : "on", u->account);
 }
 
+/* SET NEVEROP | NEVERGROUP [ON | OFF] */
+static void cmd_set_refuse(nsuser_t *u, int what, const char *v) {
+    cJSON *rec = accounts_record(&g_acc, u->account);
+    int on = v && strcasecmp(v, "ON") == 0;
+    if (!rec) { say(u->nick, "You must IDENTIFY first"); return; }
+    if (!on && (!v || strcasecmp(v, "OFF") != 0)) {
+        sayf(u->nick, "%s is %s. Syntax: SET %s ON|OFF", REFUSE[what].opt, ns_refuses(u->account, what) ? "on" : "off", REFUSE[what].opt);
+        return;
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(rec, REFUSE[what].key);
+    if (on) cJSON_AddTrueToObject(rec, REFUSE[what].key);
+    accounts_changed(&g_acc, rec);
+    say(u->nick, on ? REFUSE[what].on : REFUSE[what].off);
+    log_info("nickserv", "%s turned %s %s for %s", u->nick, REFUSE[what].opt, on ? "on" : "off", u->account);
+}
+
 /* SET PROTECT ON | OFF: rename whoever uses this account's nicks without logging in, whatever [nickserv] enforce_nicks says. */
 static void cmd_set_protect(nsuser_t *u, const char *v) {
     cJSON *rec = accounts_record(&g_acc, u->account);
@@ -1700,6 +1729,11 @@ int ns_is_vhost_staff(const char *account) {
     for (int i = 0; i < C.n_opers; i++)
         if (strcasecmp(C.opers[i].account, account) == 0 && (strstr(C.opers[i].privs, "host") || strstr(C.opers[i].privs, "all"))) return 1;
     return ns_is_admin_account(account);
+}
+
+void ns_each_staff_account(void (*cb)(const char *account, void *ctx), void *ctx) {
+    for (int i = 0; i < C.n_admins; i++) cb(C.admins[i], ctx);
+    for (int i = 0; i < C.n_opers; i++) if (!ns_is_admin_account(C.opers[i].account)) cb(C.opers[i].account, ctx);
 }
 
 void ns_each_vhost_staff(void (*cb)(const char *nick, void *ctx), void *ctx) {
@@ -1875,6 +1909,17 @@ static const svc_help_t NS_HELP[] = {
      "ON (the default) gives it on join. Without ON or OFF it shows whether it is on. Needs you logged in.\n"
      "For one channel only, its owner can do this with ChanServ ACCESS ADD ... NOAUTO.\n"
      "Example: /msg NickServ SET AUTOOP OFF", 0},
+    {"SET NEVEROP|NEVEROP", "don't let others give you channel access",
+     "Syntax: SET NEVEROP [ON|OFF]\n"
+     "ON: channel owners can't add your account to their access list, name it successor or make it the founder. You\n"
+     "still register channels of your own, and what you already have stays (ChanServ ACCESS #channel DEL =you gives\n"
+     "it up). Off by default. Without ON or OFF it shows which one it is. Needs you logged in.\n"
+     "Example: /msg NickServ SET NEVEROP ON", 0},
+    {"SET NEVERGROUP|NEVERGROUP", "don't let others add you to groups",
+     "Syntax: SET NEVERGROUP [ON|OFF]\n"
+     "ON: nobody can add your account to a GroupServ group. The groups you are in stay (GroupServ LEAVE). Off by\n"
+     "default. Without ON or OFF it shows which one it is. Needs you logged in.\n"
+     "Example: /msg NickServ SET NEVERGROUP ON", 0},
     {"SET PROTECT|PROTECT", "keep others off your nicks",
      "Syntax: SET PROTECT [ON|OFF]\n"
      "ON: whoever uses your nick, or one you GROUPed, without logging in to your account is renamed to a guest\n"
@@ -2126,7 +2171,9 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!b) sayf(u->nick, "Auto-op is %s. Syntax: SET AUTOOP ON|OFF", ns_autoop(u->account) ? "on" : "off");
         else cmd_set_autoop(u, b);
-    } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "PROTECT") == 0) {
+    } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "NEVEROP") == 0) cmd_set_refuse(u, NS_NEVEROP, b);
+    else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "NEVERGROUP") == 0) cmd_set_refuse(u, NS_NEVERGROUP, b);
+    else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "PROTECT") == 0) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!b) sayf(u->nick, "Nick protection is %s. Syntax: SET PROTECT ON|OFF", is_protected(u->account) ? "on" : "off");
         else cmd_set_protect(u, b);
@@ -2180,7 +2227,7 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!a || accounts_group_del(&g_acc, u->account, a) != 0) say(u->nick, a ? "That is not a nick in your group (INFO lists them)" : "Syntax: UNGROUP <nick> (a nick in your group)");
         else say(u->nick, "Nick removed from your account");
-    } else if (strcasecmp(cmd, "SET") == 0) say(u->nick, "Syntax: SET PASSWORD|EMAIL|AJOIN|AUTOOP|PROTECT|GREET|ALWAYS-ON|ACCOUNTNAME <value> -- HELP SET explains each");
+    } else if (strcasecmp(cmd, "SET") == 0) say(u->nick, "Syntax: SET PASSWORD|EMAIL|AJOIN|AUTOOP|NEVEROP|NEVERGROUP|PROTECT|GREET|ALWAYS-ON|ACCOUNTNAME <value> -- HELP SET explains each");
     else say(u->nick, "Unknown command -- /msg NickServ HELP");
     OPENSSL_cleanse(buf, sizeof buf);
     return 1;

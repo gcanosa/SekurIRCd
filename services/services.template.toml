@@ -254,6 +254,9 @@ realname = "Channel Registration Service"
 #user = "BotServ"
 #host = "services.sekurircd.local"
 #realname = "Channel Bot Service"
+# [optional] The bot every channel gets when it is registered; its founder can
+# UNASSIGN it. Make it first (BOT ADD). Unset = none.
+#default_bot = "CoolBot"
 # [optional] Bot file, relative to this file (restart to change), and its
 # rotating backups (<file>.bak1..N).
 #store_file = "botserv.json"

@@ -114,7 +114,7 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 <pre>/msg NickServ REGISTER &lt;password&gt; [email]       # the account is named after your nick
 /msg NickServ IDENTIFY [account] &lt;password&gt;     # or log in with SASL while connecting
 /msg NickServ GHOST &lt;nick&gt;  |  REGAIN &lt;nick&gt;   # free your nick, on any server
-/msg NickServ SET PASSWORD &lt;old&gt; &lt;new&gt;  |  SET EMAIL &lt;address&gt;  |  SET AJOIN &lt;#chan,...&gt;|OFF  |  SET AUTOOP ON|OFF  |  SET PROTECT ON|OFF  |  SET GREET &lt;text&gt;|OFF  |  SET ALWAYS-ON ON|OFF  |  VHOST [&lt;host&gt;|DEFAULT|OFF]  |  VERIFY &lt;code&gt;
+/msg NickServ SET PASSWORD &lt;old&gt; &lt;new&gt;  |  SET EMAIL &lt;address&gt;  |  SET AJOIN &lt;#chan,...&gt;|OFF  |  SET AUTOOP ON|OFF  |  SET NEVEROP ON|OFF  |  SET NEVERGROUP ON|OFF  |  SET PROTECT ON|OFF  |  SET GREET &lt;text&gt;|OFF  |  SET ALWAYS-ON ON|OFF  |  VHOST [&lt;host&gt;|DEFAULT|OFF]  |  VERIFY &lt;code&gt;
 /msg NickServ RESETPASS &lt;account&gt;               # mails a code to the verified address
 /msg NickServ VERIFY [account] &lt;code&gt;          # confirms the email; with require_email, activates a new account and logs you in
 /msg NickServ RESEND [account]                  # mails a new code when the first one never arrived (every 5 minutes at most)
@@ -124,6 +124,8 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 /msg NickServ STATUS|ACC [nick]                 # 3 = logged in to the nick's account, 1 = not, 0 = offline/unregistered (for bots)</pre>
 <p><code>SET ACCOUNTNAME</code> renames the account to one of its grouped nicks. Its channels, access entries, groups and memos follow, and the old name
   stays one of its nicks. Bans on <code>~a:oldname</code> and private chat history don't follow.</p>
+<p><code>SET NEVEROP ON</code>: nobody else can put your account on a channel's access list, or name it founder or successor. <code>SET NEVERGROUP ON</code>
+  does the same for GroupServ groups. What an account already has stays until its owner gives it up (<code>/msg ChanServ ACCESS #chan DEL =you</code>, <code>/msg GroupServ LEAVE !group</code>).</p>
 <p>For services admins:</p>
 <pre>/msg NickServ LIST &lt;pattern&gt; [SUSPENDED|NOEXPIRE|UNVERIFIED]   # by name, or by email and last host with an @ (*@example.org)
 /msg NickServ SUSPEND &lt;account&gt; [+7d] [reason]  |  UNSUSPEND &lt;account&gt;
@@ -138,9 +140,13 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
   <code>/msg MemoServ</code>, and <code>/msg MemoServ HELP &lt;command&gt;</code> explains every command with examples.</p>
 <pre>/msg MemoServ SEND alice Your bot is flooding #help   # to a registered nick or account (at most 350 bytes, one every 3 s)
 /msg MemoServ SEND #help The FAQ link is dead          # to every op-level (o, a, q, founder) =account on #help's access list
+/msg MemoServ SEND @staff Somebody is using my nick    # to the network's staff ([nickserv] admins and [[opers]]); anybody can
+/msg MemoServ SEND @all Moving to a new host on Sunday # to every account; services admins only
+/msg MemoServ FORWARD 3 bob                            # passes your memo 3 on, with who wrote it
 /msg MemoServ LIST [NEW]  |  READ &lt;n|1-3|NEW|LAST&gt;  |  DEL &lt;n|1,4|READ|ALL&gt;
 /msg MemoServ CANCEL alice                             # takes back your last memo to alice while it is unread
 /msg MemoServ IGNORE ADD|DEL &lt;account&gt;  |  IGNORE LIST  # refuse someone's memos
+/msg MemoServ SET MEMOS ON|OFF                         # OFF: take no memos from anybody
 /msg MemoServ SET NOTIFY ON|OFF  |  INFO</pre>
 <p>Only the founder and accounts on a channel's access list can send that channel a memo. In <code>services.toml</code>:</p>
 <pre>[memoserv]
@@ -214,12 +220,14 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 /msg BotServ BADWORDS #chan ADD darn SINGLE  |  DEL &lt;word|number&gt;  |  LIST  |  CLEAR</pre>
 <p>People on the channel's access list (level <code>v</code> and up) type commands in the channel; everyone else is ignored. Each does what the
   ChanServ command of that name does and needs the same level:</p>
-<pre>!op bob   !voice bob   !kick bob [reason]   !ban bob [reason]   !unban bob   !topic Welcome   !invite bob   !akick add ...   !help</pre>
+<pre>!op bob   !voice bob   !kick bob [reason]   !ban bob [+2h] [reason]   !unban bob   !mute bob [+10m] [reason]   !unmute bob
+!topic Welcome   !invite bob   !mode +m   !akick add ...   !status bob   !seen bob   !help</pre>
 <p>Kickers never act on the founder and owners, and leave ops alone unless <code>DONTKICKOPS</code> is off. With <code>GREET</code> on, the bot
   shows the greet (<code>/msg NickServ SET GREET</code>) of people on the access list when they join. What someone makes a bot say with
   <code>SAY</code> is in the services log with their name. In <code>services.toml</code>:</p>
 <pre>[botserv]
 #enabled = true                # needs [nickserv]; restart to change. false: no bots; they and the channels' settings are kept
+#default_bot = "CoolBot"       # goes to every channel when it is registered (its founder can UNASSIGN it)
 #store_file = "botserv.json"   # the bots, beside services.toml; a channel's bot and settings are with its registration</pre>
 <p>If someone takes a bot's nick while services are away, they are renamed and the bot returns; ChanServ holds the channel meanwhile. A network
   can have 100 bots. <strong>Upgrading:</strong> upgrade the hub together with services: with an older hub BotServ stays off. Leaves can be
@@ -238,10 +246,19 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 /msg ChanServ TOPIC #chan &lt;text&gt; [password]
 /msg ChanServ TOPICAPPEND|TOPICPREPEND #chan &lt;text&gt; [password]   # joined to the topic with " | "
 /msg ChanServ TOPICSWAP #chan &lt;search&gt;:&lt;replace&gt; [password]     # first match only
-/msg ChanServ BAN #chan &lt;nick|mask&gt; [reason] [password]   # ban and kick (level h)
+/msg ChanServ BAN #chan &lt;nick|mask&gt; [+time] [reason] [password]   # ban and kick; +2h, +30d: for that long
+/msg ChanServ MUTE #chan &lt;nick|mask&gt; [+time] [reason] [password]  # they stay, but can't talk
+/msg ChanServ UNMUTE #chan [nick] [password]
+/msg ChanServ MODE #chan [&lt;+modes-modes&gt; [params]] [password]     # without modes: the ones that are set
+/msg ChanServ GETKEY #chan [password]              # the +k key
+/msg ChanServ CLEAR #chan BANS | USERS [reason] [password]
+/msg ChanServ SYNC #chan [password]                # give everybody there the mode their access has
+/msg ChanServ STATUS #chan [nick]                  # somebody's level, and which entry it comes from (also WHY)
+/msg ChanServ SEEN #chan &lt;nick&gt;                    # when somebody on the access list was last there
+/msg ChanServ CLONE #from #to [ACCESS|AKICK|SETTINGS|BOT]   # founder of both
 /msg ChanServ INFO #chan
 /msg ChanServ ACCESS #chan ADD|DEL|LIST [&lt;mask&gt; &lt;v|h|o|a|q&gt; [NOAUTO]] [password]
-/msg ChanServ AKICK #chan ADD &lt;mask&gt; [reason] [password]
+/msg ChanServ AKICK #chan ADD &lt;mask&gt; [+time] [reason] [password]
 /msg ChanServ AKICK #chan DEL|LIST [&lt;mask&gt;] [password]
 /msg ChanServ SUCCESSOR #chan SET &lt;account|-&gt; [password]
 /msg ChanServ SET #chan MLOCK|DESC|URL|ENTRYMSG ...
@@ -252,17 +269,26 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
   the founder account can do everything, and an <code>=account</code> ACCESS entry can do what its level allows. Each level adds to the one before.</p>
 <table>
 <tr><th>level</th><th>commands</th></tr>
-<tr><td><code>v</code></td><td>VOICE/DEVOICE, INVITE and UNBAN on yourself</td></tr>
-<tr><td><code>h</code></td><td>KICK, TOPIC, TOPICAPPEND/TOPICPREPEND/TOPICSWAP, HALFOP yourself; VOICE, INVITE, UNBAN others</td></tr>
-<tr><td><code>o</code></td><td>OP/DEOP, HALFOP others, AKICK ADD/DEL</td></tr>
-<tr><td><code>a</code></td><td>TOPICLOCK, ACCESS ADD/DEL for levels below <code>a</code>, ADMIN yourself</td></tr>
+<tr><td><code>v</code></td><td>VOICE/DEVOICE, INVITE and UNBAN on yourself, GETKEY, STATUS and SEEN of others, ACCESS LIST, AKICK LIST</td></tr>
+<tr><td><code>h</code></td><td>KICK, BAN, MUTE/UNMUTE, TOPIC, TOPICAPPEND/TOPICPREPEND/TOPICSWAP, HALFOP yourself; VOICE, INVITE, UNBAN others</td></tr>
+<tr><td><code>o</code></td><td>OP/DEOP, HALFOP others, MODE, AKICK ADD/DEL, CLEAR BANS</td></tr>
+<tr><td><code>a</code></td><td>TOPICLOCK, SYNC, ACCESS ADD/DEL for levels below <code>a</code>, ADMIN yourself</td></tr>
 <tr><td><code>q</code></td><td>SET (except FOUNDER), JOIN/PART, OWNER yourself, ADMIN others, ACCESS up to <code>a</code></td></tr>
-<tr><td>founder</td><td>DROP, SETPASS, SET FOUNDER, SUCCESSOR, OWNER others, ACCESS up to <code>q</code></td></tr>
+<tr><td>founder</td><td>DROP, SETPASS, SET FOUNDER, SUCCESSOR, CLEAR USERS, CLONE, OWNER others, ACCESS up to <code>q</code></td></tr>
 </table>
 <p>A kick or ban ChanServ does for someone has their nick at the end of the reason, <code>AKICK LIST</code> and <code>ACCESS LIST</code> show who added
   each entry and when, and the services log says who changed what.</p>
+<p><b>Mutes.</b> <code>MUTE</code> is a <code>+b ~m:</code> entry on the host everyone sees, so a new nick doesn't get around it. It takes a voice
+  away; ops and halfops have to lose their rank first. With a time (<code>+30m</code>, <code>+2h</code>, <code>+7d</code>) the server lifts it by itself, as it does
+  for <code>BAN</code>. An <code>AKICK</code> with a time leaves the list then, and its ban with it. If the channel's bot has <code>BANEXPIRE</code>, that is the time for a
+  BAN or MUTE of a nick without one.</p>
+<p><b>Addresses stay private.</b> <code>UNBAN</code> and <code>UNMUTE</code> for somebody else go by the host everyone sees and the account, and <code>STATUS</code>
+  about somebody else leaves out host entries: otherwise an op could find a cloaked address by trying masks. A ban on a real address comes off with
+  <code>/mode #chan -b</code>, or when the user asks for <code>UNBAN</code>.</p>
+<p><b>Last use.</b> <code>ACCESS LIST</code> shows when somebody an entry matches was last in the channel, so entries nobody uses any more are easy to find.</p>
 <p>Protection: KICK and the DE* commands never work on someone whose access is at or above yours, so an <code>o</code> can't deop or kick
-  the founder or an admin. The founder can act on anyone.</p>
+  the founder or an admin. The founder can act on anyone. An <code>AKICK</code> never applies to the founder; one on a host never applies to somebody
+  whose account has level <code>o</code> or above, and one on their <code>=account</code> has to come from somebody with a higher level.</p>
 <p><b>Access without the mode on join.</b> <code>ACCESS #chan ADD =alice o NOAUTO</code> gives alice level <code>o</code>, but alice joins without
   <code>@</code> and takes it with <code>/msg ChanServ OP #chan</code> when it is needed (HALFOP, VOICE and so on for the other levels). It works for
   <code>=account</code> and <code>!group</code> entries; if another entry matches too, that one still gives its own mode. A user can do the same for
@@ -282,7 +308,8 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
   A channel left with neither stays registered until it expires or staff hand it over.</p>
 
 <h3 id="staff">network staff</h3>
-<p>Services admins (<code>[nickserv] admins</code>) can do these on any registered channel, without its password:</p>
+<p>Services admins (<code>[nickserv] admins</code>) can do these on any registered channel, without its password. To empty a channel, registered or not, opers have
+  <a href="commands.html"><code>/CLEARCHAN</code></a>.</p>
 <pre>/msg ChanServ SUSPEND #chan [+30d] [reason]        # closed: everyone is kicked, nobody gets in, its founder can't use ChanServ on it
 /msg ChanServ UNSUSPEND #chan
 /msg ChanServ FTRANSFER #chan &lt;account&gt;            # a new founder; the old password and the successor are cleared

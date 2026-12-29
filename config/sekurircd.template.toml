@@ -322,7 +322,7 @@ registration_timeout = 60
 #                  certificate is the login: /OPER <name>. Fingerprint:
 #                  openssl x509 -in client.crt -noout -fingerprint -sha256
 #   privileges     [optional] limit the login; unset = everything:
-#                    kill      KILL            kline   K/G/Z/Q/X-LINE, RESV, SHUN,
+#                    kill      KILL, CLEARCHAN kline   K/G/Z/Q/X-LINE, RESV, SHUN,
 #                    sa        SAJOIN/SAPART/          ELINE, SPAMFILTER, CLASS,
 #                              SAMODE/SANICK           DEFCON, PROTECT
 #                    host      CHGHOST/SETHOST/CHGIDENT/SETIDENT/CHGNAME/USERIP, VHOST ADD|DEL
@@ -331,7 +331,7 @@ registration_timeout = 60
 #                    override  past channel rules (+i/+k/+l/+b/+m/+n/+t, kick
 #                              anyone, MODE without ops, PM past +D/+R/+g/+Z)
 #                    auspex    see hidden info (real hosts, +i users, +p/+s
-#                              channels, +H opers, idle, keys, TRACE)
+#                              channels, +H opers, idle, keys, TRACE, CLONES)
 #                    immune    exempt from SHUN, spam filters, +f/+j
 #                    all       everything;   [] = none (a helper)
 #   modes          [optional] replaces [security] oper_modes for this login

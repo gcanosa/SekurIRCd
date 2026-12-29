@@ -6,7 +6,8 @@
  *
  * Handshake: dialer sends "PASS <secret>", (CAPAB), "SERVER <name> <proto> :<desc>"; the acceptor verifies the peer
  * against [[links.peers]] (name + password/password_hash, allowed_ips) and replies in kind, then bursts.
- * A services daemon is answered "SERVER <name> 1 BOTSERV :<desc>": the word says this hub takes BotServ's bots.
+ * A services daemon is answered "SERVER <name> 1 BOTSERV CHANCMDS :<desc>": the words say what this hub takes, BotServ's bots,
+ * and SVCMODES, SVCCLEAR and UNMUTE (an older hub ignores what it doesn't know, so services ask before they use them).
  * A service link then speaks:
  *   NICK <nick> <user> <host> [+B] :<realname> -- introduce a service pseudo-client (up to LINK_MAX_BOTS; a later line
  *                                              acts as the bot its ":nick!user@host" prefix names, else the first).
@@ -16,6 +17,10 @@
  *   SVCSTATS [<since>]                      -- a network snapshot (SVCSTATNET/SVCSTATSRV.../SVCSTATEND) and, from then on,
  *                                              link/split/ban events (SVCSTATEV) and every server's stats line (SVCSTATLINE)
  *   SVSLOGIN/SVSOPER/SVSHOST/SVSJOIN/SVSNICK/KILL/SVCSASL/SVCREGRESULT <id> ...  -- account services (cmd_reg.c's svc_command)
+ *   SVCMODES <chan>                         -- answered SVCMODES <chan> :<modes and their arguments, the key too>
+ *   SVCCLEAR <chan> BANS | USERS <nick> :<why> -- empty +b; or kick everybody but <nick> and the services
+ *   UNBAN / UNMUTE <chan> <nick> [VISIBLE]  -- take off the +b entries that keep that user out / silent (VISIBLE: only
+ *                                             those on what everybody sees of them, not on their real address)
  *   PRIVMSG/NOTICE <target> :<text>         -- literal IRC lines, relayed verbatim (to a #channel: only as a bot that is in it)
  *   PING / PONG                             -- keepalive
  * A pseudo-client (client_t with fd == -1) forwards client_send() over its link_conn's socket (see client.c).

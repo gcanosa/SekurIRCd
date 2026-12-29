@@ -150,6 +150,9 @@ int channel_is_nickbanned(channel_t *chan, const char *nick, const char *user, /
 int channel_is_quieted(channel_t *chan, const char *nick, const char *user,
                         const char *host, const char *realhost, const char *ip,
                         const char *account, int ident_confirmed);
+/* The same for one +b entry: is it a mute (m:/~m:, timed or not) of this user? */
+int channel_mute_hit(const char *entry, const char *nick, const char *user, const char *host, const char *realhost, const char *ip,
+                     const char *account, int ident_confirmed);
 /* True if banned (+b hit) and not exempted (+e hit). Checked against `host`
  * (the displayed/possibly-cloaked host) AND `realhost`/`ip` -- a mask
  * written against the real hostname or bare IP must still catch a client

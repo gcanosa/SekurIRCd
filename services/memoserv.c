@@ -6,7 +6,9 @@
  * DROP, FDROP and expiry included -- and need no file or link verb of their own:
  *   "memos":       [{"from": "alice", "ts": 1764700000, "text": "...", "read": false, "chan": "#x"}]  (oldest first, LIST
  *                  numbers them from 1; "chan" only on a channel memo)
+ *                  "fwd": who wrote a memo that was FORWARDed ("from" is who passed it on)
  *   "memo_ignore": ["bob", ...]   accounts whose memos are refused
+ *   "memo_off": true              SET MEMOS OFF: every memo is refused
  *   "memo_notify": false          only when the owner turned new-memo notices off */
 #include "svc.h"
 
@@ -136,6 +138,7 @@ static int count_new(cJSON *rec) {
     return n;
 }
 
+static int is_off(cJSON *rec) { return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rec, "memo_off")); }
 static int notify_on(cJSON *rec) { return !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(rec, "memo_notify")); }
 
 static int ignoring(cJSON *rec, const char *account) {
@@ -153,8 +156,9 @@ void ms_account_renamed(const char *was, const char *now) { /* who sent a memo (
         cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(rec, "memo_ignore"))
             if (cJSON_IsString(e) && strcasecmp(e->valuestring, was) == 0) { cJSON_SetValuestring(e, now); hit = 1; }
         cJSON_ArrayForEach(e, box(rec, 0)) {
-            cJSON *f = cJSON_GetObjectItemCaseSensitive(e, "from");
+            cJSON *f = cJSON_GetObjectItemCaseSensitive(e, "from"), *w = cJSON_GetObjectItemCaseSensitive(e, "fwd");
             if (cJSON_IsString(f) && strcasecmp(f->valuestring, was) == 0) { cJSON_SetValuestring(f, now); hit = 1; }
+            if (cJSON_IsString(w) && strcasecmp(w->valuestring, was) == 0) { cJSON_SetValuestring(w, now); hit = 1; }
         }
         if (hit) accounts_changed(st, rec);
     }
@@ -166,10 +170,11 @@ static void when(cJSON *m, char *out, size_t outsz) {
     strftime(out, outsz, "%b %d %Y %H:%M UTC", gmtime(&t));
 }
 
-/* "alice" or "alice to #chan" */
+/* "alice", "alice to #chan", "alice, written by bob" (alice forwarded it) */
+#define FROM_MAX 300
 static void from_str(cJSON *m, char *out, size_t outsz) {
-    const char *ch = m_str(m, "chan");
-    snprintf(out, outsz, "%s%s%s", m_str(m, "from"), ch[0] ? " to " : "", ch);
+    const char *ch = m_str(m, "chan"), *fwd = m_str(m, "fwd");
+    snprintf(out, outsz, "%s%s%s%s%s", m_str(m, "from"), ch[0] ? " to " : "", ch, fwd[0] ? ", written by " : "", fwd);
 }
 
 /* The account a nick or account name belongs to (canonical spelling), or NULL. */
@@ -180,11 +185,13 @@ static void notify_one(const char *nick, void *ctx) { say(nick, ((struct notify_
 
 /* --- SEND ----------------------------------------------------------------------------------------------------------- */
 
-enum { DELIVERED, BOX_FULL, IGNORED };
+enum { DELIVERED, BOX_FULL, IGNORED, MEMOS_OFF };
 
-static int deliver(const char *from, const char *to_account, const char *chan, const char *text) {
+/* `chan`: the #channel, !group, @staff or @all it was sent to (NULL = the account itself). `fwd`: who wrote it, if not `from`. */
+static int deliver(const char *from, const char *to_account, const char *chan, const char *text, const char *fwd) {
     cJSON *rec = accounts_record(st(), to_account);
     if (!rec) return BOX_FULL;
+    if (is_off(rec)) return MEMOS_OFF;
     if (ignoring(rec, from)) return IGNORED;
     cJSON *b = box(rec, 1);
     if (cJSON_GetArraySize(b) >= M.max_memos) return BOX_FULL;
@@ -194,6 +201,7 @@ static int deliver(const char *from, const char *to_account, const char *chan, c
     cJSON_AddStringToObject(m, "text", text);
     cJSON_AddFalseToObject(m, "read");
     if (chan) cJSON_AddStringToObject(m, "chan", chan);
+    if (fwd) cJSON_AddStringToObject(m, "fwd", fwd);
     cJSON_AddItemToArray(b, m);
     int num = cJSON_GetArraySize(b);
     if (notify_on(rec)) {
@@ -207,7 +215,7 @@ static int deliver(const char *from, const char *to_account, const char *chan, c
 }
 
 int ms_system_memo(const char *from, const char *account, const char *text) {
-    return g_introduced && deliver(from, account, NULL, text) == DELIVERED;
+    return g_introduced && deliver(from, account, NULL, text, NULL) == DELIVERED;
 }
 
 /* One account's delivered memos are spaced MS_SEND_DELAY apart; a refused SEND (typo, unregistered nick) doesn't count. */
@@ -240,9 +248,17 @@ static void chan_collect(const char *account, char level, void *vctx) {
     snprintf(c->acc[c->n++], sizeof c->acc[0], "%s", own);
 }
 
-/* The accounts a #channel or !group memo goes to, in c (the sender left out; c->sender_level set when the sender may send
+static void staff_collect(const char *account, void *ctx) { chan_collect(account, 'F', ctx); }
+
+/* The accounts a #channel, !group or @staff memo goes to, in c (the sender left out; c->sender_level set when the sender may send
  * there). -1 after telling `to` why there is nothing to send to. */
 static int recipients(const char *to, const char *me, const char *target, struct chan_ctx *c) {
+    if (target[0] == '@') {
+        if (strcasecmp(target, "@staff") != 0) { sayf(to, "%s is nobody I know: @staff reaches the network's staff, @all everybody (services admins only)", target); return -1; }
+        ns_each_staff_account(staff_collect, c);
+        c->sender_level = 'F'; /* anybody may write to them */
+        return 0;
+    }
     if (target[0] == '!') {
         if (!gs_enabled() || !gs_exists(target)) { sayf(to, "%s is not a registered group (/msg GroupServ LIST shows them)", target); return -1; }
         char m[200][64];
@@ -257,13 +273,28 @@ static int recipients(const char *to, const char *me, const char *target, struct
     return 0;
 }
 
-static void cmd_send(const char *to, const char *me, const char *target, const char *text) {
+/* SEND @all: a copy in every box, for services admins. */
+static void send_all(const char *to, const char *me, const char *text, const char *fwd) {
+    if (!ns_is_admin_account(me)) { say(to, "Only services admins can send a memo to everybody -- @staff reaches the network's staff"); return; }
+    int sent = 0, skipped = 0;
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, st()->data) {
+        if (!rec->string || strcasecmp(m_str(rec, "name"), me) == 0) continue;
+        if (deliver(me, rec->string, "@all", text, fwd) == DELIVERED) sent++; else skipped++;
+    }
+    if (sent) send_done(me);
+    sayf(to, "Memo sent to %d accounts (%d refuse memos or have a full box) -- CANCEL @all takes back the ones not read yet", sent, skipped);
+    log_info("memoserv", "%s sent a memo to all accounts (%d)", me, sent);
+}
+
+static void cmd_send(const char *to, const char *me, const char *target, const char *text, const char *fwd) {
     if (!me) { sayf(to, "You must be logged in to send memos -- /msg NickServ IDENTIFY <password> (no account? /msg NickServ HELP REGISTER)"); return; }
     if (!target || !text[0]) { sayf(to, "Syntax: SEND <nick|account|#channel> <message> -- e.g. /msg %s SEND alice Call me when you're back", M.nick); return; }
     size_t len = strlen(text);
     if (len > MS_TEXT_MAX) { sayf(to, "That memo is too long (%zu bytes; at most %d) -- split it in two", len, MS_TEXT_MAX); return; }
     if (send_throttled(me)) { sayf(to, "Please wait %d seconds between memos", MS_SEND_DELAY); return; }
-    if (target[0] == '#' || target[0] == '!') {
+    if (strcasecmp(target, "@all") == 0) { send_all(to, me, text, fwd); return; }
+    if (strchr("#!@", target[0])) {
         struct chan_ctx c = {.me = me};
         if (recipients(to, me, target, &c) != 0) return;
         if (!c.sender_level) {
@@ -274,11 +305,12 @@ static void cmd_send(const char *to, const char *me, const char *target, const c
         if (!c.n) { sayf(to, "%s has nobody else to send it to%s", target, target[0] == '#' ? " at op level or above on its access list" : ""); return; }
         int sent = 0, skipped = 0;
         for (int i = 0; i < c.n; i++) {
-            if (deliver(me, c.acc[i], target, text) == DELIVERED) sent++;
+            if (deliver(me, c.acc[i], target, text, fwd) == DELIVERED) sent++;
             else skipped++;
         }
         if (sent) send_done(me);
-        sayf(to, "Memo sent to %d of %s's %s%s", sent, target, target[0] == '!' ? "members" : "operators", skipped ? " (some boxes were full or ignore you)" : "");
+        if (target[0] == '@') sayf(to, "Memo sent to %d of the network's staff%s", sent, skipped ? " (some boxes were full or take no memos)" : "");
+        else sayf(to, "Memo sent to %d of %s's %s%s", sent, target, target[0] == '!' ? "members" : "operators", skipped ? " (some boxes were full, ignore you or take no memos)" : "");
         log_info("memoserv", "%s sent a channel memo to %s (%d recipients)", me, target, sent);
         return;
     }
@@ -286,9 +318,10 @@ static void cmd_send(const char *to, const char *me, const char *target, const c
     if (!own) { sayf(to, "%s is not a registered nick or account -- memos can only be left for registered users", target); return; }
     char account[64];
     snprintf(account, sizeof account, "%s", own);
-    int r = deliver(me, account, NULL, text);
+    int r = deliver(me, account, NULL, text, fwd);
     if (r == DELIVERED) send_done(me);
     if (r == IGNORED) sayf(to, "%s is not accepting memos from you", account);
+    else if (r == MEMOS_OFF) sayf(to, "%s doesn't accept memos", account);
     else if (r == BOX_FULL) sayf(to, "%s's memo box is full (%d memos) -- try again after they delete some", account, M.max_memos);
     else sayf(to, "Memo sent to %s -- CANCEL %s takes it back while it is unread", account, account);
 }
@@ -323,7 +356,7 @@ static void cmd_list(const char *to, cJSON *rec, int only_new) {
     cJSON_ArrayForEach(m, b) {
         i++;
         if (only_new && m_read(m)) continue;
-        char w[48], from[140];
+        char w[48], from[FROM_MAX];
         when(m, w, sizeof w);
         from_str(m, from, sizeof from);
         const char *tx = m_str(m, "text");
@@ -333,7 +366,7 @@ static void cmd_list(const char *to, cJSON *rec, int only_new) {
 }
 
 static void show(const char *to, cJSON *m, int num) {
-    char w[48], from[140];
+    char w[48], from[FROM_MAX];
     when(m, w, sizeof w);
     from_str(m, from, sizeof from);
     sayf(to, "Memo %d from %s, %s:", num, from, w);
@@ -361,6 +394,19 @@ static void cmd_read(const char *to, cJSON *rec, const char *spec) {
     }
     if (more) sayf(to, "%d more not shown -- READ them next (READ NEW picks up the unread ones)", more);
     accounts_changed(st(), rec);
+}
+
+/* FORWARD <number> <target>: as SEND, with who wrote it kept beside who passed it on. */
+static void cmd_forward(const char *to, const char *me, cJSON *rec, const char *num, const char *target) {
+    char *end = NULL;
+    long n = num ? strtol(num, &end, 10) : 0;
+    if (!target) { say(to, "Syntax: FORWARD <number> <nick|account|#channel|!group|@staff> -- LIST shows the numbers"); return; }
+    cJSON *m = !*end && n >= 1 ? cJSON_GetArrayItem(box(rec, 0), (int)(n > MS_BOX_MAX ? MS_BOX_MAX : n) - 1) : NULL;
+    if (!m) { sayf(to, "You have no memo %s -- LIST shows the numbers", num); return; }
+    char text[MS_TEXT_MAX + 1], who[64]; /* copies: a forward to a channel may change this very box */
+    snprintf(text, sizeof text, "%s", m_str(m, "text"));
+    snprintf(who, sizeof who, "%s", m_str(m, "fwd")[0] ? m_str(m, "fwd") : m_str(m, "from"));
+    cmd_send(to, me, target, text, who);
 }
 
 static void cmd_del(const char *to, cJSON *rec, const char *spec) {
@@ -396,10 +442,13 @@ static int cancel_one(const char *me, const char *account, const char *chan) {
 
 static void cmd_cancel(const char *to, const char *me, const char *target) {
     if (!target) { say(to, "Syntax: CANCEL <nick|account|#channel> -- takes back the last memo you sent there, if it is still unread"); return; }
-    if (target[0] == '#' || target[0] == '!') {
+    if (strchr("#!@", target[0])) {
         struct chan_ctx c = {.me = me};
-        if (recipients(to, me, target, &c) != 0) return;
         int n = 0;
+        if (strcasecmp(target, "@all") == 0) {
+            cJSON *rec;
+            cJSON_ArrayForEach(rec, st()->data) if (rec->string) n += cancel_one(me, rec->string, target);
+        } else if (recipients(to, me, target, &c) != 0) return;
         for (int i = 0; i < c.n; i++) n += cancel_one(me, c.acc[i], target);
         if (n) sayf(to, "Your last memo to %s was taken back from %d unread box%s", target, n, n == 1 ? "" : "es");
         else sayf(to, "No unread memo from you to %s is left to cancel", target);
@@ -453,11 +502,19 @@ static void cmd_ignore(const char *to, cJSON *rec, const char *sub, const char *
 }
 
 static void cmd_set(const char *to, cJSON *rec, const char *opt, const char *val) {
-    if (!opt || strcasecmp(opt, "NOTIFY") != 0 || !val || (strcasecmp(val, "ON") && strcasecmp(val, "OFF"))) {
-        say(to, "Syntax: SET NOTIFY ON|OFF");
+    int memos = opt && strcasecmp(opt, "MEMOS") == 0;
+    if (!opt || (!memos && strcasecmp(opt, "NOTIFY") != 0) || !val || (strcasecmp(val, "ON") && strcasecmp(val, "OFF"))) {
+        say(to, "Syntax: SET MEMOS ON|OFF, or SET NOTIFY ON|OFF");
         return;
     }
     int on = strcasecmp(val, "ON") == 0;
+    if (memos) {
+        cJSON_DeleteItemFromObjectCaseSensitive(rec, "memo_off");
+        if (!on) cJSON_AddTrueToObject(rec, "memo_off");
+        accounts_changed(st(), rec);
+        say(to, on ? "Your box takes memos again" : "Your box takes no more memos, from anybody (network services included); who tries is told so. The ones you have stay");
+        return;
+    }
     cJSON_DeleteItemFromObjectCaseSensitive(rec, "memo_notify");
     if (!on) cJSON_AddFalseToObject(rec, "memo_notify");
     accounts_changed(st(), rec);
@@ -470,6 +527,7 @@ static void cmd_info(const char *to, cJSON *rec) {
     sayf(to, "You have %d memo%s (%d new); your box holds %d. New-memo notices are %s. Ignoring %d account%s.", n, n == 1 ? "" : "s",
          count_new(rec), M.max_memos, notify_on(rec) ? "ON" : "OFF", cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(rec, "memo_ignore")),
          cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(rec, "memo_ignore")) == 1 ? "" : "s");
+    if (is_off(rec)) say(to, "Your box takes no memos (SET MEMOS ON changes that)");
 }
 
 void ms_login(const char *nick, const char *account) {
@@ -487,7 +545,7 @@ void ms_login(const char *nick, const char *account) {
 void ms_offline(irc_message_t *msg) {
     if (!g_introduced || !M.offline_hint || msg->nparams < 2) return;
     const char *to = ns_nick_of_uid(msg->params[0]), *nick = msg->params[1];
-    if (!to || !owner_of(nick)) return; /* the sender left meanwhile, or the nick isn't registered: say nothing */
+    if (!to || !owner_of(nick) || is_off(accounts_record(st(), owner_of(nick)))) return; /* the sender left meanwhile, or no memo can be left: say nothing */
     static struct { char key[100]; time_t at; } seen[OFFLINE_HINT_SLOTS];
     char key[100], cf[64];
     irc_casefold(cf, sizeof cf, nick);
@@ -513,7 +571,7 @@ void ms_offline(irc_message_t *msg) {
 static const svc_help_t MS_HELP[] = {
     {"SEND", "leave a memo for a registered user, a channel's ops or a group",
      "Syntax: SEND <nick|account> <message>\n"
-     "        SEND <#channel|!group> <message>\n"
+     "        SEND <#channel|!group|@staff> <message>\n"
      "Leaves a message that waits for its reader, online or not. They are told about it at once if they are\n"
      "online, else when they next log in. You must be logged in to NickServ, and the recipient must be\n"
      "registered (a nick grouped to an account reaches that account). At most 350 bytes, and one memo every\n"
@@ -521,9 +579,21 @@ static const svc_help_t MS_HELP[] = {
      "To a #channel: every account at op level or above (o, a, q and the founder) on its ChanServ access list\n"
      "gets a copy. Only the founder and accounts on the access list can send channel memos.\n"
      "To a !group (GroupServ): every member gets a copy; only members can send one.\n"
+     "To @staff: the network's staff, for help or to report something. Anybody can.\n"
      "Examples: /msg MemoServ SEND alice Your bot is flooding #help, can you check it?\n"
      "          /msg MemoServ SEND #help The FAQ link in the topic is dead\n"
-     "          /msg MemoServ SEND !staff Meeting moved to Friday", 0},
+     "          /msg MemoServ SEND !staff Meeting moved to Friday\n"
+     "          /msg MemoServ SEND @staff Somebody is using my nick, can you help?", 0},
+    {"SEND @ALL", "(admin) leave a memo for everybody",
+     "Syntax: SEND @all <message>\n"
+     "A copy for every registered account, but for those who turned memos off or have a full box. CANCEL @all takes\n"
+     "back the copies nobody has read yet.\n"
+     "Example: /msg MemoServ SEND @all The network moves to a new host on Sunday, 10:00 UTC", 1},
+    {"FORWARD", "pass a memo on to somebody else",
+     "Syntax: FORWARD <number> <nick|account|#channel|!group|@staff>\n"
+     "Sends a copy of one of your memos (LIST shows the numbers), as SEND would. The reader sees who wrote it and\n"
+     "that it came from you.\n"
+     "Example: /msg MemoServ FORWARD 3 alice", 0},
     {"LIST", "your memos, newest last (* = not read yet)",
      "Syntax: LIST [NEW]\n"
      "Every memo in your box with its number, sender, date and the start of its text; * marks the ones you\n"
@@ -545,7 +615,7 @@ static const svc_help_t MS_HELP[] = {
      "          /msg MemoServ DEL 1,4-6\n"
      "          /msg MemoServ DEL READ", 0},
     {"CANCEL", "take back a memo you sent, while it is unread",
-     "Syntax: CANCEL <nick|account|#channel|!group>\n"
+     "Syntax: CANCEL <nick|account|#channel|!group|@staff>\n"
      "Removes the last memo you sent there, as long as it has not been read. For a #channel or !group, it comes out of\n"
      "every box that has not read it yet.\n"
      "Examples: /msg MemoServ CANCEL alice\n"
@@ -558,6 +628,11 @@ static const svc_help_t MS_HELP[] = {
      "accounts, so a nick is turned into the account it belongs to.\n"
      "Examples: /msg MemoServ IGNORE ADD spammer\n"
      "          /msg MemoServ IGNORE LIST", 0},
+    {"SET MEMOS|MEMOS", "take memos at all (on by default)",
+     "Syntax: SET MEMOS ON|OFF\n"
+     "OFF: nobody can leave you a memo, the network's services included, and who tries is told so. The memos you\n"
+     "have stay. To refuse only some people, use IGNORE.\n"
+     "Example: /msg MemoServ SET MEMOS OFF", 0},
     {"SET NOTIFY|NOTIFY", "be told about new memos (on by default)",
      "Syntax: SET NOTIFY ON|OFF\n"
      "ON: a notice when a memo arrives while you are online, and a count of new memos when you log in.\n"
@@ -590,21 +665,22 @@ int ms_privmsg(const char *target, const char *from_nick, const char *text) {
         svc_help(M.nick, "  Memos are messages that wait for a registered user until they read them -- for when someone\n"
                          "  is offline. Sending and reading need you logged in to NickServ. Short version:\n"
                          "  /msg MemoServ SEND alice <message>, then alice does /msg MemoServ READ NEW.",
-                 MS_HELP, sizeof MS_HELP / sizeof *MS_HELP, cmd ? svc_skip_words(text, 1) : "", 0, say, from_nick);
+                 MS_HELP, sizeof MS_HELP / sizeof *MS_HELP, cmd ? svc_skip_words(text, 1) : "", ns_is_admin_account(ns_account_of(from_nick)), say, from_nick);
         return 1;
     }
     char me[64] = "";
     const char *acc = ns_account_of(from_nick);
     if (acc) snprintf(me, sizeof me, "%s", acc);
-    if (strcasecmp(cmd, "SEND") == 0) { cmd_send(from_nick, me[0] ? me : NULL, a, a ? svc_skip_words(text, 2) : ""); return 1; }
+    if (strcasecmp(cmd, "SEND") == 0) { cmd_send(from_nick, me[0] ? me : NULL, a, a ? svc_skip_words(text, 2) : "", NULL); return 1; }
     int known = !strcasecmp(cmd, "LIST") || !strcasecmp(cmd, "READ") || !strcasecmp(cmd, "DEL") || !strcasecmp(cmd, "CANCEL") ||
-                !strcasecmp(cmd, "IGNORE") || !strcasecmp(cmd, "SET") || !strcasecmp(cmd, "INFO");
+                !strcasecmp(cmd, "FORWARD") || !strcasecmp(cmd, "IGNORE") || !strcasecmp(cmd, "SET") || !strcasecmp(cmd, "INFO");
     if (!known) { sayf(from_nick, "Unknown command %s -- /msg %s HELP lists them", cmd, M.nick); return 1; }
     cJSON *rec = me[0] ? accounts_record(st(), me) : NULL;
     if (!rec) { say(from_nick, "You must be logged in to use your memo box -- /msg NickServ IDENTIFY <password>"); return 1; }
     if (!strcasecmp(cmd, "LIST")) cmd_list(from_nick, rec, a && strcasecmp(a, "NEW") == 0);
     else if (!strcasecmp(cmd, "READ")) cmd_read(from_nick, rec, a ? svc_skip_words(text, 1) : NULL);
     else if (!strcasecmp(cmd, "DEL")) cmd_del(from_nick, rec, a ? svc_skip_words(text, 1) : NULL);
+    else if (!strcasecmp(cmd, "FORWARD")) cmd_forward(from_nick, me, rec, a, b);
     else if (!strcasecmp(cmd, "CANCEL")) cmd_cancel(from_nick, me, a);
     else if (!strcasecmp(cmd, "IGNORE")) cmd_ignore(from_nick, rec, a, b);
     else if (!strcasecmp(cmd, "SET")) cmd_set(from_nick, rec, a, b);

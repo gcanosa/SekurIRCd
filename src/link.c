@@ -889,6 +889,25 @@ static int refuse_link(server_t *srv, link_conn_t *lc, const char *why, const ch
     return -1;
 }
 
+/* A service empties one of the channel's lists (`letter` b, e or I), a MODE line at a time. */
+static void empty_masklist(server_t *srv, client_t *svc, channel_t *chan, masklist_t *list, char letter) {
+    int total = list->n;
+    /* snapshot first: each MODE below edits the list being walked */
+    char (*masks)[256] = total ? calloc((size_t)total, sizeof *masks) : NULL;
+    if (!masks) return;
+    for (int i = 0; i < total; i++) snprintf(masks[i], sizeof masks[i], "%s", list->masks[i]);
+    int step = srv->cfg.limits.modes_per_command; /* (at most 12) cmd_apply_channel_mode stops there: twelve at a time left half of them in place */
+    for (int i = 0; i < total; i += step) {
+        int k = total - i < step ? total - i : step;
+        char lm[16] = "-";
+        const char *la[12];
+        for (int j = 0; j < k; j++) { lm[1 + j] = letter; la[j] = masks[i + j]; }
+        lm[1 + k] = '\0';
+        cmd_apply_channel_mode(srv, svc, chan, lm, la, k, 1);
+    }
+    free(masks);
+}
+
 /* Returns -1 if `lc` was closed while handling this line, so the caller
  * (link_handle_readable) stops processing further lines from it. */
 static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
@@ -991,8 +1010,9 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
                 return refuse_link(srv, lc, "it linked as a services daemon, but its [[links.peers]] entry limits its opers (oper_scope, oper_deny)",
                                    "ERROR :This entry is for a server with limited opers, not for services");
             char resp[300];
-            const char *rp[] = {srv->cfg.server.name, "1", "BOTSERV"}; /* what services may use: bots that speak in channels and QUIT, up to LINK_MAX_BOTS */
-            irc_build(resp, sizeof resp, NULL, 0, NULL, "SERVER", rp, 3, "sekurircd-c link");
+            /* what services may use: bots that speak in channels and QUIT, up to LINK_MAX_BOTS; SVCMODES, SVCCLEAR and UNMUTE */
+            const char *rp[] = {srv->cfg.server.name, "1", "BOTSERV", "CHANCMDS"};
+            irc_build(resp, sizeof resp, NULL, 0, NULL, "SERVER", rp, 4, "sekurircd-c link");
             link_forward_line(lc, resp);
             log_info("link", "link '%s' authenticated", name);
             char snote[200];
@@ -1211,25 +1231,31 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
         if (chan->modes & CMODE_JTHROT) strncat(ms, "j", sizeof ms - strlen(ms) - 1);
         if (chan->modes & CMODE_REDIRECT) strncat(ms, "L", sizeof ms - strlen(ms) - 1);
         if (ms[1]) cmd_apply_channel_mode(srv, svc, chan, ms, ka, nk, 1);
-        masklist_t *lists[] = {&chan->bans, &chan->exceptions, &chan->invex};
-        for (int li = 0; li < 3; li++) {
-            int total = lists[li]->n;
-            if (!total) continue;
-            /* snapshot first: each MODE below edits the list being walked */
-            char (*masks)[256] = calloc((size_t)total, sizeof *masks);
-            if (!masks) continue;
-            for (int i = 0; i < total; i++) snprintf(masks[i], sizeof masks[i], "%s", lists[li]->masks[i]);
-            int step = srv->cfg.limits.modes_per_command; /* (at most 12) cmd_apply_channel_mode stops there: twelve at a time left half of them in place */
-            for (int i = 0; i < total; i += step) {
-                int k = total - i < step ? total - i : step;
-                char lm[16] = "-";
-                const char *la[12];
-                for (int j = 0; j < k; j++) { lm[1 + j] = "beI"[li]; la[j] = masks[i + j]; }
-                lm[1 + k] = '\0';
-                cmd_apply_channel_mode(srv, svc, chan, lm, la, k, 1);
-            }
-            free(masks);
+        empty_masklist(srv, svc, chan, &chan->bans, 'b');
+        empty_masklist(srv, svc, chan, &chan->exceptions, 'e');
+        empty_masklist(srv, svc, chan, &chan->invex, 'I');
+        return 0;
+    }
+    if (strcasecmp(msg.command, "SVCCLEAR") == 0) { /* SVCCLEAR <chan> BANS, or SVCCLEAR <chan> USERS <nick who stays> :<reason> */
+        channel_t *chan = msg.nparams >= 2 ? server_find_channel(srv, msg.params[0]) : NULL;
+        if (!chan) return 0;
+        if (strcasecmp(msg.params[1], "BANS") == 0) empty_masklist(srv, svc, chan, &chan->bans, 'b');
+        else if (strcasecmp(msg.params[1], "USERS") == 0 && msg.nparams >= 4) {
+            client_t *stays = server_find_user(srv, msg.params[2]);
+            member_t *m, *tmp;
+            HASH_ITER(hh, chan->members, m, tmp)
+                if (!m->client->is_service && m->client != stays) cmd_force_kick(srv, svc, chan, m->client, msg.params[msg.nparams - 1]);
+            server_maybe_drop_channel(srv, chan);
         }
+        return 0;
+    }
+    if (strcasecmp(msg.command, "SVCMODES") == 0) { /* SVCMODES <chan>: its modes with their arguments, the key too. No such channel: the name alone */
+        channel_t *chan = msg.nparams >= 1 ? server_find_channel(srv, msg.params[0]) : NULL;
+        if (msg.nparams < 1) return 0;
+        char modes[360] = "", line[600];
+        if (chan) channel_modes_string(chan, modes, sizeof modes);
+        irc_build(line, sizeof line, NULL, 0, NULL, "SVCMODES", (const char *[]){chan ? chan->name : msg.params[0]}, 1, chan ? modes : NULL);
+        link_forward_line(lc, line);
         return 0;
     }
     if (strcasecmp(msg.command, "TOPIC") == 0) {
@@ -1258,16 +1284,7 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
         channel_t *chan = server_find_channel(srv, msg.params[0]);
         client_t *target = server_find_user(srv, msg.params[1]);
         if (!chan || !target || !channel_find_member(chan, target)) return 0;
-        const char *reason = msg.nparams > 2 ? msg.params[msg.nparams - 1] : "Kicked";
-        char prefix[320];
-        client_prefix(svc, prefix, sizeof prefix);
-        char kickline[500];
-        const char *p[] = {chan->name, target->nick};
-        irc_build(kickline, sizeof kickline, NULL, 0, prefix, "KICK", p, 2, reason);
-        server_broadcast_channel(chan, kickline, NULL);
-        netsync_chan_kick(srv, chan, svc, target, reason);
-        channel_remove_member(chan, target);
-        server_detach_membership(target, chan);
+        cmd_force_kick(srv, svc, chan, target, msg.nparams > 2 ? msg.params[msg.nparams - 1] : "Kicked");
         server_maybe_drop_channel(srv, chan);
         return 0;
     }
@@ -1290,12 +1307,15 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
         netsync_invite(srv, svc, target, chan);
         return 0;
     }
-    if (strcasecmp(msg.command, "UNBAN") == 0) {
+    int unmute = strcasecmp(msg.command, "UNMUTE") == 0;
+    if (unmute || strcasecmp(msg.command, "UNBAN") == 0) {
         /* Trusted: removes every ban mask (structural +b, not a quiet m:/
-         * ~m: -- see channel.c) currently matching `nick`'s real identity
-         * (host, realhost, ip or account) from `chan`, one MODE -b per
-         * removed mask (simplest correct framing; UNBAN is not a hot path). */
+         * ~m: -- see channel.c; UNMUTE: those and no others) currently matching
+         * `nick`'s real identity (host, realhost, ip or account) from `chan`, one
+         * MODE -b per removed mask (simplest correct framing; not a hot path). With VISIBLE (asked by somebody else than
+         * `nick`) only by what everybody sees of them: else an op who adds masks and asks finds out their real address. */
         if (msg.nparams < 2) return 0;
+        int all = msg.nparams < 3 || strcasecmp(msg.params[2], "VISIBLE") != 0;
         channel_t *chan = server_find_channel(srv, msg.params[0]);
         client_t *target = server_find_user(srv, msg.params[1]);
         if (!chan || !target) return 0;
@@ -1305,9 +1325,11 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
             char mask[256];
             snprintf(mask, sizeof mask, "%s", chan->bans.masks[i]);
             channel_set_ban_extra(NULL); /* AKICK cleanup: no stale client context for ~r/~z/~j */
-            int hit = channel_mask_hit(mask, target->nick, target->user, target->host, target->account, target->ident_confirmed) ||
-                      channel_mask_hit(mask, target->nick, target->user, target->realhost, target->account, target->ident_confirmed) ||
-                      channel_mask_hit(mask, target->nick, target->user, target->ip, target->account, target->ident_confirmed) ||
+            int hit = unmute ? channel_mute_hit(mask, target->nick, target->user, target->host, all ? target->realhost : target->host, all ? target->ip : target->host, target->account, target->ident_confirmed) ||
+                               (target->cloak[0] && channel_mute_hit(mask, target->nick, target->user, target->cloak, target->cloak, target->cloak, target->account, target->ident_confirmed)) :
+                      channel_mask_hit(mask, target->nick, target->user, target->host, target->account, target->ident_confirmed) ||
+                      (all && channel_mask_hit(mask, target->nick, target->user, target->realhost, target->account, target->ident_confirmed)) ||
+                      (all && channel_mask_hit(mask, target->nick, target->user, target->ip, target->account, target->ident_confirmed)) ||
                       (target->cloak[0] && channel_mask_hit(mask, target->nick, target->user, target->cloak, target->account, target->ident_confirmed));
             if (!hit) continue;
             masklist_del(&chan->bans, mask);

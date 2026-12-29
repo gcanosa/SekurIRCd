@@ -379,6 +379,96 @@ void cmd_testline(server_t *srv, client_t *cl, irc_message_t *msg) {
     if (!hits) notice_self(srv, cl, "No active line matches that address");
 }
 
+/* CLEARCHAN <#channel> KICK|KILL|GLINE [duration] [:reason]: everybody in it, for a channel full of bots. Opers and services stay.
+ * GLINE is one line per address, for a day unless a duration is given. */
+void cmd_clearchan(server_t *srv, client_t *cl, irc_message_t *msg) {
+    channel_t *chan = server_find_channel(srv, msg->params[0]);
+    const char *how = msg->params[1];
+    int kick = strcasecmp(how, "KICK") == 0, gline = strcasecmp(how, "GLINE") == 0;
+    if (!kick && !gline && strcasecmp(how, "KILL") != 0) { notice_self(srv, cl, "Usage: CLEARCHAN <#channel> KICK|KILL|GLINE [duration, with GLINE] [:reason]"); return; }
+    if (!chan) { err_no_such_channel(cl, msg->params[0]); return; }
+    if (gline && !OPER_CAN(cl, OPER_PRIV_KLINE)) { err_lacks_privilege(cl, OPER_PRIV_KLINE); return; }
+    if (netsync_scope_refuse(srv, cl, "CLEARCHAN (it reaches users on every server)")) return;
+    int argi = 2;
+    char dur[32] = "1d", reason[300];
+    if (gline && msg->nparams > 2 && irc_parse_duration(msg->params[2]) >= 0) snprintf(dur, sizeof dur, "%s", msg->params[argi++]);
+    snprintf(reason, sizeof reason, "%s", msg->nparams > argi ? irc_join_params(msg, argi) : "Channel cleared");
+    char name[CHAN_NAMELEN];
+    snprintf(name, sizeof name, "%s", chan->name);
+
+    /* who, by UID: a kill or a line can take several of them (and the channel) away at once */
+    int n = 0, done = 0;
+    char (*uids)[sizeof cl->uid] = calloc((size_t)HASH_COUNT(chan->members) + 1, sizeof *uids);
+    if (!uids) return;
+    member_t *m, *tmp;
+    HASH_ITER(hh, chan->members, m, tmp)
+        if (m->client != cl && !m->client->is_service && !(m->client->umodes & UMODE_O)) snprintf(uids[n++], sizeof *uids, "%s", m->client->uid);
+    for (int i = 0; i < n; i++) {
+        client_t *u = netsync_find_uid(srv, uids[i]);
+        if (!u || u->quitting) continue; /* gone with the line on somebody else's address */
+        if (kick) cmd_force_kick(srv, cl, chan, u, reason);
+        else {
+            irc_message_t one = {0};
+            char nick[sizeof u->nick]; /* the kill frees u */
+            snprintf(nick, sizeof nick, "%s", u->nick);
+            one.params[one.nparams++] = nick;
+            if (gline) one.params[one.nparams++] = dur;
+            one.params[one.nparams++] = reason;
+            char mask[80];
+            snprintf(mask, sizeof mask, "*@%s", u->ip);
+            if (!gline) cmd_kill(srv, cl, &one);
+            else if (!server_kline_find(srv, mask, 'G')) cmd_gline(srv, cl, &one); /* else a clone on another server: its line is on the way there */
+        }
+        done++;
+    }
+    free(uids);
+    if (kick) server_maybe_drop_channel(srv, chan);
+    char t[500];
+    snprintf(t, sizeof t, "%s used CLEARCHAN %s on %s (%d user%s): %s", cl->nick, kick ? "KICK" : gline ? "GLINE" : "KILL", name, done, done == 1 ? "" : "s", reason);
+    log_info("oper", "%s", t);
+    server_notify_opers(srv, t);
+    snprintf(t, sizeof t, "%s: %d user%s %s", name, done, done == 1 ? "" : "s", kick ? "kicked" : gline ? "G-lined" : "killed");
+    notice_self(srv, cl, t);
+}
+
+/* CLONES [min]: the addresses (an IPv6 /64 counts as one, as for the per-IP limits) with at least `min` users, on the whole network. */
+typedef struct { char key[64]; int n; char nicks[300]; UT_hash_handle hh; } clone_t;
+static int clone_more(clone_t *a, clone_t *b) { return b->n - a->n; }
+void cmd_clones(server_t *srv, client_t *cl, irc_message_t *msg) {
+    int min = msg->nparams ? atoi(msg->params[0]) : 2, shown = 0, found = 0;
+    if (min < 2) { notice_self(srv, cl, "Usage: CLONES [<at least this many users, 2 or more>]"); return; }
+    clone_t *all = NULL, *c, *ctmp;
+    client_t *u, *tmp;
+    HASH_ITER(hh, srv->users, u, tmp) {
+        if (!u->registered || u->is_service || !u->ip[0]) continue;
+        char key[64];
+        server_ip_key(srv, u->ip, key, sizeof key);
+        HASH_FIND_STR(all, key, c);
+        if (!c) {
+            if (!(c = calloc(1, sizeof *c))) break;
+            snprintf(c->key, sizeof c->key, "%s", key);
+            HASH_ADD_STR(all, key, c);
+        }
+        c->n++;
+        size_t l = strlen(c->nicks);
+        if (l + strlen(u->nick) + 6 < sizeof c->nicks) snprintf(c->nicks + l, sizeof c->nicks - l, "%s%s", l ? " " : "", u->nick);
+        else if (l < 3 || strcmp(c->nicks + l - 3, "...") != 0) strcat(c->nicks, " ...");
+    }
+    HASH_SORT(all, clone_more);
+    char m[500];
+    HASH_ITER(hh, all, c, ctmp) {
+        if (c->n >= min && ++found <= 50) {
+            snprintf(m, sizeof m, "%4d  %s  %s", c->n, c->key, c->nicks);
+            notice_self(srv, cl, m);
+            shown++;
+        }
+        HASH_DEL(all, c);
+        free(c);
+    }
+    snprintf(m, sizeof m, "%d address%s with %d or more users%s", found, found == 1 ? "" : "es", min, found > shown ? " (the first 50 shown: ask for a higher number)" : "");
+    notice_self(srv, cl, m);
+}
+
 /* Sets `target`'s ident (the user part of nick!user@host), announced with IRCv3 CHGHOST like CHGHOST/SETHOST; `verb` names the command
  * in the confirmation and the oper notice. */
 static void set_ident(server_t *srv, client_t *cl, client_t *target, const char *ident, const char *verb) {

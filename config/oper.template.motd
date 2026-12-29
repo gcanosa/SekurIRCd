@@ -36,6 +36,8 @@
   11/UNKLINE /UNGLINE /UNZLINE  lift them again
   11/ZLINE GLOBAL /ELINE GLOBAL /DEFCON GLOBAL  the same on every server
   11/KILL <nick> <reason>  disconnect a user
+  11/CLEARCHAN <#channel> KICK|KILL|GLINE  empty a spam channel
+  11/CLONES  addresses with several users
   11/SAJOIN /SAPART /SAMODE  force channel actions (use sparingly)
   11/CHGHOST /SETHOST  change a user's displayed host
   11/CHGIDENT /SETIDENT  change a user's ident

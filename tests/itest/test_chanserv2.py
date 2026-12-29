@@ -54,7 +54,7 @@ def test_extended_mlock_enforced():
         time.sleep(0.8)
         assert "s" not in " ".join(f.say("MODE #cs")).split(" 324 fnd #cs ")[-1].split(" ")[0], "a forbidden +s is taken off"
         r = cs(f, "SET #cs MLOCK +x chanpass1")
-        assert any("MLOCK letters" in l for l in r), r
+        assert any("Mode letters must be from" in l for l in r), r
         r = cs(f, "SET #cs MLOCK +k chanpass1")
         assert any("needs a parameter" in l for l in r), r
 

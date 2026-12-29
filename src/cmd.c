@@ -25,7 +25,7 @@ static int is_registration_command(const char *cmd) {
 /* Which OPER_PRIV_* class an oper-only command belongs to (0 = no class: any oper may use it). */
 static unsigned command_priv(const char *c) {
     static const struct { const char *cmd; unsigned priv; } MAP[] = {
-        {"KILL", OPER_PRIV_KILL},
+        {"KILL", OPER_PRIV_KILL}, {"CLEARCHAN", OPER_PRIV_KILL}, {"CLONES", OPER_PRIV_AUSPEX},
         {"KLINE", OPER_PRIV_KLINE}, {"SHUN", OPER_PRIV_KLINE}, {"UNSHUN", OPER_PRIV_KLINE}, {"ELINE", OPER_PRIV_KLINE}, {"UNELINE", OPER_PRIV_KLINE}, {"GLINE", OPER_PRIV_KLINE}, {"ZLINE", OPER_PRIV_KLINE},
         {"UNKLINE", OPER_PRIV_KLINE}, {"UNGLINE", OPER_PRIV_KLINE}, {"UNZLINE", OPER_PRIV_KLINE},
         {"DEFCON", OPER_PRIV_KLINE}, {"CLASS", OPER_PRIV_KLINE}, {"QLINE", OPER_PRIV_KLINE}, {"UNQLINE", OPER_PRIV_KLINE}, {"RESV", OPER_PRIV_KLINE}, {"UNRESV", OPER_PRIV_KLINE}, {"XLINE", OPER_PRIV_KLINE}, {"UNXLINE", OPER_PRIV_KLINE},
@@ -71,6 +71,8 @@ static const cmd_entry_t DISPATCH[] = {
     {"OPERWALL", cmd_globops, 1, 1, 1},
     {"LOCOPS", cmd_locops, 1, 1, 1},
     {"TESTLINE", cmd_testline, 1, 1, 1},
+    {"CLEARCHAN", cmd_clearchan, 2, 1, 1},
+    {"CLONES", cmd_clones, 0, 1, 1},
     {"CHGIDENT", cmd_chgident, 2, 1, 1},
     {"SETIDENT", cmd_setident, 1, 1, 1},
     {"CHGNAME", cmd_chgname, 2, 1, 1},

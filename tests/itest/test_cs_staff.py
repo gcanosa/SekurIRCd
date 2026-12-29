@@ -100,7 +100,7 @@ def test_akick_keeps_its_reason_and_who_added_it():
         bad.send("JOIN #cs")
         assert "(AKICK): spamming all day" in bad.expect(r" KICK #cs bad ", 3)
         assert has(cs(f, "AKICK #cs ADD bad!*@127.0.0.1"), "already on the AKICK list")
-        assert has(cs(f, "AKICK #cs ADD bad!*@127.0.0.1 and flooding"), "its reason is changed")
+        assert has(cs(f, "AKICK #cs ADD bad!*@127.0.0.1 and flooding"), "is changed: -- and flooding")
         assert has(cs(f, "AKICK #cs LIST"), "-- and flooding (by")
         assert has(cs(f, "AKICK #cs DEL bad!*@127.0.0.1"), "removed")
         # beside the list, which stays as older versions read it (a rollback still enforces it)

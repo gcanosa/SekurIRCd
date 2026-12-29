@@ -36,6 +36,7 @@ typedef struct {
     char nick[64], user[64], host[256], realname[256];
     char store_file[512];
     int backup_count;
+    char default_bot[64]; /* goes to every channel that gets registered; "" = none */
 } bs_cfg_t;
 static bs_cfg_t B;
 static account_store_t g_bots;
@@ -59,6 +60,7 @@ int bs_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz
     svc_toml_str(t, "realname", B.realname, sizeof B.realname);
     B.backup_count = 5;
     if (t && (d = tx_int(t, "backup_count"))) B.backup_count = d->u.int64 < 0 ? 0 : d->u.int64 > 50 ? 50 : (int)d->u.int64;
+    svc_toml_str(t, "default_bot", B.default_bot, sizeof B.default_bot);
     if (!irc_valid_nick(B.nick, 30)) { snprintf(err, errsz, "[botserv] nick is not a valid nickname"); return -1; }
     char rel[512] = "botserv.json";
     svc_toml_str(t, "store_file", rel, sizeof rel);
@@ -79,13 +81,17 @@ void bs_rehashed(void *old, char *kept, size_t keptsz) {
     if (!o) return;
     /* On/off, BotServ's identity and the file: introduced and loaded at start. */
     int backups = B.backup_count;
+    char bot[sizeof B.default_bot];
+    memcpy(bot, B.default_bot, sizeof bot);
     B.backup_count = o->backup_count;
+    memcpy(B.default_bot, o->default_bot, sizeof bot);
     if (memcmp(o, &B, sizeof B) != 0) {
         size_t l = strlen(kept);
         snprintf(kept + l, keptsz - l, "%s[botserv] enabled/nick/user/host/realname/store_file", l ? ", " : "");
         B = *o;
     }
     B.backup_count = g_bots.backup_count = backups;
+    memcpy(B.default_bot, bot, sizeof bot);
     free(o);
 }
 
@@ -693,6 +699,15 @@ static void cmd_assign(const char *to, const char *me, int staff, const char *ch
     log_info("botserv", "%s assigned %s to %s", me, name, chan);
 }
 
+void bs_registered(cJSON *rec, const char *founder) {
+    if (!g_introduced || !B.default_bot[0] || j_str(rec, "bot")[0]) return;
+    cJSON *b = bot_rec(B.default_bot);
+    if (!b) { log_warn("botserv", "[botserv] default_bot %s doesn't exist (BOT ADD makes it): %s has no bot", B.default_bot, j_str(rec, "name")); return; }
+    cs_bot_assign(rec, j_str(b, "name"));
+    sayf(founder, "%s looks after %s for you: type !help there. /msg %s HELP says what a bot does, UNASSIGN %s takes it out",
+         j_str(b, "name"), j_str(rec, "name"), B.nick, j_str(rec, "name"));
+}
+
 static void cmd_unassign(const char *to, const char *me, int staff, const char *chan) {
     if (!chan) { say(to, "Syntax: UNASSIGN #channel"); return; }
     cJSON *rec = channel_for(to, me, staff, chan, 'q');
@@ -873,9 +888,11 @@ static const svc_help_t BS_HELP[] = {
     {"FANTASY|COMMANDS", "commands you type in the channel: !op bob",
      "In a channel with a bot, people on its ChanServ access list (level v and up) can type commands there:\n"
      "  !op !deop !voice !devoice !halfop !dehalfop !admin !deadmin !owner !deowner   [nick]\n"
-     "  !kick <nick> [reason]        !ban <nick|mask> [reason]    !unban [nick]\n"
+     "  !kick <nick> [reason]        !ban <nick|mask> [+time] [reason]    !unban [nick]\n"
+     "  !mute <nick|mask> [+time] [reason]    !unmute [nick]\n"
      "  !topic <text>   !topicappend <text>   !topicprepend <text>   !topicswap <old>:<new>\n"
-     "  !invite <nick>   !akick add|del|list ...   !access add|del|list ...   !info   !help\n"
+     "  !invite <nick>   !mode [modes]   !sync   !akick add|del|list ...   !access add|del|list ...\n"
+     "  !status [nick]   !seen <nick>   !info   !help\n"
      "They do what the ChanServ command of that name does and need the same level (/msg ChanServ HELP LEVELS);\n"
      "without a nick they are about you. Everyone else is ignored. SET #channel FANTASY OFF turns them off.\n"
      "Examples: !op bob\n"
