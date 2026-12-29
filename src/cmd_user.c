@@ -1566,6 +1566,12 @@ static void replay_multiline(server_t *srv, client_t *cl, const hist_entry_t *e,
     (void)srv;
 }
 
+/* When the account `cl` is logged in to was registered (services say it with the login), in ms; 0 = not known. Private messages from
+ * before that belong to an earlier account of the same name, dropped or renamed: nobody who takes the name gets to read them. */
+static long long account_since_ms(const client_t *cl) {
+    return strcasecmp(cl->acct_created_for, cl->account) == 0 ? (long long)cl->acct_created * 1000 : 0;
+}
+
 /* CHATHISTORY TARGETS <ts> <ts> <limit>: conversations (channels you are in, DM partners) with their newest message
  * time inside the window, newest first. */
 static void chathistory_targets(server_t *srv, client_t *cl, irc_message_t *msg) {
@@ -1587,9 +1593,10 @@ static void chathistory_targets(server_t *srv, client_t *cl, irc_message_t *msg)
     if (cl->account[0]) {
         char mine[72];
         irc_casefold(mine, sizeof mine, cl->account);
+        long long since = account_since_ms(cl);
         hist_buf_t *b, *tmp;
         HASH_ITER(hh, srv->history, b, tmp) {
-            if (!history_key_is_dm(b->key) || !b->n || b->last_ms < lo || b->last_ms > hi || nf >= CHATHISTORY_MAX * 2) continue;
+            if (!history_key_is_dm(b->key) || !b->n || b->last_ms < lo || b->last_ms > hi || nf >= CHATHISTORY_MAX * 2 || b->last_ms < since) continue;
             char k[160], *a = k + 1, *sep;
             snprintf(k, sizeof k, "%s", b->key);
             sep = strchr(a, '\x01');
@@ -1655,8 +1662,10 @@ void cmd_chathistory(server_t *srv, client_t *cl, irc_message_t *msg) {
     /* draft/event-playback: without it, only PRIVMSG/NOTICE exist as far as this client is concerned (paging included) */
     const hist_entry_t *view[HIST_MAX_SIZE];
     int n = 0, playback = (cl->caps & CAP_EVENT_PLAYBACK) != 0;
+    long long since = target[0] == '#' ? 0 : account_since_ms(cl);
     for (int i = 0; i < b->n && n < HIST_MAX_SIZE; i++) {
         const hist_entry_t *e = hist_buf_at(b, i);
+        if (e->ms < since) continue;
         if (playback || hist_is_message(e)) view[n++] = e;
     }
     int lo = 0, hi = n;

@@ -461,6 +461,11 @@ static void allow_drop(const char *who) {
     }
 }
 void bs_account_dropped(const char *account) { allow_drop(account); }
+void bs_account_renamed(const char *was, const char *now) {
+    for (cJSON *b = g_loaded ? g_bots.data->child : NULL, *a; b; b = b->next)
+        cJSON_ArrayForEach(a, cJSON_GetObjectItemCaseSensitive(b, "allow"))
+            if (cJSON_IsString(a) && strcasecmp(a->valuestring, was) == 0) { cJSON_SetValuestring(a, now); accounts_changed(&g_bots, b); }
+}
 void bs_group_dropped(const char *group) { allow_drop(group); }
 
 /* --- staff: BOT -------------------------------------------------------------------------------------------------------- */

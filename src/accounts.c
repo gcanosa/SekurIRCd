@@ -44,6 +44,13 @@ static cJSON *idx_get(struct aidx *head, const char *key) {
     return e ? e->rec : NULL;
 }
 
+static const char *cert_at(cJSON *rec, int i) {
+    cJSON *fp = cJSON_GetObjectItemCaseSensitive(rec, "cert_fp");
+    if (cJSON_IsString(fp) && i-- == 0) return fp->valuestring;
+    fp = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(rec, "cert_fps"), i);
+    return cJSON_IsString(fp) ? fp->valuestring : NULL;
+}
+
 /* Rebuilds the nick-group and fingerprint indexes if a record changed since they were last built. */
 static void derive(account_store_t *st) {
     if (!st->derived_stale) return;
@@ -54,11 +61,11 @@ static void derive(account_store_t *st) {
         cJSON *nicks = cJSON_GetObjectItemCaseSensitive(rec, "nicks");
         if (cJSON_IsArray(nicks))
             cJSON_ArrayForEach(it, nicks) if (cJSON_IsString(it)) idx_put(&st->by_nick, it->valuestring, rec);
-        cJSON *fp = cJSON_GetObjectItemCaseSensitive(rec, "cert_fp");
-        if (cJSON_IsString(fp)) {
+        const char *fp;
+        for (int c = 0; (fp = cert_at(rec, c)); c++) {
             char lower[72];
             size_t i = 0;
-            for (; fp->valuestring[i] && i < sizeof lower - 1; i++) lower[i] = (char)tolower((unsigned char)fp->valuestring[i]);
+            for (; fp[i] && i < sizeof lower - 1; i++) lower[i] = (char)tolower((unsigned char)fp[i]);
             lower[i] = '\0';
             idx_put(&st->by_fp, lower, rec);
         }
@@ -293,18 +300,41 @@ long accounts_created_at(account_store_t *st, const char *name) {
     return cJSON_IsNumber(v) ? (long)v->valuedouble : 0;
 }
 
-void accounts_set_fingerprint(account_store_t *st, const char *name, const char *fp) {
+const char *accounts_cert_at(account_store_t *st, const char *name, int i) { return cert_at(find(st, name), i); }
+
+int accounts_cert_add(account_store_t *st, const char *name, const char *fp) {
     cJSON *rec = find(st, name);
-    if (!rec) return;
-    cJSON_DeleteItemFromObjectCaseSensitive(rec, "cert_fp");
-    if (fp && fp[0]) cJSON_AddStringToObject(rec, "cert_fp", fp);
+    if (!rec) return -1;
+    int n = 0;
+    for (const char *c; (c = cert_at(rec, n)); n++) if (strcasecmp(c, fp) == 0) return -1;
+    if (n >= ACCOUNT_MAX_CERTS) return -1;
+    if (!cJSON_GetObjectItemCaseSensitive(rec, "cert_fp")) cJSON_AddStringToObject(rec, "cert_fp", fp);
+    else {
+        cJSON *more = cJSON_GetObjectItemCaseSensitive(rec, "cert_fps");
+        if (!more) more = cJSON_AddArrayToObject(rec, "cert_fps");
+        cJSON_AddItemToArray(more, cJSON_CreateString(fp));
+    }
     st->derived_stale = 1;
     commit(st, rec);
+    return 0;
 }
 
-const char *accounts_fingerprint(account_store_t *st, const char *name) {
-    cJSON *fp = cJSON_GetObjectItemCaseSensitive(find(st, name), "cert_fp");
-    return cJSON_IsString(fp) ? fp->valuestring : NULL;
+int accounts_cert_del(account_store_t *st, const char *name, const char *fp) {
+    cJSON *rec = find(st, name);
+    int at = 0;
+    const char *c;
+    while ((c = cert_at(rec, at)) && strcasecmp(c, fp) != 0) at++;
+    if (!c) return -1;
+    cJSON *more = cJSON_GetObjectItemCaseSensitive(rec, "cert_fps");
+    if (cJSON_GetObjectItemCaseSensitive(rec, "cert_fp") && at-- == 0) { /* the first one: the next takes its place */
+        cJSON_DeleteItemFromObjectCaseSensitive(rec, "cert_fp");
+        cJSON *next = cJSON_DetachItemFromArray(more, 0);
+        if (next) cJSON_AddItemToObject(rec, "cert_fp", next);
+    } else cJSON_DeleteItemFromArray(more, at);
+    if (more && !cJSON_GetArraySize(more)) cJSON_DeleteItemFromObjectCaseSensitive(rec, "cert_fps");
+    st->derived_stale = 1;
+    commit(st, rec);
+    return 0;
 }
 
 const char *accounts_find_by_fingerprint(account_store_t *st, const char *fp) {
@@ -356,15 +386,17 @@ int accounts_check_reset(account_store_t *st, const char *name, const char *code
     return 1;
 }
 
-void accounts_set_suspended(account_store_t *st, const char *name, const char *by, const char *reason) {
+void accounts_set_suspended(account_store_t *st, const char *name, const char *by, const char *reason, long until) {
     cJSON *rec = find(st, name);
     if (!rec) return;
+    if (!by && cJSON_GetObjectItemCaseSensitive(rec, "suspended")) accounts_touch(st, name, (long)time(NULL)); /* it couldn't be used: or it expires now */
     cJSON_DeleteItemFromObjectCaseSensitive(rec, "suspended");
     if (by) {
         cJSON *s = cJSON_CreateObject();
         cJSON_AddStringToObject(s, "by", by);
         cJSON_AddStringToObject(s, "reason", reason ? reason : "");
         cJSON_AddNumberToObject(s, "at", (double)time(NULL));
+        if (until) cJSON_AddNumberToObject(s, "until", (double)until);
         cJSON_AddItemToObject(rec, "suspended", s);
     }
     commit(st, rec);
@@ -377,6 +409,33 @@ int accounts_suspended(account_store_t *st, const char *name, const char **by, c
     if (by) *by = cJSON_IsString(b) ? b->valuestring : "";
     if (reason) *reason = cJSON_IsString(r) ? r->valuestring : "";
     return 1;
+}
+
+long accounts_suspended_until(account_store_t *st, const char *name) {
+    cJSON *u = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(find(st, name), "suspended"), "until");
+    return cJSON_IsNumber(u) ? (long)u->valuedouble : 0;
+}
+
+int accounts_rename(account_store_t *st, const char *name, const char *to) {
+    char was[64], cf[64];
+    cJSON *rec = find(st, name), *nicks = rec ? cJSON_GetObjectItemCaseSensitive(rec, "nicks") : NULL, *it;
+    irc_casefold(was, sizeof was, name);
+    irc_casefold(cf, sizeof cf, to);
+    int at = 0;
+    cJSON_ArrayForEach(it, nicks) {
+        if (cJSON_IsString(it) && strcmp(it->valuestring, cf) == 0) break;
+        at++;
+    }
+    if (!it || find(st, to)) return -1;
+    cJSON_ReplaceItemInArray(nicks, at, cJSON_CreateString(was));
+    cJSON_ReplaceItemInObjectCaseSensitive(rec, "name", cJSON_CreateString(to));
+    idx_del(&st->by_name, was);
+    cJSON_DetachItemViaPointer(st->data, rec);
+    cJSON_AddItemToObject(st->data, cf, rec);
+    idx_put(&st->by_name, cf, rec);
+    st->derived_stale = 1;
+    commit(st, rec);
+    return 0;
 }
 
 int accounts_drop(account_store_t *st, const char *name) {

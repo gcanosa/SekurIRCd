@@ -37,6 +37,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,7 @@
 #define SBUF_SZ (64 * 1024)
 #define MLOCK_LETTERS "niptsm"
 #define MAX_LIST_ENTRIES 100 /* per-channel ACCESS / AKICK cap */
+#define AKICK_REASON 200
 
 typedef struct {
     char link_host[256];
@@ -66,7 +68,8 @@ typedef struct {
     char storage_path[512];
     int backup_count;
     int expire_days; /* drop a registration unused this long (0 = never) */
-    char founder_mode; /* 'o' (default) or 'q': the rank IDENTIFY/CLAIM grants the founder */
+    int max_channels; /* channels one account may found (0 = no limit; services admins: none) */
+    char founder_mode; /* 'o' (default) or 'q': the rank the founder gets */
 } app_cfg_t;
 
 static volatile sig_atomic_t g_term = 0, g_hup = 0;
@@ -179,6 +182,7 @@ static int load_app_config(const char *path, app_cfg_t *cfg, char *errbuf, size_
     cfg->expire_days = toml_int(cs, "expire_days", 0);
     if (cfg->expire_days < 0) cfg->expire_days = 0;
     if (cfg->expire_days > 3650) cfg->expire_days = 3650;
+    cfg->max_channels = toml_int(cs, "max_channels", 20);
 
     toml_node_t *st = tx_table(raw, "storage");
     toml_str(st, "path", cfg->storage_path, cfg->storage_path, sizeof cfg->storage_path);
@@ -208,9 +212,10 @@ static int load_app_config(const char *path, app_cfg_t *cfg, char *errbuf, size_
  *
  * Per-channel record: name, pw_hash, registered_at, guard(bool),
  * topiclock(bool), topic(str, TOPICLOCK's last-known-good baseline),
- * access(object: normalized mask -> "v"|"h"|"o"), successor(str, a mask),
+ * access(object: normalized mask -> "v"|"h"|"o"), successor(str, "=account"),
  * akick(array of normalized masks), desc/url/entrymsg(str), mlock(str,
- * argument-free channel-mode letters). */
+ * argument-free channel-mode letters), access_info/akick_info(see entry_info),
+ * suspended(see suspension), noexpire(bool), last_used(num). */
 
 static cJSON *g_store = NULL;
 /* Account of whoever sent the PRIVMSG being handled ("" if not logged in): the hub tags forwarded messages with it. */
@@ -402,35 +407,6 @@ static void store_del(const char *cf) {
 
 int cs_registered_count(void) { return (int)HASH_COUNT(g_store_idx); }
 
-static const char *rec_str(cJSON *rec, const char *key);
-static void rec_set_str(cJSON *rec, const char *key, const char *val);
-
-int cs_account_dropped(const char *account) {
-    bs_account_dropped(account); /* no bot is ALLOWed to it any more */
-    gs_account_dropped(account); /* out of its groups too (every drop path comes through here) */
-    int changed = 0;
-    cJSON *rec;
-    cJSON_ArrayForEach(rec, g_store) {
-        if (!cJSON_IsObject(rec)) continue;
-        int hit = 0;
-        if (strcasecmp(rec_str(rec, "founder"), account) == 0) { rec_set_str(rec, "founder", ""); hit = 1; }
-        const char *succ = rec_str(rec, "successor");
-        if (succ[0] == '=' && strcasecmp(succ + 1, account) == 0) { rec_set_str(rec, "successor", ""); hit = 1; }
-        cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access"), *e = access ? access->child : NULL;
-        while (e) { /* "=account" entries; AKICKs on it stay (a ban on a name only protects) */
-            cJSON *next = e->next;
-            if (e->string && e->string[0] == '=' && strcasecmp(e->string + 1, account) == 0) { cJSON_Delete(cJSON_DetachItemViaPointer(access, e)); hit = 1; }
-            e = next;
-        }
-        if (hit) {
-            changed++;
-            log_info("chanserv", "%s: account %s is gone -- removed as founder/access/successor", rec_str(rec, "name"), account);
-        }
-    }
-    if (changed) store_save();
-    return changed;
-}
-
 static cJSON *store_get(const char *chan) {
     char cf[128];
     irc_casefold(cf, sizeof cf, chan);
@@ -462,6 +438,66 @@ static double rec_num(cJSON *rec, const char *key) {
 static void rec_set_num(cJSON *rec, const char *key, double val) {
     cJSON_DeleteItemFromObjectCaseSensitive(rec, key);
     cJSON_AddNumberToObject(rec, key, val);
+}
+
+/* Who put an entry on a list, when and why: "access_info" / "akick_info": {entry: {by, at, reason}}, beside the list itself, which
+ * keeps the form older versions read (so a rollback still enforces all of it). Entries from before this have none. */
+static cJSON *entry_info(cJSON *rec, const char *list, const char *entry) {
+    char k[24];
+    snprintf(k, sizeof k, "%s_info", list);
+    return cJSON_GetObjectItem(cJSON_GetObjectItemCaseSensitive(rec, k), entry);
+}
+/* `by` NULL = the entry is gone. */
+static void entry_info_set(cJSON *rec, const char *list, const char *entry, const char *by, const char *reason) {
+    char k[24];
+    snprintf(k, sizeof k, "%s_info", list);
+    cJSON *all = cJSON_GetObjectItemCaseSensitive(rec, k);
+    if (all) cJSON_DeleteItemFromObject(all, entry);
+    if (!by) return;
+    if (!all) { all = cJSON_CreateObject(); cJSON_AddItemToObject(rec, k, all); }
+    cJSON *i = cJSON_CreateObject();
+    cJSON_AddStringToObject(i, "by", by);
+    cJSON_AddNumberToObject(i, "at", (double)time(NULL));
+    if (reason && reason[0]) cJSON_AddStringToObject(i, "reason", reason);
+    cJSON_AddItemToObject(all, entry, i);
+}
+static void day_of(double at, char *out, size_t outsz) {
+    time_t t = (time_t)at;
+    struct tm tmv;
+    gmtime_r(&t, &tmv);
+    strftime(out, outsz, "%Y-%m-%d", &tmv);
+}
+/* " -- reason (by alice, 2026-12-29)" for a LIST line; "" when nothing is known. */
+static const char *entry_note(cJSON *rec, const char *list, const char *entry) {
+    static char out[400];
+    cJSON *i = entry_info(rec, list, entry);
+    char day[24];
+    out[0] = '\0';
+    if (!i) return out;
+    const char *why = rec_str(i, "reason");
+    day_of(rec_num(i, "at"), day, sizeof day);
+    snprintf(out, sizeof out, "%s%s (by %s, %s)", why[0] ? " -- " : "", why, rec_str(i, "by"), day);
+    return out;
+}
+
+/* A channel closed by network staff (SUSPEND): {by, reason, at, until (0 = until UNSUSPEND)}, or NULL. ChanServ (or the channel's
+ * bot) sits in it with a ban on everybody, nobody's access counts, and it doesn't expire. */
+static cJSON *suspension(cJSON *rec) {
+    cJSON *s = cJSON_GetObjectItemCaseSensitive(rec, "suspended");
+    return cJSON_IsObject(s) ? s : NULL;
+}
+
+/* "Suspended by boss on 2026-12-29 until 2026-12-30: reason" */
+static void suspension_text(cJSON *s, char *out, size_t outsz) {
+    char at[24], until[40] = "";
+    day_of(rec_num(s, "at"), at, sizeof at);
+    if (rec_num(s, "until") > 0) {
+        time_t t = (time_t)rec_num(s, "until");
+        struct tm tmv;
+        gmtime_r(&t, &tmv);
+        strftime(until, sizeof until, " until %Y-%m-%d %H:%M UTC", &tmv);
+    }
+    snprintf(out, outsz, "Suspended by %s on %s%s%s%s", rec_str(s, "by"), at, until, rec_str(s, "reason")[0] ? ": " : "", rec_str(s, "reason"));
 }
 
 /* Expand an ACCESS/AKICK mask into a full nick!user@host glob, same three
@@ -588,6 +624,14 @@ static void queue_line(const char *line) {
 
 void svc_queue_line(const char *line) { queue_line(line); }
 
+long svc_duration(const char *w) {
+    if (!w || !*w) return 0;
+    int plus = *w == '+';
+    long secs = irc_parse_duration(w + plus), most = 3650L * 86400;
+    if (secs <= 0 || (!plus && isdigit((unsigned char)w[strlen(w) - 1]))) return 0;
+    return secs > most ? most : secs;
+}
+
 void svc_toml_str(toml_node_t *t, const char *k, char *out, size_t outsz) {
     toml_node_t *d = t ? tx_string(t, k) : NULL;
     if (d) snprintf(out, outsz, "%s", d->u.s);
@@ -632,7 +676,7 @@ static void flush_sbuf(void) {
 /* --- who speaks for a channel ---
  * One service sits in a channel: its BotServ bot (record field "bot") when it has one, else ChanServ if GUARD is on. Every line
  * about the channel goes out under that name (Anope's WhoSends), and what either of them does is "ours". */
-static int sits(cJSON *rec) { return rec_bool(rec, "guard") || (rec_str(rec, "bot")[0] && bs_enabled()); }
+static int sits(cJSON *rec) { return rec_bool(rec, "guard") || suspension(rec) || (rec_str(rec, "bot")[0] && bs_enabled()); }
 static void cs_prefix(char *out, size_t outsz) { irc_prefix_for(out, outsz, g_cfg.nick, g_cfg.user, g_cfg.host); }
 static void actor_prefix(const char *chan, char *out, size_t outsz) {
     cJSON *rec = store_get(chan);
@@ -716,12 +760,6 @@ static void wire_whoischan(const char *chan, const char *nick) {
     irc_build(line, sizeof line, NULL, 0, NULL, "WHOISCHAN", p, 2, NULL);
     queue_line(line);
 }
-static void wire_whoisuser(const char *nick) {
-    char line[300];
-    const char *p[] = {nick};
-    irc_build(line, sizeof line, NULL, 0, NULL, "WHOISUSER", p, 1, NULL);
-    queue_line(line);
-}
 static void wire_svcmembers(const char *chan) {
     char line[300];
     const char *p[] = {chan};
@@ -740,6 +778,12 @@ static void wire_svcmembers_sync(const char *chan) {
     irc_build(line, sizeof line, NULL, 0, NULL, "SVCMEMBERS", (const char *[]){chan, "*", "SYNC"}, 3, NULL);
     queue_line(line);
 }
+/* The channel back to the server's default modes, with empty ban / exception / invite lists. */
+static void wire_svcreset(const char *chan) {
+    char line[300];
+    irc_build(line, sizeof line, NULL, 0, NULL, "SVCRESET", (const char *[]){chan}, 1, NULL);
+    queue_line(line);
+}
 static void wire_invite(const char *chan, const char *nick) {
     char line[600], prefix[320];
     const char *p[] = {chan, nick};
@@ -756,6 +800,17 @@ static void wire_unban(const char *chan, const char *nick) {
 }
 
 /* --- commands --------------------------------------------------------------- */
+
+/* The services log: who (nick and account) had ChanServ do what. What it does shows in the channel under its own name. */
+static void audit(const char *nick, const char *chan, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void audit(const char *nick, const char *chan, const char *fmt, ...) {
+    char what[600];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof what, fmt, ap);
+    va_end(ap);
+    log_info("chanserv", "%s: %s (%s%s) %s", chan, nick, g_from_account[0] ? "account " : "not logged in", g_from_account, what);
+}
 
 /* Checks the channel is registered and `password` matches; on failure,
  * replies the reason and returns NULL. Shared by every password-gated
@@ -815,8 +870,8 @@ static cJSON *check_password(const char *from_nick, const char *chan, const char
     return rec;
 }
 
-/* A successful password check (or account-authorized command) is "the channel is still in use" for expiry
- * purposes. Refreshed at most hourly so routine commands don't dirty the store. */
+/* A successful password check, an account-authorized command, or someone on the access list joining or being there is "the
+ * channel is still in use" for expiry purposes. Refreshed at most hourly so routine commands don't dirty the store. */
 static void touch_last_used(cJSON *rec) {
     cJSON *lu = cJSON_GetObjectItemCaseSensitive(rec, "last_used");
     time_t now = time(NULL);
@@ -864,20 +919,17 @@ static void apply_mlock(cJSON *rec, const char *chan) {
     if (mp) wire_mode_args(chan, modes, args);
 }
 
-/* Sessions that IDENTIFY'd (or REGISTERed, or SUCCESSOR CLAIMed) successfully
+/* Sessions that IDENTIFY'd (or REGISTERed) successfully
  * -- ported from Python's ChanServ.identified: (casefolded chan, casefolded
  * nick) pairs, cleared on QUIT, migrated on NICK. Not persisted to the JSON
  * store -- matches real ChanServ semantics ("repeat IDENTIFY every
  * reconnect").
  *
  * QUIT/NICK for a member only ever reaches this daemon for a channel it is
- * GUARD-joined to (see link.c's `lc->service` doc comment) -- but REGISTER,
- * IDENTIFY and CLAIM itself all mark_identified() unconditionally,
- * regardless of GUARD. So for a never-GUARDed channel this set is NOT
- * reliably empty (an earlier version of this comment claimed it was): a
- * founder who REGISTERs, never GUARDs, and quits leaves a TRUE entry here
- * forever, since no QUIT ever arrives to clear it -- permanently blocking a
- * legitimate SUCCESSOR CLAIM. IDENTIFIED_TTL bounds that: an entry older
+ * GUARD-joined to (see link.c's `lc->service` doc comment) -- but REGISTER
+ * and IDENTIFY both mark_identified() unconditionally, regardless of GUARD.
+ * So for a never-GUARDed channel an entry can outlive its session when no
+ * QUIT arrives to clear it. IDENTIFIED_TTL bounds that: an entry older
  * than the TTL is treated as gone (and opportunistically pruned), same
  * practical effect as the "have to reidentify eventually" model every real
  * ChanServ already presents to users, just on a timer instead of only on a
@@ -916,11 +968,7 @@ static void mark_identified(const char *chan, const char *nick) {
         /* Table full: evict the oldest entry instead of silently dropping
          * this one. Without this, once 256 (chan, nick) pairs were live --
          * easily reached over a long uptime, or by anyone registering ~256
-         * throwaway channels (they're op in each of their own, no per-user
-         * cap) -- no further IDENTIFY was ever remembered, so any_identified()
-         * kept reporting "nobody identified" even while a real founder was
-         * actively in the channel, letting a designated successor CLAIM out
-         * from under them. */
+         * throwaway channels -- no further IDENTIFY was ever remembered. */
         memmove(&g_identified[0], &g_identified[1], (size_t)(MAX_IDENTIFIED - 1) * sizeof g_identified[0]);
         g_n_identified = MAX_IDENTIFIED - 1;
     }
@@ -994,15 +1042,6 @@ static void granted_clear_chan(const char *chan) {
     g_n_granted = w;
 }
 
-static int any_identified(const char *chan) {
-    prune_identified();
-    char cf_c[128];
-    irc_casefold(cf_c, sizeof cf_c, chan);
-    for (int i = 0; i < g_n_identified; i++)
-        if (strcmp(g_identified[i].chan, cf_c) == 0) return 1;
-    return 0;
-}
-
 /* QUIT: drop every (chan, nick) entry for the nick that just disconnected. */
 static void clear_identified_nick(const char *nick) {
     char cf_n[64];
@@ -1036,16 +1075,6 @@ static struct {
     long ts;          /* the channel's TS, from WHOISCHANREPLY: the incarnation ChanServ starts out knowing */
 } g_pending_register;
 
-/* A SUCCESSOR CLAIM awaiting the hub's WHOISUSERREPLY (the claimant's real
- * identity) -- same one-slot-at-a-time shape as g_pending_register above. */
-static struct {
-    int active;
-    char nick[64];
-    char chan[128];
-    char new_password[128];
-    time_t sent_at;
-} g_pending_claim;
-
 /* --- command access: services account or channel password ---
  * Ranks v < h < o < a < q < F (founder). A sender logged in to the founder account, or IDENTIFYd to the channel this
  * session, is F; one whose account has an =account ACCESS entry has that entry's level. Hostmask ACCESS entries give
@@ -1063,6 +1092,7 @@ static const char *lvl_name(char c) {
 
 /* `nick`'s command level on `rec`, given the account it is logged in to (NULL/"" = none). */
 static char nick_level(cJSON *rec, const char *nick, const char *account) {
+    if (suspension(rec)) return 0;
     const char *fa = rec_str(rec, "founder");
     if (account && account[0] && fa[0] && strcasecmp(fa, account) == 0) return 'F';
     if (is_identified(rec_str(rec, "name"), nick)) return 'F';
@@ -1099,6 +1129,13 @@ static int protected_target(const char *from_nick, cJSON *rec, char got, const c
 static cJSON *authorize(const char *from_nick, const char *chan, char *tail, char need, char *got) {
     cJSON *rec = store_get(chan);
     if (!rec) { reply(from_nick, "That channel isn't registered."); return NULL; }
+    if (suspension(rec)) {
+        char m[400];
+        const char *why = rec_str(suspension(rec), "reason");
+        snprintf(m, sizeof m, "%s is suspended by network staff%s%s", rec_str(rec, "name"), why[0] ? ": " : "", why);
+        reply(from_nick, m);
+        return NULL;
+    }
     char empty[1] = "";
     if (!tail) tail = empty;
     while (*tail && tail[strlen(tail) - 1] == ' ') tail[strlen(tail) - 1] = '\0';
@@ -1114,9 +1151,11 @@ static cJSON *authorize(const char *from_nick, const char *chan, char *tail, cha
         const char *hash = rec_str(rec, "pw_hash");
         /* The last word may be the password (raising this command to founder) or just text. A miss isn't reported,
          * but it starts a cooldown (g_guesses): without it, anyone on the access list could guess the founder
-         * password as fast as they could send commands. Within the cooldown no guess is tried. */
+         * password as fast as they could send commands. Within the cooldown no guess is tried -- but a founder has nothing
+         * to guess, and always gets the check: skipped, their password became part of the topic or kick reason. */
         int is_star = *word && strcmp(word, "*") == 0, verified = 0;
-        if (!is_star && *word && hash[0] && fail_slot_in(g_guesses, from_nick, 0) < 0 && !(verified = crypto_verify_password(word, hash)))
+        if (!is_star && *word && hash[0] && (lvl == 'F' || fail_slot_in(g_guesses, from_nick, 0) < 0) &&
+            !(verified = crypto_verify_password(word, hash)) && lvl != 'F')
             g_guesses[fail_slot_in(g_guesses, from_nick, 1)].until = time(NULL) + FAIL_COOLDOWN;
         if (is_star || verified) {
             if (verified) lvl = 'F';
@@ -1163,6 +1202,14 @@ static int need_more(const char *from_nick, char got, char need, const char *cha
     return 1;
 }
 
+/* Has `account` founded as many channels as one may? (Never, for a services admin or with NickServ off.) */
+static int at_channel_limit(const char *account) {
+    if (g_cfg.max_channels <= 0 || !account[0] || ns_is_admin_account(account)) return 0;
+    int n = 0;
+    for (cJSON *rec = g_store->child; rec; rec = rec->next) n += strcasecmp(rec_str(rec, "founder"), account) == 0;
+    return n >= g_cfg.max_channels;
+}
+
 static void cmd_register(const char *from_nick, char *args) {
     char *save = NULL;
     char *chan = strtok_r(args, " ", &save);
@@ -1171,6 +1218,16 @@ static void cmd_register(const char *from_nick, char *args) {
     if (strtok_r(NULL, " ", &save)) { reply(from_nick, "A password can't contain spaces -- nothing was registered."); return; }
     if (!irc_valid_channel(chan, 50)) { reply(from_nick, "That doesn't look like a valid channel name."); return; }
     if (store_get(chan)) { reply(from_nick, "That channel is already registered."); return; }
+    if (ns_enabled() && !g_from_account[0]) { /* it belongs to an account: that is what a limit, a successor and a lost password go by */
+        reply(from_nick, "Log in first, so the channel is your account's: /msg NickServ IDENTIFY <password>, or without an account yet /msg NickServ REGISTER <password>");
+        return;
+    }
+    if (at_channel_limit(g_from_account)) {
+        char m[120];
+        snprintf(m, sizeof m, "Your account already founded %d channels, the most allowed here.", g_cfg.max_channels);
+        reply(from_nick, m);
+        return;
+    }
     if (g_pending_register.active) { reply(from_nick, "Busy processing another REGISTER -- try again shortly."); return; }
 
     g_pending_register.active = 1;
@@ -1195,6 +1252,7 @@ static void finish_register(void) {
     cJSON_AddStringToObject(rec, "pw_hash", hash);
     if (g_pending_register.account[0]) cJSON_AddStringToObject(rec, "founder", g_pending_register.account); /* registered while logged in: that account is the founder */
     cJSON_AddNumberToObject(rec, "registered_at", (double)time(NULL));
+    cJSON_AddNumberToObject(rec, "last_used", (double)time(NULL));
     if (g_pending_register.ts > 0) cJSON_AddNumberToObject(rec, "ts", (double)g_pending_register.ts);
     cJSON_AddBoolToObject(rec, "secureops", 1); /* new registrations are protected against takeover while services were away */
     char cf[128];
@@ -1210,7 +1268,8 @@ static void finish_register(void) {
     wire_mode(chan, "+r", NULL);
 
     char msg[300];
-    snprintf(msg, sizeof msg, "%s is now registered. Use IDENTIFY to reclaim access after a reconnect.", chan);
+    if (g_pending_register.account[0]) snprintf(msg, sizeof msg, "%s is now registered. It belongs to your account %s: whenever you are logged in to it, you are the founder.", chan, g_pending_register.account);
+    else snprintf(msg, sizeof msg, "%s is now registered. Use IDENTIFY to reclaim access after a reconnect.", chan);
     reply(from_nick, msg);
     log_info("chanserv", "%s registered %s", from_nick, chan);
 }
@@ -1221,49 +1280,55 @@ static void cmd_identify(const char *from_nick, char *args) {
     if (!chan) { reply(from_nick, "Syntax: IDENTIFY <#channel> [password]"); return; }
     if (!authorize(from_nick, chan, save, 'F', NULL)) return;
     mark_identified(chan, from_nick);
+    audit(from_nick, chan, "identified as founder");
     /* Trusted MODE (see link.c's `lc->service` branch) -- applies even if
      * ChanServ itself isn't sitting in the channel (no GUARD needed). */
     { char fm[3] = {'+', g_cfg.founder_mode, '\0'}; wire_mode(chan, fm, from_nick); }
     reply(from_nick, g_cfg.founder_mode == 'q' ? "Password correct -- you have been made channel owner." : "Password correct -- you have been re-opped.");
 }
 
-/* Drops registrations nobody has authenticated against for [chanserv] expire_days.
- * A record with no timestamp yet (older store) is stamped now, so upgrading
- * can't mass-expire everything. */
+/* The registration ends (DROP, FDROP, expiry). `chan` may not be the record's own string. */
+static void unregister(cJSON *rec, const char *chan) {
+    char cf[128];
+    if (suspension(rec)) wire_mode(chan, "-b", "*!*@*");
+    wire_mode(chan, "-r", NULL);
+    if (sits(rec)) wire_part(chan);
+    irc_casefold(cf, sizeof cf, chan);
+    store_del(cf);
+    clear_identified_chan(chan);
+    granted_clear_chan(chan);
+    store_save();
+}
+
+/* [chanserv] expire_days: hourly, registrations nobody on their access list used for that long are dropped. "Used" is a command, or
+ * someone on the list joining (touch_last_used) -- or being in there now: before anything is dropped the hub is asked who is in
+ * the channels that are due (SVCMEMBERS; enforce_member stamps them), and what is still due EXPIRE_ANSWER seconds later goes.
+ * A record with no time yet (older store) is stamped now, so upgrading can't mass-expire everything. */
 #define EXPIRE_SWEEP_INTERVAL 3600
+#define EXPIRE_ANSWER 30
+static int g_expire_asked; /* 1 = the hub was asked in this session, the drop comes next */
 static void expire_sweep(void) {
     static time_t last = 0;
     time_t now = time(NULL);
-    if (g_cfg.expire_days <= 0 || now - last < EXPIRE_SWEEP_INTERVAL) return;
-    last = now;
-    char dead[32][128];
-    int n_dead = 0;
+    if (g_cfg.expire_days <= 0 || now - last < (g_expire_asked ? EXPIRE_ANSWER : EXPIRE_SWEEP_INTERVAL)) return;
+    int drop = g_expire_asked;
+    if (!drop) last = now;
+    g_expire_asked = !drop;
+    char due[32][128];
+    int n = 0;
     cJSON *rec;
     cJSON_ArrayForEach(rec, g_store) {
-        if (!cJSON_IsObject(rec)) continue;
-        cJSON *lu = cJSON_GetObjectItemCaseSensitive(rec, "last_used");
-        if (!cJSON_IsNumber(lu)) { /* never seen by this feature: start its clock now (not at registered_at, which could be years ago) */
-            cJSON_AddNumberToObject(rec, "last_used", (double)now);
-            store_save();
-            continue;
-        }
-        double ts = lu->valuedouble;
-        if (now - (time_t)ts > (time_t)g_cfg.expire_days * 86400 && n_dead < 32 && rec->string)
-            snprintf(dead[n_dead++], sizeof dead[0], "%s", rec->string);
+        if (!cJSON_IsObject(rec) || !rec->string || rec_bool(rec, "noexpire") || suspension(rec)) continue;
+        double used = rec_num(rec, "last_used");
+        if (used <= 0) { rec_set_num(rec, "last_used", (double)now); store_save(); continue; }
+        if (last - (time_t)used <= (time_t)g_cfg.expire_days * 86400 || n >= 32) continue; /* by `last`: the same channels both times */
+        snprintf(due[n++], sizeof due[0], "%s", rec_str(rec, "name")[0] ? rec_str(rec, "name") : rec->string);
     }
-    for (int i = 0; i < n_dead; i++) { /* deleted after the walk -- never mutate the object mid-iteration */
-        cJSON *r = cJSON_GetObjectItemCaseSensitive(g_store, dead[i]);
-        if (!r) continue;
-        const char *name = rec_str(r, "name");
-        char chan[128];
-        snprintf(chan, sizeof chan, "%s", name[0] ? name : dead[i]);
-        wire_mode(chan, "-r", NULL);
-        if (sits(r)) wire_part(chan);
-        clear_identified_chan(chan);
-    granted_clear_chan(chan);
-        store_del(dead[i]);
-        store_save();
-        log_info("chanserv", "%s expired after %d days without use", chan, g_cfg.expire_days);
+    for (int i = 0; i < n; i++) { /* after the walk -- never mutate the object mid-iteration */
+        if (!drop) { wire_svcmembers(due[i]); continue; }
+        if (!(rec = store_get(due[i]))) continue;
+        unregister(rec, due[i]);
+        log_info("chanserv", "%s expired after %d days without use", due[i], g_cfg.expire_days);
     }
 }
 
@@ -1273,14 +1338,7 @@ static void cmd_drop(const char *from_nick, char *args) {
     if (!chan) { reply(from_nick, "Syntax: DROP <#channel> [password]"); return; }
     cJSON *rec = authorize(from_nick, chan, save, 'F', NULL);
     if (!rec) return;
-    wire_mode(chan, "-r", NULL);
-    if (sits(rec)) wire_part(chan);
-    char cf[128];
-    irc_casefold(cf, sizeof cf, chan);
-    store_del(cf);
-    clear_identified_chan(chan);
-    granted_clear_chan(chan);
-    store_save();
+    unregister(rec, chan);
     reply(from_nick, "Channel registration dropped.");
     log_info("chanserv", "%s dropped %s", from_nick, chan);
 }
@@ -1357,6 +1415,7 @@ static void cmd_guard_join(const char *from_nick, char *args) {
     rec_set_bool(rec, "guard", 1);
     store_save();
     take_seat(rec, chan);
+    audit(from_nick, chan, "JOIN: ChanServ stays in the channel");
     if (rec_str(rec, "bot")[0] && bs_enabled()) {
         char m[250];
         snprintf(m, sizeof m, "%s is this channel's bot and already stays in it -- ChanServ takes its place if you UNASSIGN it (BotServ).", rec_str(rec, "bot"));
@@ -1370,6 +1429,7 @@ static void cmd_guard_part(const char *from_nick, char *args) {
     if (!chan) { reply(from_nick, "Syntax: PART <#channel> [password]"); return; }
     cJSON *rec = authorize(from_nick, chan, save, 'q', NULL);
     if (!rec) return;
+    audit(from_nick, chan, "PART: ChanServ no longer stays in the channel");
     if (rec_str(rec, "bot")[0] && bs_enabled()) {
         char m[250];
         rec_set_bool(rec, "guard", 0);
@@ -1407,6 +1467,7 @@ static void cmd_setpass(const char *from_nick, char *args) {
     rec_set_str(rec, "pw_hash", hash);
     store_save();
     reply(from_nick, "Password changed.");
+    audit(from_nick, chan, "SETPASS: changed the channel password");
 }
 
 void cs_account_chans(const char *account, void (*cb)(const char *chan, const char *level, void *ctx), void *ctx) {
@@ -1425,6 +1486,81 @@ void cs_account_chans(const char *account, void (*cb)(const char *chan, const ch
     }
 }
 
+/* The channel passes to another account: FTRANSFER, or its founder's account is gone and it has a successor. The channel password
+ * goes with the old founder (it would still make them founder); the access list stays. */
+static void hand_over(cJSON *rec, const char *account, const char *why) {
+    char to[64], m[300];
+    const char *chan = rec_str(rec, "name");
+    snprintf(to, sizeof to, "%s", account); /* the caller's may be the successor field */
+    rec_set_str(rec, "founder", to);
+    rec_set_str(rec, "successor", "");
+    rec_set_str(rec, "pw_hash", "");
+    clear_identified_chan(chan);
+    store_save();
+    wire_svcmembers(chan); /* modes for the new founder, and the old one's go */
+    snprintf(m, sizeof m, "You are now the founder of %s (%s). Its old password no longer works: logged in you need none, SETPASS sets a new one", chan, why);
+    ms_system_memo(g_cfg.nick, to, m);
+    log_info("chanserv", "%s: %s is the founder now (%s)", chan, to, why);
+}
+
+int cs_account_dropped(const char *account) {
+    bs_account_dropped(account); /* no bot is ALLOWed to it any more */
+    gs_account_dropped(account); /* out of its groups too (every drop path comes through here) */
+    int changed = 0;
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_store) {
+        if (!cJSON_IsObject(rec)) continue;
+        int hit = 0;
+        const char *succ = rec_str(rec, "successor");
+        if (succ[0] == '=' && strcasecmp(succ + 1, account) == 0) { rec_set_str(rec, "successor", ""); hit = 1; }
+        cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access"), *e = access ? access->child : NULL;
+        while (e) { /* "=account" entries; AKICKs on it stay (a ban on a name only protects) */
+            cJSON *next = e->next;
+            if (e->string && e->string[0] == '=' && strcasecmp(e->string + 1, account) == 0) {
+                entry_info_set(rec, "access", e->string, NULL, NULL);
+                cJSON_Delete(cJSON_DetachItemViaPointer(access, e));
+                hit = 1;
+            }
+            e = next;
+        }
+        if (strcasecmp(rec_str(rec, "founder"), account) == 0) {
+            hit = 1;
+            succ = rec_str(rec, "successor");
+            rec_set_str(rec, "founder", "");
+            if (succ[0] == '=' && ns_accounts() && accounts_exists(ns_accounts(), succ + 1)) hand_over(rec, succ + 1, "successor: the founder's account is gone");
+            else log_info("chanserv", "%s has no founder account any more, and no successor", rec_str(rec, "name"));
+        }
+        if (hit) {
+            changed++;
+            log_info("chanserv", "%s: account %s is gone -- removed as founder/access/successor", rec_str(rec, "name"), account);
+        }
+    }
+    if (changed) store_save();
+    return changed;
+}
+
+/* The account `was` is called `now` (NickServ SET ACCOUNTNAME). */
+void cs_account_renamed(const char *was, const char *now) {
+    char from[70], to[70];
+    snprintf(from, sizeof from, "=%s", was);
+    snprintf(to, sizeof to, "=%s", now);
+    cJSON *rec, *e;
+    cJSON_ArrayForEach(rec, g_store) {
+        if (!cJSON_IsObject(rec)) continue;
+        if (strcasecmp(rec_str(rec, "founder"), was) == 0) rec_set_str(rec, "founder", now);
+        if (strcasecmp(rec_str(rec, "successor"), from) == 0) rec_set_str(rec, "successor", to);
+        cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(rec, "akick"))
+            if (cJSON_IsString(e) && strcasecmp(e->valuestring, from) == 0) cJSON_SetValuestring(e, to);
+        static const char *const KEYED[] = {"access", "access_info", "akick_info"}; /* objects whose keys are the entries */
+        for (size_t i = 0; i < sizeof KEYED / sizeof *KEYED; i++) {
+            cJSON *o = cJSON_GetObjectItemCaseSensitive(rec, KEYED[i]);
+            cJSON *it = o ? cJSON_DetachItemFromObject(o, from) : NULL;
+            if (it) { cJSON_DeleteItemFromObject(o, to); cJSON_AddItemToObject(o, to, it); }
+        }
+    }
+    store_save();
+}
+
 int cs_group_dropped(const char *group) {
     int changed = 0;
     cJSON *rec;
@@ -1432,6 +1568,7 @@ int cs_group_dropped(const char *group) {
         cJSON *access = cJSON_GetObjectItemCaseSensitive(rec, "access");
         if (!access || !cJSON_HasObjectItem(access, group)) continue;
         cJSON_DeleteItemFromObject(access, group);
+        entry_info_set(rec, "access", group, NULL, NULL);
         changed++;
         log_info("chanserv", "%s: group %s is gone -- removed from the access list", rec_str(rec, "name"), group);
         wire_svcmembers(rec_str(rec, "name"));
@@ -1498,6 +1635,17 @@ static void cmd_topiclock(const char *from_nick, char *args) {
     char msg[200];
     snprintf(msg, sizeof msg, "TOPICLOCK for %s is now %s", chan, on ? "ON" : "OFF");
     reply(from_nick, msg);
+    audit(from_nick, chan, "TOPICLOCK %s", on ? "ON" : "OFF");
+}
+
+/* The lock as "+ntk-s", without its parameters (a key is nobody's business). */
+static void mlock_letters(cJSON *rec, char *out, size_t outsz) {
+    const char *on = rec_str(rec, "mlock"), *off = rec_str(rec, "mlock_off");
+    out[0] = '\0';
+    if (on[0]) snprintf(out, outsz, "+%s", on);
+    for (int i = 0; i < N_MLOCK_PARAMS; i++)
+        if (rec_str(rec, MLOCK_PARAMS[i].field)[0]) snprintf(out + strlen(out), outsz - strlen(out), "%s%c", out[0] ? "" : "+", MLOCK_PARAMS[i].letter);
+    if (off[0]) snprintf(out + strlen(out), outsz - strlen(out), "-%s", off);
 }
 
 static void cmd_info(const char *from_nick, char *args) {
@@ -1514,23 +1662,35 @@ static void cmd_info(const char *from_nick, char *args) {
     snprintf(msg, sizeof msg, "%s: registered %s, GUARD %s, TOPICLOCK %s", chan, tbuf,
              rec_bool(rec, "guard") ? "on" : "off", rec_bool(rec, "topiclock") ? "on" : "off");
     reply(from_nick, msg);
+    int staff = ns_is_admin_account(g_from_account);
+    if (suspension(rec)) {
+        char t[400], line[420];
+        if (staff) suspension_text(suspension(rec), t, sizeof t);
+        else snprintf(t, sizeof t, "Suspended by network staff%s%s", rec_str(suspension(rec), "reason")[0] ? ": " : "", rec_str(suspension(rec), "reason"));
+        snprintf(line, sizeof line, "  %s", t);
+        reply(from_nick, line);
+    }
     if (rec_str(rec, "bot")[0] && bs_enabled()) { snprintf(msg, sizeof msg, "  Bot: %s", rec_str(rec, "bot")); reply(from_nick, msg); }
     if (rec_str(rec, "desc")[0]) { snprintf(msg, sizeof msg, "  Description: %s", rec_str(rec, "desc")); reply(from_nick, msg); }
     if (rec_str(rec, "url")[0]) { snprintf(msg, sizeof msg, "  URL: %s", rec_str(rec, "url")); reply(from_nick, msg); }
     if (rec_str(rec, "founder")[0]) { snprintf(msg, sizeof msg, "  Founder account: %s", rec_str(rec, "founder")); reply(from_nick, msg); }
     snprintf(msg, sizeof msg, "  Options:%s%s%s", rec_bool(rec, "private") ? " PRIVATE" : "", rec_bool(rec, "restricted") ? " RESTRICTED" : "", rec_bool(rec, "secureops") ? " SECUREOPS" : "");
     if (rec_bool(rec, "private") || rec_bool(rec, "restricted") || rec_bool(rec, "secureops")) reply(from_nick, msg);
-    {
-        char ml[200] = "";
-        const char *on = rec_str(rec, "mlock"), *off = rec_str(rec, "mlock_off");
-        if (on[0]) snprintf(ml, sizeof ml, "+%s", on);
-        for (int i = 0; i < N_MLOCK_PARAMS; i++) if (rec_str(rec, MLOCK_PARAMS[i].field)[0]) snprintf(ml + strlen(ml), sizeof ml - strlen(ml), "%s%c", strchr(ml, '+') ? "" : "+", MLOCK_PARAMS[i].letter);
-        if (off[0]) snprintf(ml + strlen(ml), sizeof ml - strlen(ml), "-%s", off);
-        if (ml[0]) { snprintf(msg, sizeof msg, "  MLOCK: %s", ml); reply(from_nick, msg); }
-    }
+    char ml[100];
+    mlock_letters(rec, ml, sizeof ml);
+    if (ml[0]) { snprintf(msg, sizeof msg, "  MLOCK: %s", ml); reply(from_nick, msg); }
     const char *suc = rec_str(rec, "successor");
     int is_suc = suc[0] == '=' && g_from_account[0] && strcasecmp(suc + 1, g_from_account) == 0;
-    if (suc[0] && (is_suc || sender_level(rec, from_nick) || ns_is_admin_account(g_from_account))) { snprintf(msg, sizeof msg, "  Successor: %s", suc); reply(from_nick, msg); }
+    if (suc[0] && (is_suc || staff || sender_level(rec, from_nick))) { snprintf(msg, sizeof msg, "  Successor: %s", suc); reply(from_nick, msg); }
+    if (staff || sender_level(rec, from_nick)) {
+        double used = rec_num(rec, "last_used");
+        char day[24] = "never recorded";
+        if (used > 0) day_of(used, day, sizeof day);
+        if (rec_bool(rec, "noexpire")) snprintf(msg, sizeof msg, "  Last used: %s. Never expires (set by network staff)", day);
+        else if (g_cfg.expire_days > 0) snprintf(msg, sizeof msg, "  Last used: %s. Expires after %d days without anyone on its access list", day, g_cfg.expire_days);
+        else snprintf(msg, sizeof msg, "  Last used: %s", day);
+        reply(from_nick, msg);
+    }
 }
 
 static void cmd_access(const char *from_nick, char *args) {
@@ -1550,8 +1710,8 @@ static void cmd_access(const char *from_nick, char *args) {
         cJSON *entry;
         cJSON_ArrayForEach(entry, access) {
             if (!cJSON_IsString(entry)) continue; /* a hand-edited/corrupt store: valuestring is NULL for a non-string node */
-            char line[300];
-            snprintf(line, sizeof line, "  %s -- %s", entry->string, entry->valuestring);
+            char line[600];
+            snprintf(line, sizeof line, "  %s -- %s%s", entry->string, entry->valuestring, entry_note(rec, "access", entry->string));
             reply(from_nick, line);
         }
     } else if (strcasecmp(sub, "ADD") == 0) {
@@ -1588,7 +1748,9 @@ static void cmd_access(const char *from_nick, char *args) {
         cJSON_DeleteItemFromObject(access, norm); /* case-insensitive, like DEL -- no *!*@Host + *!*@host twins */
         char value[16]; snprintf(value, sizeof value, "%s%s", levelbuf, noauto ? " noauto" : "");
         cJSON_AddStringToObject(access, norm, value);
+        entry_info_set(rec, "access", norm, g_from_account[0] ? g_from_account : from_nick, NULL);
         store_save();
+        audit(from_nick, chan, "ACCESS ADD %s %s", norm, value);
         char msg[500]; snprintf(msg, sizeof msg, "%s now has %s access on %s%s", norm, levelbuf, chan,
                                 noauto ? ", without the mode on join: they take it when they need it" : "");
         reply(from_nick, msg);
@@ -1610,7 +1772,11 @@ static void cmd_access(const char *from_nick, char *args) {
          * case-insensitive lookup above -- the CaseSensitive delete used to
          * report "removed" for an entry whose stored casing didn't exactly
          * match `norm`, while actually leaving it in place. */
-        if (existed) cJSON_DeleteItemFromObject(access, norm);
+        if (existed) {
+            cJSON_DeleteItemFromObject(access, norm);
+            entry_info_set(rec, "access", norm, NULL, NULL);
+            audit(from_nick, chan, "ACCESS DEL %s", norm);
+        }
         store_save();
         char msg[300];
         snprintf(msg, sizeof msg, existed ? "%s removed from %s's access list" : "%s is not on %s's access list", norm, chan);
@@ -1638,27 +1804,39 @@ static void cmd_akick(const char *from_nick, char *args) {
         cJSON *m;
         cJSON_ArrayForEach(m, akick) {
             if (!cJSON_IsString(m)) continue; /* see the ACCESS LIST note above */
-            char line[300]; snprintf(line, sizeof line, "  %s", m->valuestring);
+            char line[600]; snprintf(line, sizeof line, "  %s%s", m->valuestring, entry_note(rec, "akick", m->valuestring));
             reply(from_nick, line);
         }
     } else if (strcasecmp(sub, "ADD") == 0) {
         char *mask = strtok_r(NULL, " ", &save);
-        if (!mask) { reply(from_nick, "Syntax: AKICK <#channel> ADD <mask> [password]"); return; }
+        if (!mask) { reply(from_nick, "Syntax: AKICK <#channel> ADD <mask> [reason] [password]"); return; }
         if (!authorize(from_nick, chan, save, 'o', NULL)) return;
         char norm[300];
         if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host: =name is an account, *!*@host an address -- see HELP AKICK"); return; }
         if (norm[0] == '!') { reply(from_nick, "A group can't be AKICKed -- AKICK its members' accounts (=account) instead"); return; }
         if (norm[0] == '=' && resolve_account(from_nick, norm + 1, sizeof norm - 1) != 0) return;
+        char reason[AKICK_REASON + 1];
+        snprintf(reason, sizeof reason, "%s", save ? save + strspn(save, " ") : "");
+        const char *by = g_from_account[0] ? g_from_account : from_nick;
         cJSON *akick = cJSON_GetObjectItemCaseSensitive(rec, "akick");
         if (!akick) { akick = cJSON_CreateArray(); cJSON_AddItemToObject(rec, "akick", akick); }
         cJSON *dup;
-        cJSON_ArrayForEach(dup, akick)
-            if (cJSON_IsString(dup) && strcasecmp(dup->valuestring, norm) == 0) { reply(from_nick, "That mask is already on the AKICK list."); return; }
+        cJSON_ArrayForEach(dup, akick) {
+            if (!cJSON_IsString(dup) || strcasecmp(dup->valuestring, norm) != 0) continue;
+            if (!reason[0]) { reply(from_nick, "That mask is already on the AKICK list."); return; }
+            entry_info_set(rec, "akick", dup->valuestring, by, reason);
+            store_save();
+            reply(from_nick, "That mask is already on the AKICK list -- its reason is changed.");
+            audit(from_nick, chan, "AKICK ADD %s: %s", norm, reason);
+            return;
+        }
         if (cJSON_GetArraySize(akick) >= MAX_LIST_ENTRIES) { reply(from_nick, "That AKICK list is full."); return; }
         cJSON_AddItemToArray(akick, cJSON_CreateString(norm));
+        entry_info_set(rec, "akick", norm, by, reason);
         store_save();
-        char msg[300]; snprintf(msg, sizeof msg, "%s added to %s's AKICK list", norm, chan);
+        char msg[600]; snprintf(msg, sizeof msg, "%s added to %s's AKICK list%s%s", norm, chan, reason[0] ? ": " : "", reason);
         reply(from_nick, msg);
+        audit(from_nick, chan, "AKICK ADD %s%s%s", norm, reason[0] ? ": " : "", reason);
         wire_svcmembers(chan); /* kick anyone already inside who matches (handle_svcmember) */
     } else if (strcasecmp(sub, "DEL") == 0) {
         char *mask = strtok_r(NULL, " ", &save);
@@ -1676,6 +1854,10 @@ static void cmd_akick(const char *from_nick, char *args) {
                 idx++;
             }
         }
+        if (removed) {
+            entry_info_set(rec, "akick", norm, NULL, NULL);
+            audit(from_nick, chan, "AKICK DEL %s", norm);
+        }
         store_save();
         char msg[300];
         snprintf(msg, sizeof msg, removed ? "%s removed from %s's AKICK list" : "%s is not on %s's AKICK list", norm, chan);
@@ -1685,83 +1867,140 @@ static void cmd_akick(const char *from_nick, char *args) {
     }
 }
 
-static void cmd_successor(const char *from_nick, const char *prefix, char *args) {
+/* SUCCESSOR <#channel> SET <account|->: who becomes founder when the founder's account is gone (cs_account_dropped) -- never while it
+ * exists, however long they are offline. */
+static void cmd_successor(const char *from_nick, char *args) {
     char *save = NULL;
-    char *chan = strtok_r(args, " ", &save);
-    char *sub = strtok_r(NULL, " ", &save);
-    if (!chan || !sub) { reply(from_nick, "Syntax: SUCCESSOR <#channel> SET <mask> <password> | CLAIM <new-password>"); return; }
-    cJSON *rec = store_get(chan);
-    if (!rec) { reply(from_nick, "That channel isn't registered."); return; }
-
-    if (strcasecmp(sub, "SET") == 0) {
-        char *mask = strtok_r(NULL, " ", &save);
-        if (!mask) { reply(from_nick, "Syntax: SUCCESSOR <#channel> SET <mask> [password]"); return; }
-        if (!authorize(from_nick, chan, save, 'F', NULL)) return;
-        char norm[300];
-        if (normalize_mask(mask, norm, sizeof norm) != 0) { reply(from_nick, "That mask needs a host: =name is an account, *!*@host an address -- see HELP SUCCESSOR"); return; }
-        if (norm[0] == '!') { reply(from_nick, "The successor must be one person: an =account or a hostmask, not a group"); return; }
-        if (norm[0] == '=' && resolve_account(from_nick, norm + 1, sizeof norm - 1) != 0) return;
-        rec_set_str(rec, "successor", norm);
+    char *chan = strtok_r(args, " ", &save), *sub = strtok_r(NULL, " ", &save);
+    if (chan && sub && strcasecmp(sub, "CLAIM") == 0) {
+        reply(from_nick, "There is nothing to claim: the successor becomes founder by itself when the founder's account is dropped or expires. "
+                         "Until then only the founder (SET FOUNDER) or network staff can hand the channel over.");
+        return;
+    }
+    char *who = strtok_r(NULL, " ", &save);
+    if (!chan || !sub || strcasecmp(sub, "SET") != 0 || !who) { reply(from_nick, "Syntax: SUCCESSOR <#channel> SET <account|-> [password]"); return; }
+    cJSON *rec = authorize(from_nick, chan, save, 'F', NULL);
+    if (!rec) return;
+    char name[64], msg[300];
+    snprintf(name, sizeof name, "%s", who + (who[0] == '='));
+    if (strcmp(name, "-") == 0) {
+        rec_set_str(rec, "successor", "");
         store_save();
-        char msg[300]; snprintf(msg, sizeof msg, "%s may now CLAIM %s if nobody is IDENTIFY'd for it", norm, chan);
+        snprintf(msg, sizeof msg, "%s has no successor now", chan);
         reply(from_nick, msg);
-    } else if (strcasecmp(sub, "CLAIM") == 0) {
-        char *new_password = strtok_r(NULL, " ", &save);
-        if (!new_password || !new_password[0]) { reply(from_nick, "Syntax: SUCCESSOR <#channel> CLAIM <new-password>"); return; }
-        if (strtok_r(NULL, " ", &save)) { reply(from_nick, "A password can't contain spaces -- nothing was claimed."); return; }
-        const char *successor = rec_str(rec, "successor");
-        if (!successor[0]) { reply(from_nick, "That channel has no designated successor."); return; }
-        if (any_identified(chan)) {
-            reply(from_nick, "That channel still has an identified founder -- CLAIM refused.");
-            return;
-        }
-        if (g_pending_claim.active) { reply(from_nick, "Busy processing another CLAIM -- try again shortly."); return; }
-        /* The requester's REAL identity (realhost/account/ident_confirmed),
-         * not `prefix` (the PRIVMSG sender prefix, which is the CLOAKED
-         * display host under host_masking -- a hostmask successor could
-         * then never match at all) -- fetched the same way REGISTER checks
-         * op status: an async WHOISUSER query to the hub, finished in
-         * finish_claim() once WHOISUSERREPLY comes back. See link.c. */
-        g_pending_claim.active = 1;
-        snprintf(g_pending_claim.nick, sizeof g_pending_claim.nick, "%s", from_nick);
-        snprintf(g_pending_claim.chan, sizeof g_pending_claim.chan, "%s", chan);
-        snprintf(g_pending_claim.new_password, sizeof g_pending_claim.new_password, "%s", new_password);
-        g_pending_claim.sent_at = time(NULL);
-        wire_whoisuser(from_nick);
-    } else {
-        reply(from_nick, "Syntax: SUCCESSOR <#channel> SET <mask> <password> | CLAIM <new-password>");
+        audit(from_nick, chan, "SUCCESSOR cleared");
+        return;
+    }
+    if (!irc_valid_user(name, 30)) { reply(from_nick, "The successor is one NickServ account, not a hostmask or a group: SUCCESSOR <#channel> SET <account>"); return; }
+    if (resolve_account(from_nick, name, sizeof name) != 0) return;
+    const char *fa = rec_str(rec, "founder");
+    if (!fa[0]) { reply(from_nick, "This channel has no founder account, so there is nothing to succeed to: SET <#channel> FOUNDER <account> first"); return; }
+    if (strcasecmp(fa, name) == 0) { reply(from_nick, "That account is the founder already."); return; }
+    char norm[70];
+    snprintf(norm, sizeof norm, "=%s", name);
+    rec_set_str(rec, "successor", norm);
+    store_save();
+    snprintf(msg, sizeof msg, "%s becomes the founder of %s if the account %s is ever dropped or expires", name, chan, fa);
+    reply(from_nick, msg);
+    audit(from_nick, chan, "SUCCESSOR SET %s", norm);
+}
+
+/* --- network staff: [nickserv] admins, by account ---
+ * SUSPEND closes a channel and keeps its registration, FDROP ends it, FTRANSFER gives it to another account, NOEXPIRE keeps it. */
+
+/* Close a suspended channel: whoever sits for it goes in (making it, if it is empty), with a ban on everybody and none of the
+ * modes and exceptions somebody left; who is inside is kicked as the hub names them (suspended_kick). */
+static void hold_closed(const char *chan) {
+    wire_join(chan);
+    wire_mode(chan, "+r", NULL);
+    wire_svcreset(chan);
+    wire_mode(chan, "+b", "*!*@*");
+    wire_svcmembers(chan);
+}
+
+static void reopen(cJSON *rec) {
+    char chan[128];
+    snprintf(chan, sizeof chan, "%s", rec_str(rec, "name"));
+    cJSON_DeleteItemFromObjectCaseSensitive(rec, "suspended");
+    touch_last_used(rec); /* or an old one would expire at the next sweep */
+    store_save();
+    wire_mode(chan, "-b", "*!*@*");
+    apply_mlock(rec, chan);
+    if (rec_bool(rec, "topiclock") && rec_str(rec, "topic")[0]) wire_topic(chan, rec_str(rec, "topic"));
+    if (!sits(rec)) wire_part(chan);
+}
+
+/* Suspensions whose time is up. */
+static void suspend_sweep(void) {
+    static time_t last;
+    time_t now = time(NULL);
+    if (now - last < 5) return;
+    last = now;
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_store) {
+        cJSON *s = cJSON_IsObject(rec) ? suspension(rec) : NULL;
+        double until = s ? rec_num(s, "until") : 0;
+        if (until <= 0 || until > (double)now) continue;
+        reopen(rec);
+        log_info("chanserv", "%s: its suspension is over", rec_str(rec, "name"));
     }
 }
 
-static void finish_claim(const char *user, const char *host, const char *account, int ident_confirmed) {
-    const char *from_nick = g_pending_claim.nick;
-    const char *chan = g_pending_claim.chan;
+static void cmd_staff(const char *from_nick, const char *verb, char *args) {
+    if (!ns_is_admin_account(g_from_account)) { reply(from_nick, "Permission denied -- that needs a services admin account ([nickserv] admins)"); return; }
+    char *save = NULL, m[500];
+    char *chan = strtok_r(args, " ", &save), *a = strtok_r(NULL, " ", &save);
+    int suspend = strcasecmp(verb, "SUSPEND") == 0, transfer = strcasecmp(verb, "FTRANSFER") == 0, noexpire = strcasecmp(verb, "NOEXPIRE") == 0;
+    if (!chan || (transfer && !a) || (noexpire && (!a || (strcasecmp(a, "ON") && strcasecmp(a, "OFF"))))) {
+        snprintf(m, sizeof m, "Syntax: %s <#channel>%s", verb, suspend ? " [+time] [reason]" : transfer ? " <account>" : noexpire ? " ON|OFF" : "");
+        reply(from_nick, m);
+        return;
+    }
     cJSON *rec = store_get(chan);
-    if (!rec) { reply(from_nick, "That channel isn't registered."); return; } /* DROPped while the query was in flight */
-    const char *successor = rec_str(rec, "successor");
-    if (!successor[0]) { reply(from_nick, "That channel has no designated successor."); return; }
-    if (any_identified(chan)) { reply(from_nick, "That channel still has an identified founder -- CLAIM refused."); return; }
-    /* entry_matches (not irc_mask_match directly): handles both a
-     * nick!user@host glob AND the "=account" form the same way ACCESS/AKICK
-     * do -- a "=account" successor went through irc_mask_match before,
-     * which doesn't know that syntax, so it could never match anything. */
-    if (!entry_matches(successor, from_nick, user, host, account, ident_confirmed)) {
-        reply(from_nick, "Your current connection doesn't match the designated successor mask.");
-        return;
+    if (!rec) { reply(from_nick, "That channel isn't registered."); return; }
+    char name[128];
+    snprintf(name, sizeof name, "%s", rec_str(rec, "name"));
+    if (suspend) {
+        long secs = svc_duration(a);
+        char reason[201];
+        snprintf(reason, sizeof reason, "%s%s%s", !a || secs ? "" : a, a && !secs && save && *save ? " " : "", save ? save : "");
+        cJSON *s = cJSON_CreateObject();
+        cJSON_AddStringToObject(s, "by", from_nick);
+        cJSON_AddStringToObject(s, "reason", reason);
+        cJSON_AddNumberToObject(s, "at", (double)time(NULL));
+        if (secs) cJSON_AddNumberToObject(s, "until", (double)time(NULL) + (double)secs);
+        cJSON_DeleteItemFromObjectCaseSensitive(rec, "suspended"); /* again = a new time or reason */
+        cJSON_AddItemToObject(rec, "suspended", s);
+        clear_identified_chan(name);
+        granted_clear_chan(name);
+        store_save();
+        hold_closed(name);
+        char t[400];
+        suspension_text(s, t, sizeof t);
+        snprintf(m, sizeof m, "%s is closed. %s", name, t);
+    } else if (strcasecmp(verb, "UNSUSPEND") == 0) {
+        if (!suspension(rec)) { reply(from_nick, "That channel is not suspended."); return; }
+        reopen(rec);
+        snprintf(m, sizeof m, "%s is open again", name);
+    } else if (strcasecmp(verb, "FDROP") == 0) {
+        unregister(rec, name);
+        snprintf(m, sizeof m, "%s is no longer registered", name);
+    } else if (noexpire) {
+        int on = strcasecmp(a, "ON") == 0;
+        rec_set_bool(rec, "noexpire", on);
+        store_save();
+        snprintf(m, sizeof m, "%s %s", name, on ? "never expires now" : "expires like any other channel now");
+    } else {
+        char to[64], was[64];
+        snprintf(to, sizeof to, "%s", a + (a[0] == '='));
+        if (resolve_account(from_nick, to, sizeof to) != 0) return;
+        snprintf(was, sizeof was, "%s", rec_str(rec, "founder"));
+        hand_over(rec, to, "network staff");
+        snprintf(m, sizeof m, "%s belongs to %s now%s%s. The channel password and the successor are cleared; the access list stays", name, to,
+                 was[0] ? ", it was " : "", was);
     }
-    char hash[256];
-    if (crypto_hash_password(g_pending_claim.new_password, hash, sizeof hash) != 0) {
-        reply(from_nick, "Internal error hashing password -- try again.");
-        return;
-    }
-    rec_set_str(rec, "pw_hash", hash);
-    rec_set_str(rec, "successor", "");
-    store_save();
-    mark_identified(chan, from_nick);
-    { char fm[3] = {'+', g_cfg.founder_mode, '\0'}; wire_mode(chan, fm, from_nick); }
-    char msg[300]; snprintf(msg, sizeof msg, "You are now founder of %s -- SETPASS/ACCESS as needed", chan);
-    reply(from_nick, msg);
-    log_info("chanserv", "%s claimed founder of %s via SUCCESSOR", from_nick, chan);
+    reply(from_nick, m);
+    audit(from_nick, name, "%s: %s", verb, m);
 }
 
 /* "+ntk-s secretkey" style MLOCK. A spec without a leading sign means "+". Parameters for the ON parameter modes
@@ -1839,7 +2078,10 @@ static void cmd_set(const char *from_nick, char *args) {
         reply(from_nick, "FOUNDER must be an account name (or - to clear it)");
         return;
     }
-    if (strcmp(optlower, "founder") == 0 && value[0] && strcmp(value, "-") != 0 && resolve_account(from_nick, value, sizeof value) != 0) return;
+    if (strcmp(optlower, "founder") == 0 && value[0] && strcmp(value, "-") != 0) {
+        if (resolve_account(from_nick, value, sizeof value) != 0) return;
+        if (strcasecmp(value, rec_str(rec, "founder")) != 0 && at_channel_limit(value)) { reply(from_nick, "That account already founded the most channels allowed here."); return; }
+    }
     char msg[350];
     if (strcmp(optlower, "mlock") == 0) {
         rec_set_str(rec, "mlock", on);
@@ -1862,6 +2104,7 @@ static void cmd_set(const char *from_nick, char *args) {
         store_save();
         snprintf(msg, sizeof msg, "%s for %s is now %s", option, chan, flag_val ? "ON" : "OFF");
         reply(from_nick, msg);
+        audit(from_nick, chan, "SET %s %s", optlower, flag_val ? "ON" : "OFF");
         return;
     } else if (strcmp(optlower, "founder") == 0) {
         rec_set_str(rec, "founder", strcmp(value, "-") == 0 ? "" : value);
@@ -1869,6 +2112,7 @@ static void cmd_set(const char *from_nick, char *args) {
         wire_svcmembers(chan);
         snprintf(msg, sizeof msg, value[0] && strcmp(value, "-") != 0 ? "Founder account for %s is now %s (no password needed while logged in as it)" : "Founder account for %s cleared", chan, value);
         reply(from_nick, msg);
+        audit(from_nick, chan, "SET founder %s", value[0] ? value : "-");
         return;
     } else {
         rec_set_str(rec, optlower, value);
@@ -1877,13 +2121,20 @@ static void cmd_set(const char *from_nick, char *args) {
     if (value[0]) snprintf(msg, sizeof msg, "%s for %s is now: '%s'", option, chan, value);
     else snprintf(msg, sizeof msg, "%s for %s cleared", option, chan);
     reply(from_nick, msg);
+    if (strcmp(optlower, "mlock") == 0) { /* the letters only: never its +k key */
+        char ml[100];
+        mlock_letters(rec, ml, sizeof ml);
+        audit(from_nick, chan, "SET mlock %s", ml[0] ? ml : "cleared");
+    } else audit(from_nick, chan, "SET %s %s", optlower, value);
 }
 
-/* LIST [pattern]: registered channels (PRIVATE ones only to their founder account). */
+/* LIST [pattern]: registered channels (PRIVATE ones only to their founder account). For services admins all of them, and LIST
+ * <pattern> SUSPENDED|NOEXPIRE only those. */
 static void cmd_list_channels(const char *from_nick, char *args) {
     char *save = NULL;
-    char *pat = strtok_r(args, " ", &save);
-    int shown = 0, hidden = 0;
+    char *pat = strtok_r(args, " ", &save), *only = strtok_r(NULL, " ", &save);
+    int shown = 0, hidden = 0, staff = ns_is_admin_account(g_from_account);
+    if (staff && only && strcasecmp(only, "SUSPENDED") && strcasecmp(only, "NOEXPIRE")) { reply(from_nick, "Syntax: LIST [pattern] [SUSPENDED|NOEXPIRE]"); return; }
     cJSON *rec;
     cJSON_ArrayForEach(rec, g_store) {
         if (!cJSON_IsObject(rec)) continue;
@@ -1891,11 +2142,13 @@ static void cmd_list_channels(const char *from_nick, char *args) {
         if (!name[0] || (pat && !irc_glob_match(pat, name))) continue;
         const char *fa = rec_str(rec, "founder");
         int mine = (fa[0] && g_from_account[0] && strcasecmp(fa, g_from_account) == 0) || is_identified(name, from_nick);
-        if (rec_bool(rec, "private") && !mine) { hidden++; continue; }
+        int susp = suspension(rec) != NULL, keep = rec_bool(rec, "noexpire");
+        if (staff && only && !(strcasecmp(only, "SUSPENDED") == 0 ? susp : keep)) continue;
+        if (rec_bool(rec, "private") && !mine && !staff) { hidden++; continue; }
         if (shown >= 50) { reply(from_nick, "(more channels match -- narrow the pattern)"); break; }
         char m[400];
         const char *desc = rec_str(rec, "desc");
-        snprintf(m, sizeof m, "  %s%s%s", name, desc[0] ? " -- " : "", desc);
+        snprintf(m, sizeof m, "  %s%s%s%s%s", name, susp ? " [suspended]" : "", staff && keep ? " [noexpire]" : "", desc[0] ? " -- " : "", desc);
         reply(from_nick, m);
         shown++;
     }
@@ -1910,7 +2163,7 @@ static void cmd_list_channels(const char *from_nick, char *args) {
  * this way too, with nobody to answer (nick "") and the ranks they leave alone (`spare`: CS_SPARE_*).
  * ponytail: 32 slots, the oldest is overwritten; an unanswered request ages out after 30s (as g_topic_pend) */
 #define MEMBER_PEND 32
-static struct { char chan[128], nick[64], target[64], mode[4], reason[300]; int spare, fantasy; time_t at; } g_member_pend[MEMBER_PEND];
+static struct { char chan[128], nick[64], account[64], target[64], mode[4], reason[300]; int spare, fantasy; time_t at; } g_member_pend[MEMBER_PEND];
 static unsigned g_member_pend_next;
 
 static void act_on_member(const char *from_nick, const char *chan, const char *target, const char *mode, const char *reason) {
@@ -1921,6 +2174,7 @@ static void act_on_member(const char *from_nick, const char *chan, const char *t
     g_member_pend[k].fantasy = g_fantasy[0] != '\0';
     snprintf(g_member_pend[k].chan, sizeof g_member_pend[k].chan, "%s", chan);
     snprintf(g_member_pend[k].nick, sizeof g_member_pend[k].nick, "%s", from_nick);
+    snprintf(g_member_pend[k].account, sizeof g_member_pend[k].account, "%s", g_from_account);
     snprintf(g_member_pend[k].target, sizeof g_member_pend[k].target, "%s", target);
     snprintf(g_member_pend[k].mode, sizeof g_member_pend[k].mode, "%s", mode);
     snprintf(g_member_pend[k].reason, sizeof g_member_pend[k].reason, "%s", reason);
@@ -1972,7 +2226,12 @@ static int member_pending_done(const irc_message_t *msg) {
             } else if (mode[0]) { wire_mode(chan, mode, nick); snprintf(m, sizeof m, "%s: %s %s", chan, mode, nick); }
             else snprintf(m, sizeof m, "Kicked %s from %s", nick, chan);
             if (!mode[0] || mode[0] == 'b') wire_kick(chan, nick, g_member_pend[k].reason);
-            if (who[0]) reply_seen(who, m);
+            if (who[0]) {
+                reply_seen(who, m);
+                snprintf(g_from_account, sizeof g_from_account, "%s", g_member_pend[k].account);
+                audit(who, chan, "%s%s%s", m, g_member_pend[k].reason[0] ? ": " : "", g_member_pend[k].reason);
+                g_from_account[0] = '\0';
+            }
         }
         g_fantasy[0] = '\0';
         return 1;
@@ -2030,6 +2289,12 @@ static void cmd_svc_unban(const char *from_nick, char *args) {
     wire_unban(chan, target);
     snprintf(msg, sizeof msg, "Removed any ban matching %s on %s", target, chan);
     reply(from_nick, msg);
+    audit(from_nick, chan, "UNBAN %s", target);
+}
+
+/* The kick shows ChanServ or the channel's bot as the kicker, so the reason names who asked: "stop flooding (alice)". */
+static void kick_reason(char *out, size_t outsz, const char *text, const char *def, const char *from_nick) {
+    snprintf(out, outsz, "%.220s (%s)", text && *text ? text : def, from_nick);
 }
 
 static void cmd_svc_kick(const char *from_nick, char *args) {
@@ -2042,8 +2307,8 @@ static void cmd_svc_kick(const char *from_nick, char *args) {
     cJSON *rec = authorize(from_nick, chan, save, 'h', &got);
     if (!rec || protected_target(from_nick, rec, got, target)) return;
     char reason[300];
-    snprintf(reason, sizeof reason, "%s", save ? save : "");
-    act_on_member(from_nick, chan, target, "", reason[0] ? reason : "Kicked");
+    kick_reason(reason, sizeof reason, save, "Kicked", from_nick);
+    act_on_member(from_nick, chan, target, "", reason);
 }
 
 /* BAN <#channel> <nick|mask> [reason] [password]: someone in the channel is banned by the host everyone sees, and kicked; a
@@ -2066,11 +2331,12 @@ static void cmd_svc_ban(const char *from_nick, char *args) {
         wire_mode(chan, "+b", ban);
         snprintf(m, sizeof m, "Banned %s from %s (a mask bans, it doesn't kick who is already in)", ban, chan);
         reply_seen(from_nick, m);
+        audit(from_nick, chan, "BAN %s", ban);
         return;
     }
     if (protected_target(from_nick, rec, got, target)) return;
     char reason[300];
-    snprintf(reason, sizeof reason, "%s", save && *save ? save : "Banned");
+    kick_reason(reason, sizeof reason, save, "Banned", from_nick);
     act_on_member(from_nick, chan, target, "b", reason);
 }
 
@@ -2094,6 +2360,7 @@ static void cmd_svc_topic(const char *from_nick, char *args, const char *verb, i
     if (op != TOP_SET && (!topic[0] || (op == TOP_SWAP && (topic[0] == ':' || !strchr(topic, ':'))))) {
         snprintf(err, sizeof err, "Syntax: %s <#channel> %s [password]", verb, syn); reply(from_nick, err); return;
     }
+    audit(from_nick, chan, "%s %s", verb, topic);
     if (op == TOP_SET) {
         wire_topic(chan, topic);
         char msg[300]; snprintf(msg, sizeof msg, topic[0] ? "Topic set on %s" : "Topic cleared on %s", chan);
@@ -2243,14 +2510,16 @@ static const svc_help_t CS_HELP[] = {
      "  q  + SET (not FOUNDER), JOIN/PART, OWNER yourself, ADMIN others\n"
      "  founder  DROP, SETPASS, SET FOUNDER, SUCCESSOR, OWNER others\n"
      "KICK, BAN and taking a rank away never work on someone at or above your own level (the founder can act on anyone).\n"
-     "The channel password still works for everything; IDENTIFY with it counts as founder until you quit.", 0},
+     "The channel password still works for everything; IDENTIFY with it counts as founder until you quit.\n"
+     "Kicks and bans carry the nick of whoever asked for them, and the services log keeps who changed what.", 0},
     {"REGISTER", "register a channel you op",
      "Syntax: REGISTER #channel <password>\n"
-     "Registers a channel you hold ops (@) in, so it is yours even when everyone leaves. The password is the\n"
-     "channel's founder password -- keep it safe, it is the master key. If you are logged in to NickServ, your\n"
-     "account also becomes the founder, so you never need the password yourself.\n"
+     "Registers a channel you hold ops (@) in, so it is yours even when everyone leaves. Log in to NickServ\n"
+     "first: your account becomes the founder, so you never need the password yourself. The password is the\n"
+     "channel's master key -- keep it safe, whoever has it is founder too.\n"
      "How to: /join #mychan (an empty channel makes you its op), then REGISTER it. Afterwards the channel\n"
      "shows +r, you are opped on join, and ACCESS, AKICK, MLOCK and the rest are yours to set up.\n"
+     "An account can found a limited number of channels; DROP one you no longer use.\n"
      "\"You must be a channel operator there\" means someone else holds the channel: ask them to op you.\n"
      "Example: /msg ChanServ REGISTER #mychan s3cretpass", 0},
     {"IDENTIFY", "become founder for this session",
@@ -2306,7 +2575,7 @@ static const svc_help_t CS_HELP[] = {
      "always required, so a nick alone never matches. =account matches a NickServ account instead: use it when\n"
      "host masking is on, since a cloaked host changes and a hostmask can stop matching. !group matches every\n"
      "member of a GroupServ group (HELP in GroupServ): manage a team once, use it in many channels. You can only\n"
-     "add or remove levels below your own (level a and up). LIST needs level v.\n"
+     "add or remove levels below your own (level a and up). LIST needs level v; it shows who added each, and when.\n"
      "NOAUTO, for an =account or !group: they join without the mode and take it when they need it (OP #channel,\n"
      "HALFOP #channel ...). If another entry matches them too, that one still gives its own mode on join.\n"
      "To change an entry, ADD it again with or without NOAUTO.\n"
@@ -2317,21 +2586,23 @@ static const svc_help_t CS_HELP[] = {
      "          /msg ChanServ ACCESS #mychan DEL =alice\n"
      "          /msg ChanServ ACCESS #mychan LIST", 0},
     {"AKICK|AKICK ADD|AKICK DEL|AKICK LIST", "auto-kick and ban on join",
-     "Syntax: AKICK #channel ADD <mask> [password]\n"
+     "Syntax: AKICK #channel ADD <mask> [reason] [password]\n"
      "        AKICK #channel DEL <mask> [password]\n"
      "        AKICK #channel LIST [password]\n"
      "Anyone matching <mask> is banned and kicked when they join. Same mask forms as ACCESS (but not a !group);\n"
-     "=account is the one that still holds when someone's host or cloak changes. ADD and DEL need level o, LIST v.\n"
-     "Examples: /msg ChanServ AKICK #mychan ADD =spammer\n"
+     "=account is the one that still holds when someone's host or cloak changes. They see the reason when they are\n"
+     "kicked; ADD the same mask again to change it. LIST also shows who added each, and when. ADD and DEL need\n"
+     "level o, LIST v.\n"
+     "Examples: /msg ChanServ AKICK #mychan ADD =spammer advertising in private\n"
      "          /msg ChanServ AKICK #mychan ADD *!*@203.0.113.*\n"
      "          /msg ChanServ AKICK #mychan DEL =spammer", 0},
-    {"SUCCESSOR|SUCCESSOR SET|SUCCESSOR CLAIM", "who may take over the channel (founder)",
-     "Syntax: SUCCESSOR #channel SET <mask> [password]\n"
-     "        SUCCESSOR #channel CLAIM <new-password>\n"
-     "SET names who may take the channel over (founder only). CLAIM makes you founder with a new password;\n"
-     "it only works from a matching mask and while nobody is IDENTIFY'd as founder.\n"
-     "Examples: /msg ChanServ SUCCESSOR #mychan SET =bob\n"
-     "          /msg ChanServ SUCCESSOR #mychan CLAIM newpass123   (sent by bob)", 0},
+    {"SUCCESSOR|SUCCESSOR SET", "who gets the channel when your account is gone (founder)",
+     "Syntax: SUCCESSOR #channel SET <account|-> [password]\n"
+     "Names the NickServ account that becomes founder by itself if the founder's account is ever dropped or\n"
+     "expires. Until then it gives them nothing: being offline, however long, doesn't pass the channel on. The old\n"
+     "channel password stops working then, and the new founder gets a memo. - clears it. To hand the channel over\n"
+     "now, use SET FOUNDER. Founder only.\n"
+     "Example: /msg ChanServ SUCCESSOR #mychan SET bob", 0},
     {"SET MLOCK|MLOCK", "lock channel modes on or off",
      "Syntax: SET #channel MLOCK <+modes-modes [params]> [password]\n"
      "ChanServ puts back any locked mode that gets changed. k l f j L take their parameters in order; no sign\n"
@@ -2377,7 +2648,8 @@ static const svc_help_t CS_HELP[] = {
      "          /msg ChanServ UNBAN #mychan bob", 0},
     {"KICK", "kick someone out",
      "Syntax: KICK #channel <nick> [reason] [password]\n"
-     "Kicks nick, who must be below your level. Needs level h. To keep someone out for good, AKICK them.\n"
+     "Kicks nick, who must be below your level. Your nick is added to the reason. Needs level h. To keep someone\n"
+     "out for good, AKICK them.\n"
      "Example: /msg ChanServ KICK #mychan troll stop flooding", 0},
     {"BAN", "ban someone and kick them",
      "Syntax: BAN #channel <nick|mask> [reason] [password]\n"
@@ -2403,13 +2675,42 @@ static const svc_help_t CS_HELP[] = {
      "Examples: /msg ChanServ HELP ACCESS\n"
      "          /msg ChanServ HELP SET MLOCK\n"
      "          /msg ChanServ HELP SET", 0},
+    {"SUSPEND", "(admin) close a channel",
+     "Syntax: SUSPEND #channel [+time] [reason]\n"
+     "Closes a registered channel: everyone is kicked, nobody can join, and its founder and access list can't use\n"
+     "ChanServ on it. It stays registered, so nobody else can take it, and doesn't expire. With a time (+12h, +30d) it\n"
+     "opens again by itself. SUSPEND it again to change the time or the reason, which everyone can see in INFO.\n"
+     "Example: /msg ChanServ SUSPEND #warez +30d illegal downloads", 1},
+    {"UNSUSPEND", "(admin) open a suspended channel again",
+     "Syntax: UNSUSPEND #channel\n"
+     "Example: /msg ChanServ UNSUSPEND #warez", 1},
+    {"FTRANSFER", "(admin) give a channel to another account",
+     "Syntax: FTRANSFER #channel <account>\n"
+     "Makes the account the founder without the channel's password, for a channel whose founder is gone or whose\n"
+     "password was stolen. The old password stops working and the successor is cleared; the access list stays, so\n"
+     "the new founder should look through it. They get a memo.\n"
+     "Example: /msg ChanServ FTRANSFER #oldchan alice", 1},
+    {"FDROP", "(admin) unregister a channel",
+     "Syntax: FDROP #channel\n"
+     "Unregisters a channel without its password. Cannot be undone, and anyone can register it again: to keep it\n"
+     "closed, SUSPEND it.\n"
+     "Example: /msg ChanServ FDROP #oldchan", 1},
+    {"NOEXPIRE", "(admin) keep a channel from expiring",
+     "Syntax: NOEXPIRE #channel ON|OFF\n"
+     "With [chanserv] expire_days set, a channel nobody on its access list uses for that long is dropped. ON keeps\n"
+     "this one forever.\n"
+     "Example: /msg ChanServ NOEXPIRE #help ON", 1},
+    {"LIST SUSPENDED|LIST NOEXPIRE", "(admin) only the suspended, or the never expiring, channels",
+     "Syntax: LIST <pattern> SUSPENDED|NOEXPIRE\n"
+     "For services admins LIST shows PRIVATE channels too.\n"
+     "Example: /msg ChanServ LIST * SUSPENDED", 1},
 };
 
 static void cmd_help(const char *from_nick, char *args) {
     svc_help("ChanServ", "  ChanServ keeps registered channels yours: founder, access list (auto-op/voice), bans and locks.\n"
              "  Logged in to NickServ? Your account's access level decides what you may do (HELP LEVELS);\n"
              "  [password] is the channel password, needed only without that. New here? HELP REGISTER.",
-             CS_HELP, sizeof CS_HELP / sizeof *CS_HELP, args, 0, reply, from_nick);
+             CS_HELP, sizeof CS_HELP / sizeof *CS_HELP, args, ns_is_admin_account(g_from_account), reply, from_nick);
 }
 
 #define CTCP_DELIM '\x01'
@@ -2457,7 +2758,7 @@ static void dispatch_privmsg(const char *from_nick, const char *from_prefix, con
     else if (strcasecmp(verb, "INFO") == 0) cmd_info(from_nick, rest);
     else if (strcasecmp(verb, "ACCESS") == 0) cmd_access(from_nick, rest);
     else if (strcasecmp(verb, "AKICK") == 0) cmd_akick(from_nick, rest);
-    else if (strcasecmp(verb, "SUCCESSOR") == 0) cmd_successor(from_nick, from_prefix, rest);
+    else if (strcasecmp(verb, "SUCCESSOR") == 0) cmd_successor(from_nick, rest);
     else if (strcasecmp(verb, "SET") == 0) cmd_set(from_nick, rest);
     else if (strcasecmp(verb, "LIST") == 0) cmd_list_channels(from_nick, rest);
     else if (strcasecmp(verb, "OWNER") == 0) cmd_chanmode_one(from_nick, rest, "OWNER", '+', 'q');
@@ -2479,6 +2780,8 @@ static void dispatch_privmsg(const char *from_nick, const char *from_prefix, con
     else if (strcasecmp(verb, "TOPICPREPEND") == 0) cmd_svc_topic(from_nick, rest, "TOPICPREPEND", TOP_PREPEND);
     else if (strcasecmp(verb, "TOPICSWAP") == 0) cmd_svc_topic(from_nick, rest, "TOPICSWAP", TOP_SWAP);
     else if (strcasecmp(verb, "HELP") == 0) cmd_help(from_nick, rest);
+    else if (!strcasecmp(verb, "SUSPEND") || !strcasecmp(verb, "UNSUSPEND") || !strcasecmp(verb, "FDROP") || !strcasecmp(verb, "FTRANSFER") || !strcasecmp(verb, "NOEXPIRE"))
+        cmd_staff(from_nick, verb, rest);
     else reply(from_nick, "Unknown command. Try HELP.");
 }
 
@@ -2513,6 +2816,30 @@ void cs_fantasy(const char *chan, const char *nick, const char *account, const c
     g_from_account[0] = g_fantasy[0] = '\0';
 }
 
+/* Kept out by the AKICK list? Then banned and kicked: 1. The ban comes first, or a client could JOIN / get kicked / JOIN again as
+ * fast as the server's flood limits let it. */
+static int akicked(cJSON *rec, const char *chan, const char *nick, const char *user, const char *host, const char *account, int ident_confirmed) {
+    char ban[300], why[AKICK_REASON + 60];
+    const char *entry = akick_matches(rec, nick, user, host, account, ident_confirmed, ban, sizeof ban);
+    if (!entry) return 0;
+    const char *reason = rec_str(entry_info(rec, "akick", entry), "reason");
+    snprintf(why, sizeof why, "Banned from this channel (AKICK)%s%s", reason[0] ? ": " : "", reason);
+    wire_mode(chan, "+b", ban);
+    wire_kick(chan, nick, why);
+    return 1;
+}
+
+/* A suspended channel lets nobody in but services admins (who may look at it). 1 = it is one, and this member is dealt with. */
+static int suspended_kick(cJSON *rec, const char *chan, const char *nick, const char *account) {
+    cJSON *s = suspension(rec);
+    if (!s) return 0;
+    if (ns_is_admin_account(account)) return 1;
+    char why[300];
+    snprintf(why, sizeof why, "This channel is suspended%s%.200s", rec_str(s, "reason")[0] ? ": " : "", rec_str(s, "reason"));
+    wire_kick(chan, nick, why);
+    return 1;
+}
+
 /* --- SVCJOIN: someone joined a channel ChanServ is sitting in (GUARD) --
  * apply AKICK, an ENTRYMSG notice, or an ACCESS auto-op/halfop/voice. --- */
 static void handle_svcjoin(irc_message_t *msg) {
@@ -2525,16 +2852,7 @@ static void handle_svcjoin(irc_message_t *msg) {
     int ident_confirmed = msg->nparams >= 6 && msg->params[5][0] == '1';
     cJSON *rec = store_get(chan);
     if (!rec) return;
-
-    char ban[300];
-    if (akick_matches(rec, nick, user, host, account, ident_confirmed, ban, sizeof ban)) {
-        /* Set the ban before the KICK, not just the kick alone -- AKICK
-         * with no ban meant a client could JOIN/get-kicked/JOIN again as
-         * fast as the server's flood limits allowed, forever. */
-        wire_mode(chan, "+b", ban);
-        wire_kick(chan, nick, "Banned from this channel (AKICK)");
-        return;
-    }
+    if (suspended_kick(rec, chan, nick, account) || akicked(rec, chan, nick, user, host, account, ident_confirmed)) return;
     /* The founder's account is recognised on join: no password, no IDENTIFY. */
     const char *fa = rec_str(rec, "founder");
     int is_founder = fa[0] && account[0] && account[0] != '*' && strcasecmp(fa, account) == 0;
@@ -2549,6 +2867,7 @@ static void handle_svcjoin(irc_message_t *msg) {
         wire_kick(chan, nick, "This channel is restricted to its access list");
         return;
     }
+    if (is_founder || level[0] || is_identified(chan, nick)) touch_last_used(rec);
     const char *entrymsg = rec_str(rec, "entrymsg");
     if (entrymsg[0]) {
         char prefix[320];
@@ -2593,9 +2912,7 @@ static int judge_incarnation(cJSON *rec, const char *chan, long ts, int hint, in
     g_inc.ts = ts;
     g_inc.takeover = takeover;
     if (takeover) {
-        char line[300];
-        irc_build(line, sizeof line, NULL, 0, NULL, "SVCRESET", (const char *[]){chan}, 1, NULL);
-        queue_line(line);
+        wire_svcreset(chan);
         if (restore) apply_mlock(rec, chan); /* SVCRESET never touches +r */
         const char *locked = rec_str(rec, "topic");
         if (rec_bool(rec, "topiclock") && locked[0]) wire_topic(chan, locked);
@@ -2616,6 +2933,7 @@ static void handle_svcnew(irc_message_t *msg) {
     const char *chan = msg->params[0];
     cJSON *rec = store_get(chan);
     if (!rec) return;
+    if (suspension(rec)) { hold_closed(chan); return; }
     /* SVCNEW <chan> [<TS> <hint>] -- an older hub sends the name alone: treat it as new, as it always was */
     judge_incarnation(rec, chan, msg->nparams >= 3 ? atol(msg->params[1]) : 0, msg->nparams >= 3 ? msg->params[2][0] == '1' : 1, 0);
     if (sits(rec)) wire_join(chan);
@@ -2643,22 +2961,19 @@ static void enforce_member(irc_message_t *msg, int takeover) {
     int ident_confirmed = msg->params[5][0] == '1';
     cJSON *rec = store_get(chan);
     if (!rec || is_ours(rec, nick)) return;
-    char ban[300];
-    if (akick_matches(rec, nick, user, host, account, ident_confirmed, ban, sizeof ban)) {
-        wire_mode(chan, "+b", ban);
-        wire_kick(chan, nick, "Banned from this channel (AKICK)");
-        return;
-    }
+    if (suspended_kick(rec, chan, nick, account) || akicked(rec, chan, nick, user, host, account, ident_confirmed)) return;
     const char *fa = rec_str(rec, "founder");
     if (fa[0] && account[0] && account[0] != '*' && strcasecmp(fa, account) == 0) {
         if (ns_autoop(account) && !strchr(ranks, g_cfg.founder_mode)) { char fm[3] = {'+', g_cfg.founder_mode, '\0'}; wire_mode(chan, fm, nick); }
         mark_identified(chan, nick);
         granted_mark(chan, nick);
+        touch_last_used(rec);
         return;
     }
-    if (is_identified(chan, nick)) return; /* IDENTIFY'd with the channel password: founder-equivalent */
+    if (is_identified(chan, nick)) { touch_last_used(rec); return; } /* IDENTIFY'd with the channel password: founder-equivalent */
     char autolvl;
     const char *level = access_level_for(rec, nick, user, host, account, ident_confirmed, &autolvl);
+    if (level[0]) touch_last_used(rec);
     int allowed = level[0] ? access_level_rank(level) : -1;
     int was_granted = granted_has(chan, nick);
     int secure = takeover || rec_bool(rec, "secureops");
@@ -2859,6 +3174,7 @@ static void guard_join_all(void) {
         const char *chan = rec_str(entry, "name");
         if (!chan[0]) chan = entry->string ? entry->string : ""; /* fall back to the store key */
         if (!chan[0]) continue;
+        if (suspension(entry)) { hold_closed(chan); continue; }
         if (sits(entry)) {
             wire_join(chan);
             /* TOPICLOCK: same reasoning as +r/MLOCK below -- the ircd's live
@@ -3070,14 +3386,6 @@ static void process_line(char *line) {
         else reply(g_pending_register.nick, "You must be a channel operator there to register it.");
         return;
     }
-    if (strcasecmp(msg.command, "WHOISUSERREPLY") == 0) {
-        if (msg.nparams < 5 || !g_pending_claim.active) return;
-        if (strcasecmp(msg.params[0], g_pending_claim.nick) != 0) return;
-        g_pending_claim.active = 0;
-        if (strcmp(msg.params[1], "*") == 0) { reply(g_pending_claim.nick, "You're not online anymore."); return; }
-        finish_claim(msg.params[1], msg.params[2], msg.params[3], msg.params[4][0] == '1');
-        return;
-    }
 }
 
 static int run_session(void) {
@@ -3096,10 +3404,10 @@ static int run_session(void) {
     g_sbuf_len = 0;
     /* Likewise, "who's identified" can't survive a lost link: any QUIT/NICK
      * that happened while disconnected was never seen, so a stale entry
-     * could wrongly block (or, worse, a stale nick given to someone else
-     * could wrongly satisfy) a SUCCESSOR CLAIM after reconnecting. */
+     * could make whoever took that nick since then founder. */
     g_n_identified = 0;
     g_n_granted = 0;
+    g_expire_asked = 0; /* its answer went with the old link: ask again */
     memset(&g_inc, 0, sizeof g_inc);
     g_last_activity = time(NULL);
     log_info("services", "session established as '%s'%s", g_cfg.nick, ns_enabled() ? " + NickServ" : "");
@@ -3148,6 +3456,7 @@ static int run_session(void) {
         }
         if (g_sbuf_len > 0) flush_sbuf();
         expire_sweep();
+        suspend_sweep();
         store_flush();
         ns_tick();
         gs_tick();
@@ -3157,10 +3466,6 @@ static int run_session(void) {
         if (g_pending_register.active && difftime(time(NULL), g_pending_register.sent_at) > 5) {
             g_pending_register.active = 0;
             reply(g_pending_register.nick, "Timed out waiting for the server -- try REGISTER again.");
-        }
-        if (g_pending_claim.active && difftime(time(NULL), g_pending_claim.sent_at) > 5) {
-            g_pending_claim.active = 0;
-            reply(g_pending_claim.nick, "Timed out waiting for the server -- try CLAIM again.");
         }
         if (difftime(time(NULL), g_last_activity) > 240) break; /* link keepalive timeout */
     }

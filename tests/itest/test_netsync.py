@@ -265,6 +265,7 @@ def test_chanserv_serves_users_on_other_servers():
     n.start()
     try:
         far = n.client("b", "farfounder")  # lives on the leaf, ChanServ is on the hub
+        far.say("PRIVMSG NickServ :REGISTER founderpw", 1.2)  # REGISTER needs an account
         far.say("JOIN #svc", 0.5)
         r = []
         far.send("PRIVMSG ChanServ :REGISTER #svc farpass1")

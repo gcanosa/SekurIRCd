@@ -95,29 +95,41 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 
 <h2 id="nickserv">NickServ</h2>
 <pre>[nickserv]
-#admins        = ["youraccount"]   # SUSPEND/UNSUSPEND/NOEXPIRE/ACTIVATE/FDROP/SASET PASSWORD, full INFO
+#admins        = ["youraccount"]   # LIST/SUSPEND/NOTE/NOEXPIRE/ACTIVATE/FDROP/SASET, full INFO; ChanServ's staff commands
 #expire_days   = 0                 # drop accounts nobody logged in to for this long (0 = never); admins, [[opers]],
                                    # suspended and NOEXPIRE accounts never expire; their channels lose them as founder/access
 #expire_warn_days = 0              # mail the verified address this long before (email_command gets purpose "expire")
 #require_email = false             # REGISTER needs an email; the account works once VERIFY'd (needs email_command)
 #verify_window_hours = 24          # an unverified registration is dropped after this
-#enforce_nicks = false             # rename unidentified users of registered nicks...
+#enforce_nicks = false             # rename unidentified users of registered nicks (each account can choose: SET PROTECT)...
 #enforce_grace = 60                # ...after this many seconds
 #always_on     = true              # false = SET ALWAYS-ON is off on this network
 #always_on_expire_days = 30       # a detached always-on nick is kept this long (0 = never expires)
 #max_accounts  = 0                 # 0 = unlimited
+#max_accounts_per_email = 0        # accounts with the same email address (0 = unlimited)
+#max_logins    = 0                 # connections logged in to one account at the same time (0 = unlimited)
 #account_cloak = true              # a logged-in user with no chosen vhost shows account_cloak_format (false = usual cloak)
 #account_cloak_format = "users/{account}"   # {account}, {network}; a chosen vhost wins, VHOST DEFAULT goes back to it
 #email_command = "/usr/local/bin/send-verification"   # mails SET EMAIL / RESETPASS codes</pre>
 <pre>/msg NickServ REGISTER &lt;password&gt; [email]       # the account is named after your nick
 /msg NickServ IDENTIFY [account] &lt;password&gt;     # or log in with SASL while connecting
 /msg NickServ GHOST &lt;nick&gt;  |  REGAIN &lt;nick&gt;   # free your nick, on any server
-/msg NickServ SET PASSWORD &lt;old&gt; &lt;new&gt;  |  SET EMAIL &lt;address&gt;  |  SET AJOIN &lt;#chan,...&gt;|OFF  |  SET AUTOOP ON|OFF  |  SET GREET &lt;text&gt;|OFF  |  SET ALWAYS-ON ON|OFF  |  VHOST [&lt;host&gt;|DEFAULT|OFF]  |  VERIFY &lt;code&gt;
+/msg NickServ SET PASSWORD &lt;old&gt; &lt;new&gt;  |  SET EMAIL &lt;address&gt;  |  SET AJOIN &lt;#chan,...&gt;|OFF  |  SET AUTOOP ON|OFF  |  SET PROTECT ON|OFF  |  SET GREET &lt;text&gt;|OFF  |  SET ALWAYS-ON ON|OFF  |  VHOST [&lt;host&gt;|DEFAULT|OFF]  |  VERIFY &lt;code&gt;
 /msg NickServ RESETPASS &lt;account&gt;               # mails a code to the verified address
 /msg NickServ VERIFY [account] &lt;code&gt;          # confirms the email; with require_email, activates a new account and logs you in
-/msg NickServ GROUP  |  UNGROUP &lt;nick&gt;  |  CERT ADD|DEL|INFO  |  INFO [account]  |  DROP &lt;password&gt;
+/msg NickServ RESEND [account]                  # mails a new code when the first one never arrived (every 5 minutes at most)
+/msg NickServ GROUP  |  UNGROUP &lt;nick&gt;  |  SET ACCOUNTNAME &lt;grouped nick&gt;  |  INFO [account]  |  DROP &lt;password&gt;
+/msg NickServ CERT ADD [fingerprint]  |  CERT DEL [number]  |  CERT INFO   # up to 10 certificates for SASL EXTERNAL
 /msg NickServ LISTLOGINS  |  LISTCHANS          # your logged-in connections; channels you found or have =account access in
 /msg NickServ STATUS|ACC [nick]                 # 3 = logged in to the nick's account, 1 = not, 0 = offline/unregistered (for bots)</pre>
+<p><code>SET ACCOUNTNAME</code> renames the account to one of its grouped nicks. Its channels, access entries, groups and memos follow, and the old name
+  stays one of its nicks. Bans on <code>~a:oldname</code> and private chat history don't follow.</p>
+<p>For services admins:</p>
+<pre>/msg NickServ LIST &lt;pattern&gt; [SUSPENDED|NOEXPIRE|UNVERIFIED]   # by name, or by email and last host with an @ (*@example.org)
+/msg NickServ SUSPEND &lt;account&gt; [+7d] [reason]  |  UNSUSPEND &lt;account&gt;
+/msg NickServ NOTE &lt;account&gt; [ADD &lt;text&gt; | DEL &lt;number&gt;]        # notes for other admins; the owner doesn't see them
+/msg NickServ SASET PASSWORD &lt;account&gt; &lt;new&gt;  |  SASET EMAIL &lt;account&gt; &lt;address&gt;|OFF
+/msg NickServ ACTIVATE &lt;account&gt;  |  NOEXPIRE &lt;account&gt; ON|OFF  |  FDROP &lt;account&gt;</pre>
 
 <h2 id="memoserv">MemoServ</h2>
 <p>A memo is a message for a registered user that waits until they read it, whether or not they are online. The recipient gets a notice at once
@@ -216,7 +228,7 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 <h2 id="chanserv">ChanServ</h2>
 
 <h2>commands</h2>
-<pre>/msg ChanServ REGISTER #chan [password]            # you must be opped on #chan
+<pre>/msg ChanServ REGISTER #chan &lt;password&gt;            # logged in to NickServ, and opped on #chan
 /msg ChanServ IDENTIFY #chan [password]            # every new connection, to reclaim founder status
 /msg ChanServ DROP #chan [password]
 /msg ChanServ SETPASS #chan [old] &lt;new&gt;
@@ -229,9 +241,9 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 /msg ChanServ BAN #chan &lt;nick|mask&gt; [reason] [password]   # ban and kick (level h)
 /msg ChanServ INFO #chan
 /msg ChanServ ACCESS #chan ADD|DEL|LIST [&lt;mask&gt; &lt;v|h|o|a|q&gt; [NOAUTO]] [password]
-/msg ChanServ AKICK #chan ADD|DEL|LIST [&lt;mask&gt;] [password]
-/msg ChanServ SUCCESSOR #chan SET &lt;mask&gt; [password]
-/msg ChanServ SUCCESSOR #chan CLAIM &lt;new-password&gt;
+/msg ChanServ AKICK #chan ADD &lt;mask&gt; [reason] [password]
+/msg ChanServ AKICK #chan DEL|LIST [&lt;mask&gt;] [password]
+/msg ChanServ SUCCESSOR #chan SET &lt;account|-&gt; [password]
 /msg ChanServ SET #chan MLOCK|DESC|URL|ENTRYMSG ...
 /msg ChanServ SET #chan FOUNDER &lt;account|-&gt; [password]
 /msg ChanServ SET #chan PRIVATE|RESTRICTED|SECUREOPS ON|OFF [password]
@@ -247,6 +259,8 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 <tr><td><code>q</code></td><td>SET (except FOUNDER), JOIN/PART, OWNER yourself, ADMIN others, ACCESS up to <code>a</code></td></tr>
 <tr><td>founder</td><td>DROP, SETPASS, SET FOUNDER, SUCCESSOR, OWNER others, ACCESS up to <code>q</code></td></tr>
 </table>
+<p>A kick or ban ChanServ does for someone has their nick at the end of the reason, <code>AKICK LIST</code> and <code>ACCESS LIST</code> show who added
+  each entry and when, and the services log says who changed what.</p>
 <p>Protection: KICK and the DE* commands never work on someone whose access is at or above yours, so an <code>o</code> can't deop or kick
   the founder or an admin. The founder can act on anyone.</p>
 <p><b>Access without the mode on join.</b> <code>ACCESS #chan ADD =alice o NOAUTO</code> gives alice level <code>o</code>, but alice joins without
@@ -254,13 +268,32 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
   <code>=account</code> and <code>!group</code> entries; if another entry matches too, that one still gives its own mode. A user can do the same for
   themselves, in every channel, with <code>/msg NickServ SET AUTOOP OFF</code>.</p>
 <p>Hostmask ACCESS entries still give modes on join, but never command access: only an account does. If you type the channel password
-  anyway, ChanServ removes it before using the rest, so it never ends up in a topic or kick reason. A channel registered without an account has no founder
-  account until you run <code>SET #chan FOUNDER &lt;account&gt; &lt;password&gt;</code> once.</p>
+  anyway, ChanServ removes it before using the rest, so it never ends up in a topic or kick reason. An older channel registered without an account has no
+  founder account until you run <code>SET #chan FOUNDER &lt;account&gt; &lt;password&gt;</code> once.</p>
 <p>The password belongs to the channel record; anyone who knows it can IDENTIFY as founder. <code>IDENTIFY</code> lasts for the connection
   only and must be repeated after reconnecting. <code>/HELP</code> in ChanServ prints exact syntax for each command.</p>
 <p><code>FOUNDER</code> ties the channel to an account, recognised on join, which may use <code>*</code> as the password. <code>PRIVATE</code> hides the
   channel from ChanServ <code>LIST</code>, <code>RESTRICTED</code> kicks anyone not on the access list, and <code>SECUREOPS</code> (on for new registrations)
   checks every <code>+o</code> against the access level, so a <code>v</code> entry never covers <code>@</code>.</p>
+
+<h3 id="successor">successor</h3>
+<p>The <code>SUCCESSOR</code> is the account that becomes founder by itself when the founder's account is dropped or expires. Until then it can do nothing
+  with that: a founder who is only offline keeps the channel, however long. The old channel password stops working, the access list stays, and the new founder gets a memo.
+  A channel left with neither stays registered until it expires or staff hand it over.</p>
+
+<h3 id="staff">network staff</h3>
+<p>Services admins (<code>[nickserv] admins</code>) can do these on any registered channel, without its password:</p>
+<pre>/msg ChanServ SUSPEND #chan [+30d] [reason]        # closed: everyone is kicked, nobody gets in, its founder can't use ChanServ on it
+/msg ChanServ UNSUSPEND #chan
+/msg ChanServ FTRANSFER #chan &lt;account&gt;            # a new founder; the old password and the successor are cleared
+/msg ChanServ FDROP #chan                          # unregister it (anyone can register it again: SUSPEND keeps it closed)
+/msg ChanServ NOEXPIRE #chan ON|OFF
+/msg ChanServ LIST &lt;pattern&gt; [SUSPENDED|NOEXPIRE]  # PRIVATE channels too</pre>
+
+<h3 id="limits">limits and expiry</h3>
+<pre>[chanserv]
+#max_channels = 20    # channels one account can found (0 = unlimited; services admins have no limit)
+#expire_days  = 0     # drop a channel nobody on its access list joined, sat in or used for this long (0 = never)</pre>
 
 <h2 id="takeover">takeover protection</h2>
 <p>ChanServ remembers each registered channel's creation timestamp (TS), as Anope does. If the channel was recreated since ChanServ last saw it

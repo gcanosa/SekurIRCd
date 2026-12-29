@@ -69,13 +69,13 @@ const char *accounts_display_name(account_store_t *st, const char *name);
  * self-service /REGISTER. */
 long accounts_created_at(account_store_t *st, const char *name);
 
-/* Bind (fp non-empty) or clear (fp NULL or "") the SASL EXTERNAL certificate
- * fingerprint -- hex-encoded SHA-256 of the DER certificate, see cmd_reg.c's
- * peer_cert_fingerprint() -- on `name`. No-op if `name` isn't registered. */
-void accounts_set_fingerprint(account_store_t *st, const char *name, const char *fp);
-/* Hex fingerprint on file for `name`, or NULL if none/no such account. Valid
- * until the next mutation of the store. */
-const char *accounts_fingerprint(account_store_t *st, const char *name);
+/* The TLS client certificates SASL EXTERNAL logs in to `name`, by fingerprint (hex SHA-256 of the DER certificate, see cmd_reg.c's
+ * peer_cert_fingerprint()). The first is "cert_fp", the only one older versions know; the others are in "cert_fps".
+ * add/del: 0, or -1 (no such account, already there or full / not there). cert_at(i): NULL past the end, valid until the next change. */
+#define ACCOUNT_MAX_CERTS 10
+int accounts_cert_add(account_store_t *st, const char *name, const char *fp);
+int accounts_cert_del(account_store_t *st, const char *name, const char *fp);
+const char *accounts_cert_at(account_store_t *st, const char *name, int i);
 /* Registered account name (as stored, not casefolded) whose fingerprint
  * matches `fp` case-insensitively, or NULL if none -- backs SASL EXTERNAL.
  * Valid until the next mutation of the store. */
@@ -87,6 +87,9 @@ const char *accounts_find_by_fingerprint(account_store_t *st, const char *fp);
 void accounts_set_hash(account_store_t *st, const char *name, const char *hash);
 /* Delete the account. 1 if it existed. */
 int accounts_drop(account_store_t *st, const char *name);
+/* Give the account another name, one of its grouped nicks; the old name becomes a grouped nick, so it stays theirs. 0, or -1 if
+ * `to` isn't grouped with it. Whoever stores account names must be told (nickserv.c's cmd_set_accountname). */
+int accounts_rename(account_store_t *st, const char *name, const char *to);
 
 /* Last successful login: "user@host" and when (0 / NULL = never recorded). set_last_login stamps now. */
 const char *accounts_last_login(account_store_t *st, const char *name, long *at);
@@ -137,9 +140,11 @@ long accounts_reset_expires(account_store_t *st, const char *name);
 int accounts_check_reset(account_store_t *st, const char *name, const char *code);
 
 /* Suspension (oper NickServ SUSPEND): every login to the account is refused while set; it stays registered, so its
- * nicks stay protected. `by` NULL lifts it. accounts_suspended is 1 and fills by/reason (valid until the next mutation). */
-void accounts_set_suspended(account_store_t *st, const char *name, const char *by, const char *reason);
+ * nicks stay protected. `by` NULL lifts it, and starts the account's expiry clock again. `until` is when nickserv.c lifts it
+ * (0 = never). accounts_suspended is 1 and fills by/reason (valid until the next mutation). */
+void accounts_set_suspended(account_store_t *st, const char *name, const char *by, const char *reason, long until);
 int accounts_suspended(account_store_t *st, const char *name, const char **by, const char **reason);
+long accounts_suspended_until(account_store_t *st, const char *name);
 
 /* Nick groups: extra nicks that belong to an account (max ACCOUNT_MAX_GROUP). */
 #define ACCOUNT_MAX_GROUP 10

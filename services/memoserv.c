@@ -145,6 +145,21 @@ static int ignoring(cJSON *rec, const char *account) {
     return 0;
 }
 
+void ms_account_renamed(const char *was, const char *now) { /* who sent a memo (CANCEL and READ go by it), and whose are refused */
+    account_store_t *st = ns_accounts();
+    cJSON *rec, *e;
+    if (st) cJSON_ArrayForEach(rec, st->data) {
+        int hit = 0;
+        cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(rec, "memo_ignore"))
+            if (cJSON_IsString(e) && strcasecmp(e->valuestring, was) == 0) { cJSON_SetValuestring(e, now); hit = 1; }
+        cJSON_ArrayForEach(e, box(rec, 0)) {
+            cJSON *f = cJSON_GetObjectItemCaseSensitive(e, "from");
+            if (cJSON_IsString(f) && strcasecmp(f->valuestring, was) == 0) { cJSON_SetValuestring(f, now); hit = 1; }
+        }
+        if (hit) accounts_changed(st, rec);
+    }
+}
+
 static void when(cJSON *m, char *out, size_t outsz) {
     cJSON *ts = cJSON_GetObjectItemCaseSensitive(m, "ts");
     time_t t = cJSON_IsNumber(ts) ? (time_t)ts->valuedouble : 0;

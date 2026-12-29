@@ -68,10 +68,14 @@ nick = "ChanServ"
 user = "ChanServ"
 host = "services.sekurircd.local"
 realname = "Channel Registration Service"
-# [optional] Drop a channel nobody used (IDENTIFY or a password command) for
-# this many days. 0 = never.
+# [optional] Drop a channel nobody on its access list used (joined, sat in, or
+# gave a command for) for this many days. SUSPENDed and NOEXPIRE channels never
+# expire. 0 = never.
 #expire_days = 0
-# [optional] What the founder gets on IDENTIFY or CLAIM: "o" = op (@),
+# [optional] Channels one account can found. Those it already has stay; services
+# admins have no limit. 0 = unlimited.
+#max_channels = 20
+# [optional] What the founder gets on join and IDENTIFY: "o" = op (@),
 # "q" = owner (~).
 #founder_mode = "o"
 
@@ -95,16 +99,24 @@ realname = "Channel Registration Service"
 #backup_count = 5
 # [optional] Most accounts allowed. 0 = unlimited.
 #max_accounts = 0
+# [optional] Accounts one email address can have (addresses waiting for their
+# code count too). 0 = unlimited.
+#max_accounts_per_email = 0
+# [optional] Connections logged in to one account at the same time; one more is
+# refused, or logged out again after SASL. 0 = unlimited.
+#max_logins = 0
 
 # --- administration ---
-# [recommended] Services admins: SUSPEND, FDROP, SASET PASSWORD, ACTIVATE,
-# NOEXPIRE, VHOST ADD|DEL|LIST and full INFO. Makes nobody an IRC operator
-# (that is [[opers]]).
+# [recommended] Services admins. NickServ: LIST, SUSPEND, NOTE, FDROP, SASET,
+# ACTIVATE, NOEXPIRE, VHOST ADD|DEL|LIST and full INFO. ChanServ: SUSPEND,
+# FTRANSFER, FDROP and NOEXPIRE. Makes nobody an IRC operator (that is
+# [[opers]]).
 #admins = ["youraccount"]
 
 # --- nick ownership ---
 # [optional] Someone on a registered nick must log in within enforce_grace
-# seconds (5-600) or is renamed Guest<number>, on every server.
+# seconds (5-600) or is renamed Guest<number>, on every server. Each account can
+# choose for its own nicks (/msg NickServ SET PROTECT ON|OFF).
 #enforce_nicks = false
 #enforce_grace = 60
 # [optional] Always-on (/msg NickServ SET ALWAYS-ON ON): the nick stays online,

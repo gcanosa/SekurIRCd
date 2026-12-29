@@ -16,6 +16,8 @@ void svc_queue_line(const char *line);
 /* chanserv.c, for every service: `out` = the string at t.k (left alone when `t` or the key is missing), and `s` past its first n words. */
 void svc_toml_str(toml_node_t *t, const char *k, char *out, size_t outsz);
 const char *svc_skip_words(const char *s, int n);
+/* chanserv.c: the first word of a SUSPEND reason as a time ("+30d", "12h", "+3600"): its seconds, at most 10 years; 0 = it is text. */
+long svc_duration(const char *word);
 /* chanserv.c: a user left the network / changed nick (from the user feed, which sees every user, not only the ones in
  * channels ChanServ sits in) -- IDENTIFY / auto-mode state is per nick and must not pass to whoever takes it next. */
 void cs_user_quit(const char *nick);
@@ -88,8 +90,13 @@ void svc_help(const char *svc, const char *intro, const svc_help_t *t, size_t n,
 /* chanserv.c: registered channels. */
 int cs_registered_count(void);
 /* An account was dropped (DROP, FDROP, expiry): it is no channel's founder, access entry or successor any more, so whoever
- * registers that name next inherits nothing. Returns how many channels changed. */
+ * registers that name next inherits nothing; a channel it founded goes to its successor. Returns how many channels changed. */
 int cs_account_dropped(const char *account);
+/* An account has another name now (NickServ SET ACCOUNTNAME): every service that keeps account names follows. */
+void cs_account_renamed(const char *was, const char *now);
+void gs_account_renamed(const char *was, const char *now);
+void bs_account_renamed(const char *was, const char *now);
+void ms_account_renamed(const char *was, const char *now);
 /* MemoServ SEND #chan: cb(account, level) for the founder account (level 'F') and every =account ACCESS entry (v h o a q).
  * -1 if the channel isn't registered. */
 int cs_chan_accounts(const char *chan, void (*cb)(const char *account, char level, void *ctx), void *ctx);

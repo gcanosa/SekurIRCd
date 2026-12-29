@@ -494,11 +494,21 @@ static void test_accounts_indexes(void) {
     assert(accounts_group_add(&st, "bob", "ally") == -1 && accounts_group_add(&st, "bob", "ALICE") == -1);
     assert(strcmp(accounts_owner_of_nick(&st, "ALLY"), "Alice") == 0 && strcmp(accounts_owner_of_nick(&st, "bob"), "Bob") == 0);
     assert(accounts_owner_of_nick(&st, "nobody") == NULL);
-    accounts_set_fingerprint(&st, "bob", "ABCDEF0123");
-    assert(strcmp(accounts_find_by_fingerprint(&st, "abcdef0123"), "Bob") == 0);
-    accounts_set_fingerprint(&st, "bob", "");
-    assert(accounts_find_by_fingerprint(&st, "abcdef0123") == NULL);
-    accounts_set_fingerprint(&st, "alice", "feed");
+    assert(accounts_cert_add(&st, "bob", "ABCDEF0123") == 0 && accounts_cert_add(&st, "bob", "second") == 0 && accounts_cert_add(&st, "bob", "third") == 0);
+    assert(accounts_cert_add(&st, "bob", "abcdef0123") == -1 && accounts_cert_add(&st, "nobody", "x") == -1);
+    assert(strcmp(accounts_find_by_fingerprint(&st, "abcdef0123"), "Bob") == 0 && strcmp(accounts_find_by_fingerprint(&st, "SECOND"), "Bob") == 0);
+    assert(accounts_cert_del(&st, "bob", "ABCDEF0123") == 0 && accounts_find_by_fingerprint(&st, "abcdef0123") == NULL);
+    assert(strcmp(accounts_cert_at(&st, "bob", 0), "second") == 0 && strcmp(accounts_cert_at(&st, "bob", 1), "third") == 0 && !accounts_cert_at(&st, "bob", 2));
+    assert(accounts_cert_del(&st, "bob", "third") == 0 && accounts_cert_del(&st, "bob", "second") == 0 && accounts_cert_del(&st, "bob", "second") == -1);
+    for (int i = 0; i < ACCOUNT_MAX_CERTS; i++) { char fp[8]; snprintf(fp, sizeof fp, "c%d", i); assert(accounts_cert_add(&st, "bob", fp) == 0); }
+    assert(accounts_cert_add(&st, "bob", "onemore") == -1);
+    accounts_cert_add(&st, "alice", "feed");
+    /* a rename swaps the name and the grouped nick; both stay hers, and nobody else's nick can be taken */
+    assert(accounts_rename(&st, "alice", "bob") == -1 && accounts_rename(&st, "alice", "free") == -1);
+    assert(accounts_rename(&st, "alice", "Ally") == 0 && accounts_rename(&st, "alice", "Ally") == -1);
+    assert(accounts_exists(&st, "ally") && !accounts_exists(&st, "alice") && accounts_count(&st) == 2);
+    assert(strcmp(accounts_owner_of_nick(&st, "ALICE"), "Ally") == 0 && strcmp(accounts_find_by_fingerprint(&st, "feed"), "Ally") == 0);
+    assert(accounts_rename(&st, "ally", "Alice") == 0);
     assert(accounts_group_del(&st, "alice", "ally") == 0 && accounts_owner_of_nick(&st, "ally") == NULL);
     assert(accounts_drop(&st, "ALICE") == 1 && !accounts_exists(&st, "alice") && accounts_find_by_fingerprint(&st, "feed") == NULL);
     accounts_free(&st);

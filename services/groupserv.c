@@ -171,6 +171,18 @@ static void drop_group(const char *name) {
     accounts_drop(&g_gs, keep);
 }
 
+void gs_account_renamed(const char *was, const char *now) {
+    cJSON *rec;
+    if (g_loaded) cJSON_ArrayForEach(rec, g_gs.data) {
+        cJSON *m = member(rec, was);
+        if (!m) continue;
+        cJSON *n = cJSON_CreateNumber(m->valueint); /* in the same place: the oldest member may inherit the group */
+        n->string = strdup(now);
+        cJSON_ReplaceItemViaPointer(members(rec), m, n);
+        accounts_changed(&g_gs, rec);
+    }
+}
+
 void gs_account_dropped(const char *account) {
     if (!g_loaded) return;
     char dead[64][64];

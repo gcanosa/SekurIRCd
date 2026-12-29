@@ -57,10 +57,12 @@ typedef struct {
     char store_file[512];
     int backup_count;
     int max_accounts;
+    int max_per_email;     /* accounts one email address may have (0 = no limit) */
+    int max_logins;        /* connections logged in to one account at the same time (0 = no limit) */
     char email_command[512];
     char network[128];
     int network_set; /* [nickserv] network given (else the hub's SVCINFO names it) */
-    int enforce_nicks, enforce_grace;
+    int enforce_nicks, enforce_grace; /* enforce_nicks: for accounts that didn't choose (SET PROTECT) */
     int always_on;         /* SET ALWAYS-ON allowed on this network */
     long always_on_expire; /* seconds a detached always-on nick is kept (0 = never expires) */
     int expire_days;       /* drop an account nobody logged in to for this long (0 = never) */
@@ -149,6 +151,8 @@ int ns_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz
     if (C.backup_count < 0) C.backup_count = 0;
     if (C.backup_count > 50) C.backup_count = 50;
     C.max_accounts = t_int(t, "max_accounts", 0);
+    C.max_per_email = t_int(t, "max_accounts_per_email", 0);
+    C.max_logins = t_int(t, "max_logins", 0);
     svc_toml_str(t, "email_command", C.email_command, sizeof C.email_command);
     svc_toml_str(t, "network", C.network, sizeof C.network);
     C.network_set = C.network[0] != '\0';
@@ -576,10 +580,26 @@ static void set_password(const char *account, const char *password, char *hash, 
     if (scram_make_verifier(password, &sv) == 0) { scram_verifier_to_string(&sv, vs, sizeof vs); accounts_set_scram(&g_acc, account, vs); }
 }
 
-static int is_admin(const nsuser_t *u) {
-    if (!u || !u->account[0]) return 0;
-    for (int i = 0; i < C.n_admins; i++) if (strcasecmp(C.admins[i], u->account) == 0) return 1;
-    return 0;
+static int is_admin(const nsuser_t *u) { return u && u->account[0] && ns_is_admin_account(u->account); }
+
+/* [nickserv] max_logins: how many connections are logged in to `account` now. */
+static int count_logins(const char *account) {
+    int n = 0;
+    nsuser_t *x, *tmp;
+    HASH_ITER(hh, g_by_uid, x, tmp) n += x->account[0] && strcasecmp(x->account, account) == 0;
+    return n;
+}
+
+/* A SASL login is accepted before the user is on the network, so its limit is applied when they arrive: 1 = logged out again. (Picking
+ * up a detached always-on nick is no new user, and never gets here.) */
+static int one_login_too_many(nsuser_t *u) {
+    if (C.max_logins <= 0 || count_logins(u->account) <= C.max_logins) return 0;
+    char account[64];
+    snprintf(account, sizeof account, "%s", u->account);
+    login(u->uid, NULL);
+    sayf(u->nick, "%s already has %d connections logged in, the most allowed here, so this one was logged out. LISTLOGINS on one of them shows them all.",
+         account, C.max_logins);
+    return 1;
 }
 
 /* --- email ---------------------------------------------------------------------------------------------------------- */
@@ -612,26 +632,77 @@ static void spawn_email(const char *addr, const char *code, const char *account,
     waitpid(p1, NULL, 0);
 }
 
-/* A code for `email`, valid `ttl` seconds, mailed for VERIFY. */
+/* A code for `email`, valid `ttl` seconds, mailed for VERIFY. "verify_sent" spaces the mails out (RESEND, SET EMAIL). */
 static void mail_code(const char *account, const char *email, long ttl) {
-    char code[12];
+    char code[12], to[128];
+    snprintf(to, sizeof to, "%s", email); /* RESEND passes the pending address, which is replaced here */
     crypto_random_hex(code, sizeof code, 4);
-    accounts_set_pending_email(&g_acc, account, email, code, (long)time(NULL) + ttl);
-    spawn_email(email, code, account, "verify");
+    accounts_set_pending_email(&g_acc, account, to, code, (long)time(NULL) + ttl);
+    cJSON *rec = accounts_record(&g_acc, account);
+    if (rec) {
+        cJSON_DeleteItemFromObjectCaseSensitive(rec, "verify_sent");
+        cJSON_AddNumberToObject(rec, "verify_sent", (double)time(NULL));
+    }
+    spawn_email(to, code, account, "verify");
 }
 
+/* The address an unanswered code was mailed to, or NULL; `*ago` = seconds since that mail. */
+static const char *pending_email(const char *account, long *ago) {
+    cJSON *rec = accounts_record(&g_acc, account), *sent = cJSON_GetObjectItemCaseSensitive(rec, "verify_sent");
+    *ago = cJSON_IsNumber(sent) ? (long)time(NULL) - (long)sent->valuedouble : LONG_MAX;
+    return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(rec, "pending_email"));
+}
+
+/* [nickserv] max_accounts_per_email: does `email` belong to that many accounts already, not counting `self`? Addresses still waiting
+ * for their code count too: without that, a script could start any number of registrations with one address. */
+static int email_full(const char *email, const char *self) {
+    if (C.max_per_email <= 0) return 0;
+    int n = 0;
+    long now = (long)time(NULL);
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_acc.data) {
+        const char *name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(rec, "name"));
+        const char *has = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(rec, "email"));
+        const char *wants = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(rec, "pending_email"));
+        cJSON *until = cJSON_GetObjectItemCaseSensitive(rec, "verify_expires");
+        if (self && name && strcasecmp(name, self) == 0) continue;
+        n += (has && strcasecmp(has, email) == 0) || (wants && strcasecmp(wants, email) == 0 && cJSON_IsNumber(until) && until->valuedouble > (double)now);
+    }
+    return n >= C.max_per_email;
+}
+#define EMAIL_FULL "That email address already has the most accounts allowed here"
+
 static void begin_email(const char *to, const char *account, const char *email) {
+    long ago;
     if (!valid_email(email)) { say(to, "That does not look like a valid email address"); return; }
+    if (email_full(email, account)) { say(to, EMAIL_FULL); return; }
+    if (pending_email(account, &ago) && ago < 60) { say(to, "A code was mailed a moment ago -- wait a minute before the next one"); return; }
     if (!C.email_command[0]) {
         accounts_set_email(&g_acc, account, email, 0);
         say(to, "Email saved (this network does not verify addresses)");
         return;
     }
-    char code[12];
-    crypto_random_hex(code, sizeof code, 4);
-    accounts_set_pending_email(&g_acc, account, email, code, (long)time(NULL) + 3600);
-    spawn_email(email, code, account, "verify");
+    mail_code(account, email, 3600);
     say(to, "A verification code was sent -- finish with /msg NickServ VERIFY <code> within an hour");
+}
+
+/* RESEND [account]: the mail with the code again (a new code), for one that didn't arrive. Anybody can ask, so the answer doesn't
+ * say whether there is such a registration, and one account gets a mail every 5 minutes at most. */
+#define RESEND_SPACING 300
+static void cmd_resend(nsuser_t *u, const char *a) {
+    if (!C.email_command[0]) { say(u->nick, "This network does not mail codes"); return; }
+    const char *owner = u->account[0] && !a ? u->account : accounts_owner_of_nick(&g_acc, a ? a : u->nick);
+    long ago = 0, ttl = 3600;
+    const char *email = owner ? pending_email(owner, &ago) : NULL;
+    if (email && accounts_unverified(&g_acc, owner)) ttl = accounts_created_at(&g_acc, owner) + C.verify_window - (long)time(NULL); /* then the registration goes */
+    if (email && ago >= RESEND_SPACING && ttl > 0) {
+        char account[64];
+        snprintf(account, sizeof account, "%s", owner);
+        mail_code(account, email, ttl);
+        log_info("nickserv", "%s had the verification code of %s mailed again", u->nick, account);
+    }
+    sayf(u->nick, "If %s is waiting for a code, and none was mailed in the last 5 minutes, a new one is on its way (the old one stops working). "
+                  "Then: /msg %s VERIFY %s <code>", owner && u->account[0] && !a ? "your address" : a ? a : u->nick, C.nick, a ? a : u->nick);
 }
 
 /* --- registration (NickServ REGISTER and the ircd's REGISTER command) ------------------------------------------- */
@@ -695,6 +766,7 @@ static void ev_register(irc_message_t *m) {
         wire("SVCREGRESULT", (const char *[]){cid, "FAIL", "INVALID_EMAIL", account}, 4, "This network needs a valid email address to register");
         return;
     }
+    if (email_full(email, NULL)) { wire("SVCREGRESULT", (const char *[]){cid, "FAIL", "UNACCEPTABLE_EMAIL", account}, 4, EMAIL_FULL); return; }
     const char *why = do_register(account, pw, ip);
     if (why) {
         char code[40];
@@ -895,11 +967,17 @@ static void guest_nick(char *out, size_t outsz) {
     }
 }
 
+/* SET PROTECT ("protect" on the account's record), else [nickserv] enforce_nicks. */
+static int is_protected(const char *account) {
+    cJSON *p = cJSON_GetObjectItemCaseSensitive(accounts_record(&g_acc, account), "protect");
+    return cJSON_IsBool(p) ? cJSON_IsTrue(p) : C.enforce_nicks;
+}
+
 static void enforce_check(nsuser_t *u) {
     u->enforce_at = 0;
-    if (!C.enabled || !C.enforce_nicks) return;
+    if (!C.enabled) return;
     const char *owner = accounts_owner_of_nick(&g_acc, u->nick);
-    if (!owner || (u->account[0] && strcasecmp(u->account, owner) == 0) || accounts_unverified(&g_acc, owner)) return; /* not active yet: protects nothing */
+    if (!owner || !is_protected(owner) || (u->account[0] && strcasecmp(u->account, owner) == 0) || accounts_unverified(&g_acc, owner)) return; /* not active yet: protects nothing */
     snprintf(u->enforce_owner, sizeof u->enforce_owner, "%s", owner);
     u->enforce_at = time(NULL) + C.enforce_grace;
     sayf(u->nick, "This nickname is registered. Log in (SASL, or /msg %s IDENTIFY <password>) within %d seconds or you "
@@ -942,7 +1020,7 @@ static void ev_user(irc_message_t *m) {
     snprintf(u->certfp, sizeof u->certfp, "%s", strcmp(m->params[6], "*") ? m->params[6] : "");
     snprintf(u->server, sizeof u->server, "%s", m->params[7]);
     if (renamed) { enforce_check(u); bot_nick_check(u); }
-    if (fresh && sasl_seen_check(u)) { ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); hs_login(u->nick, u->account); } /* SASL: no SVCACCOUNT follows */
+    if (fresh && sasl_seen_check(u) && !one_login_too_many(u)) { ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); hs_login(u->nick, u->account); } /* SASL: no SVCACCOUNT follows */
     oper_sync(u); /* a SASL login made before registration, or a user the hub resent after a services restart */
     vhost_sync(u, 0);
 }
@@ -989,7 +1067,7 @@ int ns_event(irc_message_t *m) {
             if (strcasecmp(u->account, strcmp(m->params[1], "*") ? m->params[1] : "") != 0) u->oper_sent[0] = '\0';
             snprintf(u->account, sizeof u->account, "%s", strcmp(m->params[1], "*") ? m->params[1] : "");
             if (u->account[0] && strcasecmp(u->account, u->enforce_owner) == 0) u->enforce_at = 0;
-            if (u->account[0]) { cs_user_login(u->nick); sasl_seen_check(u); ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); hs_login(u->nick, u->account); }
+            if (u->account[0] && !(sasl_seen_check(u) && one_login_too_many(u))) { cs_user_login(u->nick); ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); hs_login(u->nick, u->account); }
             oper_sync(u);
             vhost_sync(u, 0);
         }
@@ -1091,8 +1169,24 @@ static void unverified_sweep(void) {
     }
 }
 
+/* Suspensions whose time is up (before expire_sweep, which spares only suspended accounts). */
+static void suspend_sweep(void) {
+    static time_t last;
+    time_t now = time(NULL);
+    if (now - last < 10) return;
+    last = now;
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_acc.data) {
+        cJSON *until = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(rec, "suspended"), "until");
+        if (!cJSON_IsNumber(until) || until->valuedouble > (double)now || !rec->string) continue;
+        accounts_set_suspended(&g_acc, rec->string, NULL, NULL, 0);
+        log_info("nickserv", "the suspension of account %s is over", accounts_display_name(&g_acc, rec->string));
+    }
+}
+
 void ns_tick(void) {
     if (!C.enabled) return;
+    suspend_sweep();
     expire_sweep();
     unverified_sweep();
     time_t now = time(NULL);
@@ -1117,6 +1211,13 @@ static int owns_nick(const nsuser_t *u, const char *nick) {
     return u->account[0] && owner && strcasecmp(u->account, owner) == 0;
 }
 
+/* " until 2026-12-30 10:00 UTC", "" for a suspension without an end. */
+static void suspended_until(const char *account, char *out, size_t outsz) {
+    time_t t = (time_t)accounts_suspended_until(&g_acc, account);
+    if (t) strftime(out, outsz, " until %Y-%m-%d %H:%M UTC", gmtime(&t));
+    else out[0] = '\0';
+}
+
 #define RESET_TTL 3600
 #define RESET_SPACING 300
 
@@ -1126,12 +1227,21 @@ static void cmd_identify(nsuser_t *u, const char *a, const char *b) {
     if (u->account[0]) { say(u->nick, "You are already identified"); return; }
     if (fail_throttled(u->ip)) { say(u->nick, "Too many failed attempts -- wait a minute"); return; }
     const char *owner = accounts_owner_of_nick(&g_acc, account);
-    if (accounts_suspended(&g_acc, owner ? owner : account, NULL, NULL)) { say(u->nick, "That account is suspended -- contact a network operator"); return; }
+    if (accounts_suspended(&g_acc, owner ? owner : account, NULL, NULL)) {
+        char until[48];
+        suspended_until(owner ? owner : account, until, sizeof until);
+        sayf(u->nick, "That account is suspended%s -- contact a network operator", until);
+        return;
+    }
     const char *name = check_password(account, password);
     if (!name) { fail_record(u->ip); say(u->nick, "Invalid account or password"); return; }
     if (accounts_unverified(&g_acc, name)) {
         sayf(u->nick, "Account %s is not active yet: confirm the email it was registered with -- /msg %s VERIFY %s <code from the mail>",
              name, C.nick, name);
+        return;
+    }
+    if (C.max_logins > 0 && count_logins(name) >= C.max_logins) {
+        sayf(u->nick, "%s already has %d connections logged in, the most allowed here. LISTLOGINS on one of them shows them all.", name, C.max_logins);
         return;
     }
     char keep[64];
@@ -1198,6 +1308,23 @@ static void cmd_resetpass(nsuser_t *u, const char *a, const char *b, const char 
     log_info("nickserv", "%s reset the password of %s by email code", u->nick, account);
 }
 
+/* Notes of network staff on an account ("notes": [{by, at, text}] on its record). Its owner never sees them. */
+#define NOTE_MAX 20
+#define NOTE_LEN 250
+static int notes_show(const char *to, const char *account) {
+    int n = 0;
+    cJSON *e;
+    cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(accounts_record(&g_acc, account), "notes")) {
+        const char *by = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(e, "by")), *text = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(e, "text"));
+        cJSON *at = cJSON_GetObjectItemCaseSensitive(e, "at");
+        time_t t = cJSON_IsNumber(at) ? (time_t)at->valuedouble : 0;
+        char day[24];
+        strftime(day, sizeof day, "%Y-%m-%d", gmtime(&t));
+        sayf(to, "Staff note %d (%s, %s): %s", ++n, by ? by : "?", day, text ? text : "");
+    }
+    return n;
+}
+
 static void cmd_info(nsuser_t *u, const char *a) {
     const char *who = a ? accounts_owner_of_nick(&g_acc, a) : (u->account[0] ? u->account : NULL);
     if (!who) { say(u->nick, a ? "No such account" : "You are not identified -- INFO <account>"); return; }
@@ -1211,8 +1338,10 @@ static void cmd_info(nsuser_t *u, const char *a) {
     }
     const char *sby, *sreason;
     if (accounts_suspended(&g_acc, who, &sby, &sreason)) {
-        if (is_admin(u)) sayf(u->nick, "Suspended by %s%s%s", sby, sreason[0] ? ": " : "", sreason);
-        else say(u->nick, "This account is suspended");
+        char until[48];
+        suspended_until(who, until, sizeof until);
+        if (is_admin(u)) sayf(u->nick, "Suspended by %s%s%s%s", sby, until, sreason[0] ? ": " : "", sreason);
+        else sayf(u->nick, "This account is suspended%s", until);
     }
     int self = u->account[0] && strcasecmp(u->account, who) == 0;
     if (!self && !is_admin(u)) return; /* the owner (and services admins) also see the email and grouped nicks */
@@ -1221,8 +1350,11 @@ static void cmd_info(nsuser_t *u, const char *a) {
     char vh[600];
     ns_vhost_list(who, vh, sizeof vh);
     if (vh[0]) sayf(u->nick, "Vhosts: %s", vh);
-    const char *em = accounts_email(&g_acc, who);
+    const char *em = accounts_email(&g_acc, who), *pe;
+    long ago;
     sayf(u->nick, "Email: %s%s", em ? em : "(none)", em ? (accounts_email_verified(&g_acc, who) ? " (verified)" : " (unverified)") : "");
+    if ((pe = pending_email(who, &ago))) sayf(u->nick, "Waiting for the code mailed to %s (RESEND mails a new one)", pe);
+    sayf(u->nick, "Nick protection: %s", is_protected(who) ? "on" : "off");
     int gn = accounts_group_count(&g_acc, who);
     if (gn) {
         char list[300] = "";
@@ -1232,8 +1364,8 @@ static void cmd_info(nsuser_t *u, const char *a) {
         }
         sayf(u->nick, "Grouped nicks: %s", list);
     }
-    const char *fp = accounts_fingerprint(&g_acc, who);
-    if (fp) sayf(u->nick, "Certificate fingerprint: %s", fp);
+    const char *fp;
+    for (int i = 0; (fp = accounts_cert_at(&g_acc, who, i)); i++) sayf(u->nick, "Certificate fingerprint: %s", fp);
     long at;
     const char *last = accounts_last_login(&g_acc, who, &at);
     if (last && at) {
@@ -1249,48 +1381,145 @@ static void cmd_info(nsuser_t *u, const char *a) {
             sayf(u->nick, "Expires: in %ld day(s) without a login (after %d days unused)", left > 0 ? (left + 86399) / 86400 : 0, C.expire_days);
         }
     }
+    if (is_admin(u)) notes_show(u->nick, who);
 }
 
-static void cmd_cert(nsuser_t *u, const char *sub) {
+static void cmd_cert(nsuser_t *u, const char *sub, const char *arg) {
     if (!u->account[0]) { say(u->nick, "You must IDENTIFY first"); return; }
-    if (sub && strcasecmp(sub, "ADD") == 0) {
-        if (!u->certfp[0]) {
-            say(u->nick, "Your connection isn't presenting a TLS client certificate. Connect over TLS with one set in your client or bouncer");
+    int add = sub && strcasecmp(sub, "ADD") == 0, del = sub && strcasecmp(sub, "DEL") == 0, n = 0;
+    const char *c, *only = accounts_cert_at(&g_acc, u->account, 0);
+    char fp[72] = "";
+    while (accounts_cert_at(&g_acc, u->account, n)) n++;
+    if (!add && !del && !(sub && (strcasecmp(sub, "INFO") == 0 || strcasecmp(sub, "LIST") == 0))) { say(u->nick, "Syntax: CERT ADD [fingerprint] | DEL [fingerprint or its number] | INFO"); return; }
+    if (!add && !n) { say(u->nick, "No certificate fingerprint is on file for this account"); return; }
+    if (!add && !del) {
+        for (int i = 0; (c = accounts_cert_at(&g_acc, u->account, i)); i++)
+            sayf(u->nick, "Certificate fingerprint on file: %d. %s%s", i + 1, c, strcasecmp(c, u->certfp) == 0 ? " -- this connection" : "");
+        return;
+    }
+    if (!arg) {
+        if (add && !u->certfp[0]) {
+            say(u->nick, "Your connection isn't presenting a TLS client certificate. Connect over TLS with one set in your client or bouncer, or name its SHA-256 fingerprint: CERT ADD <fingerprint>");
             say(u->nick, "If it is set already, the server you are on may not ask for it: tell its operators ([tls] request_client_cert), then reconnect");
             return;
         }
-        accounts_set_fingerprint(&g_acc, u->account, u->certfp);
-        sayf(u->nick, "Certificate fingerprint %s bound to %s -- SASL EXTERNAL will now log this certificate in", u->certfp, u->account);
-    } else if (sub && strcasecmp(sub, "DEL") == 0) {
-        if (!accounts_fingerprint(&g_acc, u->account)) { say(u->nick, "No certificate fingerprint is on file for this account"); return; }
-        accounts_set_fingerprint(&g_acc, u->account, NULL);
-        say(u->nick, "Certificate fingerprint removed -- SASL EXTERNAL is now disabled for this account");
-    } else if (sub && strcasecmp(sub, "INFO") == 0) {
-        const char *fp = accounts_fingerprint(&g_acc, u->account);
-        if (fp) sayf(u->nick, "Certificate fingerprint on file: %s", fp);
-        else say(u->nick, "No certificate fingerprint is on file for this account");
-    } else say(u->nick, "Syntax: CERT ADD|DEL|INFO");
+        if (del && n > 1) { say(u->nick, "Your account has several certificates: CERT INFO numbers them, then CERT DEL <number>"); return; }
+        snprintf(fp, sizeof fp, "%s", add ? u->certfp : only);
+    } else if (del && strlen(arg) < 4) {
+        if (!(c = atoi(arg) > 0 ? accounts_cert_at(&g_acc, u->account, atoi(arg) - 1) : NULL)) { say(u->nick, "There is no certificate with that number -- CERT INFO lists them"); return; }
+        snprintf(fp, sizeof fp, "%s", c);
+    } else if (crypto_parse_fingerprint(arg, fp, sizeof fp) != 0) { /* plain, or as openssl prints it (AB:CD:...) */
+        say(u->nick, "A fingerprint is the 64 hex digits of the certificate's SHA-256 (openssl x509 -in client.pem -noout -fingerprint -sha256)");
+        return;
+    }
+    if (del) {
+        if (accounts_cert_del(&g_acc, u->account, fp) != 0) { say(u->nick, "That fingerprint is not on your account -- CERT INFO lists them"); return; }
+        if (n > 1) sayf(u->nick, "Certificate fingerprint %s removed -- it no longer logs you in", fp);
+        else say(u->nick, "Certificate fingerprint removed -- SASL EXTERNAL is now disabled for this account");
+    } else {
+        const char *other = accounts_find_by_fingerprint(&g_acc, fp);
+        if (other) { /* it logs in to one account */
+            say(u->nick, strcasecmp(other, u->account) == 0 ? "That certificate is on your account already" : "That certificate already belongs to another account: CERT DEL it there first, or use another one");
+            return;
+        }
+        if (accounts_cert_add(&g_acc, u->account, fp) != 0) { sayf(u->nick, "Your account has %d certificates, the most allowed: CERT DEL one first", ACCOUNT_MAX_CERTS); return; }
+        sayf(u->nick, "Certificate fingerprint %s bound to %s -- SASL EXTERNAL will now log this certificate in", fp, u->account);
+    }
+    log_info("nickserv", "%s %s certificate %s of account %s", u->nick, add ? "added" : "removed", fp, u->account);
 }
 
-/* SUSPEND/UNSUSPEND/NOEXPIRE/ACTIVATE/FDROP/SASET PASSWORD -- services admins ([nickserv] admins, by account) only. */
+static int need_admin(const nsuser_t *u) {
+    if (is_admin(u)) return 1;
+    say(u->nick, "Permission denied -- that needs a services admin account ([nickserv] admins)");
+    return 0;
+}
+
+/* LIST <pattern> [SUSPENDED|NOEXPIRE|UNVERIFIED]: accounts by name, or by email address and last login (user@host) when the
+ * pattern has an @. */
+#define LIST_MAX 50
+static void cmd_list(nsuser_t *u, const char *pat, const char *only) {
+    if (!need_admin(u)) return;
+    int susp = only && !strcasecmp(only, "SUSPENDED"), keep = only && !strcasecmp(only, "NOEXPIRE"), wait = only && !strcasecmp(only, "UNVERIFIED");
+    if (!pat || (only && !susp && !keep && !wait)) { say(u->nick, "Syntax: LIST <pattern> [SUSPENDED|NOEXPIRE|UNVERIFIED] -- e.g. LIST a*, LIST *@example.org"); return; }
+    log_info("nickserv", "%s used LIST %s%s%s", u->nick, pat, only ? " " : "", only ? only : "");
+    int n = 0;
+    cJSON *rec;
+    cJSON_ArrayForEach(rec, g_acc.data) {
+        const char *name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(rec, "name")), *em;
+        long at;
+        if (!name) continue;
+        const char *from = accounts_last_login(&g_acc, name, &at);
+        em = accounts_email(&g_acc, name);
+        if (strchr(pat, '@') ? !(em && irc_glob_match(pat, em)) && !(from && irc_glob_match(pat, from)) : !irc_glob_match(pat, name)) continue;
+        int is_susp = accounts_suspended(&g_acc, name, NULL, NULL), is_keep = accounts_noexpire(&g_acc, name), is_wait = accounts_unverified(&g_acc, name);
+        if ((susp && !is_susp) || (keep && !is_keep) || (wait && !is_wait)) continue;
+        if (++n > LIST_MAX) continue;
+        time_t t = (time_t)accounts_seen_at(&g_acc, name);
+        char day[24] = "never";
+        if (t) strftime(day, sizeof day, "%Y-%m-%d", gmtime(&t));
+        sayf(u->nick, "  %s%s%s%s -- %s, last used %s%s%s", name, is_susp ? " [suspended]" : "", is_keep ? " [noexpire]" : "", is_wait ? " [unverified]" : "",
+             em ? em : "no email", day, from ? " from " : "", from ? from : "");
+    }
+    if (n > LIST_MAX) sayf(u->nick, "%d accounts match, the first %d are shown -- use a narrower pattern", n, LIST_MAX);
+    else sayf(u->nick, "%d account%s match%s", n, n == 1 ? "" : "s", n == 1 ? "es" : "");
+}
+
+/* NOTE <account> [ADD <text> | DEL <n>] */
+static void cmd_note(nsuser_t *u, const char *a, const char *b, const char *c3, const char *text) {
+    if (!need_admin(u)) return;
+    int add = b && !strcasecmp(b, "ADD"), del = b && !strcasecmp(b, "DEL");
+    if (!a || (b && ((!add && !del) || !c3))) { say(u->nick, "Syntax: NOTE <account>, NOTE <account> ADD <text>, NOTE <account> DEL <number>"); return; }
+    const char *owner = accounts_owner_of_nick(&g_acc, a);
+    cJSON *rec = owner ? accounts_record(&g_acc, owner) : NULL;
+    if (!rec) { say(u->nick, "No such account"); return; }
+    cJSON *notes = cJSON_GetObjectItemCaseSensitive(rec, "notes");
+    int have = cJSON_GetArraySize(notes);
+    if (!b) { if (!notes_show(u->nick, owner)) sayf(u->nick, "There are no notes on %s", owner); return; }
+    if (add) {
+        const char *t = svc_skip_words(text, 3);
+        if (strlen(t) > NOTE_LEN) { sayf(u->nick, "A note has at most %d characters", NOTE_LEN); return; }
+        if (have >= NOTE_MAX) { sayf(u->nick, "%s has %d notes, the most there can be: NOTE %s DEL <number>", owner, have, owner); return; }
+        if (!notes) notes = cJSON_AddArrayToObject(rec, "notes");
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "by", u->account);
+        cJSON_AddNumberToObject(e, "at", (double)time(NULL));
+        cJSON_AddStringToObject(e, "text", t);
+        cJSON_AddItemToArray(notes, e);
+        log_info("nickserv", "%s added a note to account %s: %s", u->nick, owner, t);
+        sayf(u->nick, "Note %d added to %s. Services admins see it in INFO", have + 1, owner);
+    } else {
+        int i = atoi(c3);
+        if (i < 1 || i > have) { sayf(u->nick, "%s has no note %s", owner, c3); return; }
+        cJSON_DeleteItemFromArray(notes, i - 1);
+        if (have == 1) cJSON_DeleteItemFromObjectCaseSensitive(rec, "notes");
+        log_info("nickserv", "%s removed a note from account %s", u->nick, owner);
+        sayf(u->nick, "Note %d removed from %s", i, owner);
+    }
+    accounts_changed(&g_acc, rec);
+}
+
+/* SUSPEND/UNSUSPEND/NOEXPIRE/ACTIVATE/FDROP/SASET -- services admins ([nickserv] admins, by account) only. */
 static void cmd_admin(nsuser_t *u, const char *cmd, const char *a, const char *b, const char *c3, const char *text) {
-    if (!is_admin(u)) { say(u->nick, "Permission denied -- that needs a services admin account ([nickserv] admins)"); return; }
-    int saset = strcasecmp(cmd, "SASET") == 0;
+    if (!need_admin(u)) return;
+    int saset = strcasecmp(cmd, "SASET") == 0, email = saset && a && strcasecmp(a, "EMAIL") == 0;
     const char *name = saset ? b : a;
-    if (saset && (!a || strcasecmp(a, "PASSWORD") != 0 || !b || !c3)) { say(u->nick, "Syntax: SASET PASSWORD <account> <new password>"); return; }
-    if (!name) { sayf(u->nick, "Syntax: %s <account>%s", cmd, strcasecmp(cmd, "SUSPEND") == 0 ? " [reason]" : strcasecmp(cmd, "NOEXPIRE") == 0 ? " ON|OFF" : ""); return; }
+    if (saset && (!a || (!email && strcasecmp(a, "PASSWORD") != 0) || !b || !c3)) { say(u->nick, "Syntax: SASET PASSWORD <account> <new password>, SASET EMAIL <account> <address|OFF>"); return; }
+    if (!name) { sayf(u->nick, "Syntax: %s <account>%s", cmd, strcasecmp(cmd, "SUSPEND") == 0 ? " [+time] [reason]" : strcasecmp(cmd, "NOEXPIRE") == 0 ? " ON|OFF" : ""); return; }
     const char *owner = accounts_owner_of_nick(&g_acc, name);
     if (!owner) { say(u->nick, "No such account"); return; }
     char account[64], m[400];
     snprintf(account, sizeof account, "%s", owner);
     if (strcasecmp(cmd, "SUSPEND") == 0) {
-        const char *reason = svc_skip_words(text, 2);
-        accounts_set_suspended(&g_acc, account, u->nick, reason);
+        long secs = svc_duration(b);
+        const char *reason = svc_skip_words(text, secs ? 3 : 2);
+        char until[48];
+        accounts_set_suspended(&g_acc, account, u->nick, reason, secs ? (long)time(NULL) + secs : 0);
         logout_all(account);
-        snprintf(m, sizeof m, "%s suspended account %s%s%s", u->nick, account, reason[0] ? ": " : "", reason);
+        suspended_until(account, until, sizeof until);
+        snprintf(m, sizeof m, "%s suspended account %s%s%s%s", u->nick, account, until, reason[0] ? ": " : "", reason);
     } else if (strcasecmp(cmd, "UNSUSPEND") == 0) {
         if (!accounts_suspended(&g_acc, account, NULL, NULL)) { say(u->nick, "That account is not suspended"); return; }
-        accounts_set_suspended(&g_acc, account, NULL, NULL);
+        accounts_set_suspended(&g_acc, account, NULL, NULL, 0);
         snprintf(m, sizeof m, "%s unsuspended account %s", u->nick, account);
     } else if (strcasecmp(cmd, "ACTIVATE") == 0) {
         if (!accounts_unverified(&g_acc, account)) { say(u->nick, "That account is already active"); return; }
@@ -1305,6 +1534,11 @@ static void cmd_admin(nsuser_t *u, const char *cmd, const char *a, const char *b
         accounts_drop(&g_acc, account);
         cs_account_dropped(account);
         snprintf(m, sizeof m, "%s force-dropped account %s", u->nick, account);
+    } else if (email) { /* for someone who lost their mailbox: staff vouch for the address, so RESETPASS works with it at once */
+        int off = strcasecmp(c3, "OFF") == 0;
+        if (!off && !valid_email(c3)) { say(u->nick, "That does not look like a valid email address"); return; }
+        accounts_set_email(&g_acc, account, off ? NULL : c3, 1);
+        snprintf(m, sizeof m, "%s set the email of account %s to %s", u->nick, account, off ? "none" : c3);
     } else {
         if (strlen(c3) < 6 || strlen(c3) >= 200) { say(u->nick, "The new password must be 6-199 characters"); return; }
         char hash[200];
@@ -1352,6 +1586,47 @@ static void cmd_set_autoop(nsuser_t *u, const char *v) {
     say(u->nick, off ? "Auto-op is now off: ChanServ gives you no mode when you join. Take it when you need it: /msg ChanServ OP #channel (or HALFOP, VOICE ...)"
                      : "Auto-op is now on: ChanServ gives you your mode when you join a channel you have access to");
     log_info("nickserv", "%s turned auto-op %s for %s", u->nick, off ? "off" : "on", u->account);
+}
+
+/* SET PROTECT ON | OFF: rename whoever uses this account's nicks without logging in, whatever [nickserv] enforce_nicks says. */
+static void cmd_set_protect(nsuser_t *u, const char *v) {
+    cJSON *rec = accounts_record(&g_acc, u->account);
+    int on = strcasecmp(v, "ON") == 0;
+    if (!rec) return;
+    if (!on && strcasecmp(v, "OFF") != 0) { say(u->nick, "Syntax: SET PROTECT ON|OFF"); return; }
+    cJSON_DeleteItemFromObjectCaseSensitive(rec, "protect");
+    cJSON_AddBoolToObject(rec, "protect", on);
+    accounts_changed(&g_acc, rec);
+    if (on) sayf(u->nick, "Nick protection is on: whoever uses one of your nicks has %d seconds to log in to your account, or is renamed", C.enforce_grace);
+    else say(u->nick, "Nick protection is off: others can use your nicks while you don't (GHOST and REGAIN still take them back)");
+    nsuser_t *x, *tmp;
+    HASH_ITER(hh, g_by_uid, x, tmp) if (owns_nick(u, x->nick)) enforce_check(x); /* who has one right now */
+    log_info("nickserv", "%s turned nick protection %s for %s", u->nick, on ? "on" : "off", u->account);
+}
+
+/* SET ACCOUNTNAME <nick>: the account goes by another of its grouped nicks; the old name stays grouped. Channels, groups, bots and
+ * memos follow (the *_account_renamed functions). What this server doesn't keep is not renamed: ~account bans in channels, and the private
+ * messages of draft/chathistory stay under the old name. */
+static void cmd_set_accountname(nsuser_t *u, const char *to) {
+    char was[64], now[64];
+    snprintf(was, sizeof was, "%s", u->account);
+    snprintf(now, sizeof now, "%s", to);
+    const char *owner = accounts_owner_of_nick(&g_acc, now);
+    if (strcmp(was, now) == 0) { say(u->nick, "That is its name already"); return; }
+    if (!owner || strcasecmp(owner, was) != 0 || accounts_exists(&g_acc, now)) { sayf(u->nick, "%s is not one of your grouped nicks: /nick %s, then GROUP it first (INFO lists them)", now, now); return; }
+    if (!irc_valid_user(now, 30)) { sayf(u->nick, "%s can't be an account name: only letters, digits and . _ - are allowed in one", now); return; }
+    int listed = ns_is_admin_account(was);
+    for (int i = 0; i < C.n_opers; i++) listed |= strcasecmp(C.opers[i].account, was) == 0;
+    if (listed) { sayf(u->nick, "%s is named in services.toml ([nickserv] admins or [[opers]]), so it can't be renamed here", was); return; }
+    if (accounts_rename(&g_acc, was, now) != 0) return;
+    cs_account_renamed(was, now);
+    gs_account_renamed(was, now);
+    bs_account_renamed(was, now);
+    ms_account_renamed(was, now);
+    nsuser_t *x, *tmp;
+    HASH_ITER(hh, g_by_uid, x, tmp) if (strcasecmp(x->account, was) == 0) login(x->uid, now);
+    sayf(u->nick, "Your account is called %s now. %s stays one of your nicks, and you can log in with either", now, was);
+    log_info("nickserv", "%s renamed account %s to %s", u->nick, was, now);
 }
 
 /* SET GREET <text> | OFF: what a BotServ bot says when this account joins a channel with greets on (the "greet" of its record). */
@@ -1561,6 +1836,11 @@ static const svc_help_t NS_HELP[] = {
      "email to register, this is also what makes a new account work: then it needs no login, and the account\n"
      "name can be left out when you use that nick.\n"
      "Example: /msg NickServ VERIFY 4f9a1c2e", 0},
+    {"RESEND", "mail the verification code again",
+     "Syntax: RESEND [account]\n"
+     "For a code that never arrived: mails a new one to the same address, at most every 5 minutes. The old code\n"
+     "stops working. The account name can be left out when you use that nick or are logged in.\n"
+     "Example: /msg NickServ RESEND alice", 0},
     {"RESETPASS", "forgot your password? reset it by email",
      "Syntax: RESETPASS <account>\n"
      "        RESETPASS <account> <code> <new password>\n"
@@ -1595,6 +1875,18 @@ static const svc_help_t NS_HELP[] = {
      "ON (the default) gives it on join. Without ON or OFF it shows whether it is on. Needs you logged in.\n"
      "For one channel only, its owner can do this with ChanServ ACCESS ADD ... NOAUTO.\n"
      "Example: /msg NickServ SET AUTOOP OFF", 0},
+    {"SET PROTECT|PROTECT", "keep others off your nicks",
+     "Syntax: SET PROTECT [ON|OFF]\n"
+     "ON: whoever uses your nick, or one you GROUPed, without logging in to your account is renamed to a guest\n"
+     "nick after a short warning. OFF: they may keep it until you GHOST or REGAIN it. If you don't choose, the\n"
+     "network's own setting applies. Without ON or OFF it shows which one it is. Needs you logged in.\n"
+     "Example: /msg NickServ SET PROTECT ON", 0},
+    {"SET ACCOUNTNAME|ACCOUNTNAME", "rename your account",
+     "Syntax: SET ACCOUNTNAME <nick>\n"
+     "Your account goes by another of your grouped nicks (HELP GROUP). Your channels, groups, memos and settings\n"
+     "stay yours, and the old name stays one of your nicks. Private chat history the server kept (chathistory)\n"
+     "stays under the old name. Needs you logged in.\n"
+     "Example: /nick alice2, /msg NickServ GROUP, /msg NickServ SET ACCOUNTNAME alice2", 0},
     {"SET GREET|GREET", "a line the channel's bot says when you join",
      "Syntax: SET GREET <text>\n"
      "        SET GREET OFF\n"
@@ -1607,13 +1899,16 @@ static const svc_help_t NS_HELP[] = {
      "again. Without ON or OFF it shows whether it is on. Needs you logged in.\n"
      "Example: /msg NickServ SET ALWAYS-ON ON", 0},
     {"CERT|CERT ADD|CERT DEL|CERT INFO", "log in with a TLS client certificate",
-     "Syntax: CERT ADD|DEL|INFO\n"
-     "  ADD   binds the TLS client certificate you are connected with, so SASL EXTERNAL logs you in\n"
-     "        without a password\n"
-     "  DEL   removes it (SASL EXTERNAL stops working for the account)\n"
-     "  INFO  shows the fingerprint on file\n"
+     "Syntax: CERT ADD [fingerprint]\n"
+     "        CERT DEL [number or fingerprint]\n"
+     "        CERT INFO\n"
+     "  ADD   binds the TLS client certificate you are connected with, or the one whose SHA-256 fingerprint you\n"
+     "        give, so SASL EXTERNAL logs you in without a password. Up to 10, e.g. one for each device\n"
+     "  DEL   removes one: its number in INFO, or its fingerprint. Neither is needed if there is only one\n"
+     "  INFO  lists the fingerprints on file\n"
      "Needs you logged in.\n"
-     "Example: /msg NickServ CERT ADD", 0},
+     "Examples: /msg NickServ CERT ADD\n"
+     "          /msg NickServ CERT DEL 2", 0},
     {"VHOST|VHOST OFF|VHOST DEFAULT", "wear a virtual host of your account",
      "Syntax: VHOST\n"
      "        VHOST <host>\n"
@@ -1667,12 +1962,26 @@ static const svc_help_t NS_HELP[] = {
      "          /msg NickServ HELP SET AJOIN\n"
      "          /msg NickServ HELP SET", 0},
     {"SUSPEND", "(admin) lock an account",
-     "Syntax: SUSPEND <account> [reason]\n"
-     "Locks an account: it is logged out everywhere and cannot log in until UNSUSPEND.\n"
-     "Example: /msg NickServ SUSPEND spammer flooding #help", 1},
+     "Syntax: SUSPEND <account> [+time] [reason]\n"
+     "Locks an account: it is logged out everywhere and cannot log in until UNSUSPEND, or until the time is up\n"
+     "(+12h, +7d). SUSPEND it again to change the time or the reason.\n"
+     "Example: /msg NickServ SUSPEND spammer +7d flooding #help", 1},
     {"UNSUSPEND", "(admin) lift a suspension",
      "Syntax: UNSUSPEND <account>\n"
      "Example: /msg NickServ UNSUSPEND spammer", 1},
+    {"LIST", "(admin) find accounts",
+     "Syntax: LIST <pattern> [SUSPENDED|NOEXPIRE|UNVERIFIED]\n"
+     "Accounts whose name matches (* and ?), with their email and last login. A pattern with an @ is compared\n"
+     "with the email address and with the user@host of the last login instead. The last word shows only those.\n"
+     "Examples: /msg NickServ LIST spam*\n"
+     "          /msg NickServ LIST *@example.org\n"
+     "          /msg NickServ LIST * SUSPENDED", 1},
+    {"NOTE|NOTE ADD|NOTE DEL", "(admin) staff notes on an account",
+     "Syntax: NOTE <account>\n"
+     "        NOTE <account> ADD <text>\n"
+     "        NOTE <account> DEL <number>\n"
+     "Notes for the other services admins, who also see them in INFO. The owner of the account doesn't.\n"
+     "Example: /msg NickServ NOTE alice ADD warned about flooding, second time", 1},
     {"ACTIVATE", "(admin) activate a registration without its email",
      "Syntax: ACTIVATE <account>\n"
      "With [nickserv] require_email, a new account works once its email is verified. ACTIVATE makes it work\n"
@@ -1697,6 +2006,12 @@ static const svc_help_t NS_HELP[] = {
     {"SASET PASSWORD|SASET", "(admin) set an account's password",
      "Syntax: SASET PASSWORD <account> <new password>\n"
      "Example: /msg NickServ SASET PASSWORD alice temppass123", 1},
+    {"SASET EMAIL", "(admin) set an account's email address",
+     "Syntax: SASET EMAIL <account> <address>\n"
+     "        SASET EMAIL <account> OFF\n"
+     "For someone who lost their mailbox. The address counts as verified, no code is mailed: RESETPASS works with\n"
+     "it at once, so be sure who you are talking to.\n"
+     "Example: /msg NickServ SASET EMAIL alice new@example.org", 1},
 };
 
 static void cmd_help(nsuser_t *u, const char *args) {
@@ -1728,6 +2043,7 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         else if (u->account[0]) say(u->nick, "You are already logged in to an account");
         else if (C.require_email && (!b || !valid_email(b))) say(u->nick, "This network needs an email address to register: REGISTER <password> <email>");
         else if (c3 || (b && !valid_email(b))) say(u->nick, "Nothing was registered: a password can't contain spaces, and what follows it must be a valid email address");
+        else if (b && email_full(b, NULL)) say(u->nick, EMAIL_FULL);
         else {
             const char *why = do_register(u->nick, a, u->ip);
             if (why) say(u->nick, strchr(why, ' ') + 1);
@@ -1775,7 +2091,10 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
     else if (strcasecmp(cmd, "STATUS") == 0 || strcasecmp(cmd, "ACC") == 0) cmd_status(u, cmd, a);
     else if (strcasecmp(cmd, "LISTLOGINS") == 0) cmd_listlogins(u);
     else if (strcasecmp(cmd, "LISTCHANS") == 0) cmd_listchans(u);
-    else if (strcasecmp(cmd, "CERT") == 0) cmd_cert(u, a);
+    else if (strcasecmp(cmd, "CERT") == 0) cmd_cert(u, a, b);
+    else if (strcasecmp(cmd, "RESEND") == 0) cmd_resend(u, a);
+    else if (strcasecmp(cmd, "LIST") == 0) cmd_list(u, a, b);
+    else if (strcasecmp(cmd, "NOTE") == 0) cmd_note(u, a, b, c3, text);
     else if (strcasecmp(cmd, "VHOST") == 0) {
         if (!a || (strcasecmp(a, "LIST") == 0 && !b)) cmd_vhost(u, NULL); /* VHOST LIST alone: your own choices */
         else if (strcasecmp(a, "ADD") && strcasecmp(a, "DEL") && strcasecmp(a, "LIST")) cmd_vhost(u, a);
@@ -1807,6 +2126,14 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!b) sayf(u->nick, "Auto-op is %s. Syntax: SET AUTOOP ON|OFF", ns_autoop(u->account) ? "on" : "off");
         else cmd_set_autoop(u, b);
+    } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "PROTECT") == 0) {
+        if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
+        else if (!b) sayf(u->nick, "Nick protection is %s. Syntax: SET PROTECT ON|OFF", is_protected(u->account) ? "on" : "off");
+        else cmd_set_protect(u, b);
+    } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "ACCOUNTNAME") == 0) {
+        if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
+        else if (!b) say(u->nick, "Syntax: SET ACCOUNTNAME <one of your grouped nicks>");
+        else cmd_set_accountname(u, b);
     } else if (strcasecmp(cmd, "SET") == 0 && a && strcasecmp(a, "GREET") == 0) {
         const char *now = u->account[0] ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(accounts_record(&g_acc, u->account), "greet")) : NULL;
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
@@ -1853,7 +2180,7 @@ int ns_privmsg(const char *target, const char *from_nick, const char *text) {
         if (!u->account[0]) say(u->nick, "You must IDENTIFY first");
         else if (!a || accounts_group_del(&g_acc, u->account, a) != 0) say(u->nick, a ? "That is not a nick in your group (INFO lists them)" : "Syntax: UNGROUP <nick> (a nick in your group)");
         else say(u->nick, "Nick removed from your account");
-    } else if (strcasecmp(cmd, "SET") == 0) say(u->nick, "Syntax: SET PASSWORD|EMAIL|AJOIN|AUTOOP|GREET|ALWAYS-ON <value> -- HELP SET explains each");
+    } else if (strcasecmp(cmd, "SET") == 0) say(u->nick, "Syntax: SET PASSWORD|EMAIL|AJOIN|AUTOOP|PROTECT|GREET|ALWAYS-ON|ACCOUNTNAME <value> -- HELP SET explains each");
     else say(u->nick, "Unknown command -- /msg NickServ HELP");
     OPENSSL_cleanse(buf, sizeof buf);
     return 1;

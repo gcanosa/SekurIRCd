@@ -249,6 +249,7 @@ def test_access_granted_on_login_after_join():
     with Server(cfg={"accounts": {"enabled": True, "store_file": "acc.json"}}) as s:
         register(s, "acctmaker", "hopacct", "hoppass123").send("QUIT")
         f = s.client("fnd")
+        f.say("PRIVMSG NickServ :REGISTER founderpw", 1.2)  # REGISTER needs an account
         f.say("JOIN #late")
         f.say("PRIVMSG ChanServ :REGISTER #late pw12345", 1.2)
         f.say("PRIVMSG ChanServ :ACCESS #late ADD =hopacct h pw12345", 1.0)
