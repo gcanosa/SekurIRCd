@@ -2581,7 +2581,7 @@ static void cmd_svc_mode(const char *from_nick, char *args) {
     wire_modes(chan, on, off, params);
     char m[200], set[40] = "";
     snprintf(set, sizeof set, "%s", on);
-    for (int i = 0; i < N_MLOCK_PARAMS; i++) if (fields[i][0]) strncat(set, (char[]){MLOCK_PARAMS[i].letter, 0}, sizeof set - strlen(set) - 1);
+    for (int i = 0; i < N_MLOCK_PARAMS; i++) if (fields[i][0]) strncat(set, ((char[]){MLOCK_PARAMS[i].letter, 0}), sizeof set - strlen(set) - 1);
     snprintf(m, sizeof m, "%s: %s%s%s%s", chan, set[0] ? "+" : "", set, off[0] ? "-" : "", off);
     reply_seen(from_nick, m);
     audit(from_nick, chan, "MODE %s%s%s%s", set[0] ? "+" : "", set, off[0] ? "-" : "", off); /* never the key */
