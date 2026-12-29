@@ -21,12 +21,13 @@ env:
   ITEST_JOBS: 4
 
 jobs:
-  # Linux x86-64, Linux arm64, macOS arm64: the runner's own toolchain.
+  # Linux x86-64, Linux arm64, macOS: the runner's own toolchain. macOS on Intel, as GitHub often has no arm64 Mac free
+  # (macos-latest) and cancels the job after 15 minutes, which fails the run.
   native:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
