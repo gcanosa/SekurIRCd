@@ -106,7 +106,10 @@
       "tools/backup-config.sh works on OpenBSD and with a relative directory. It also saves included config files, ircd.smotd, services/tls and certificates that are links, and leaves out the templates, which a restore put back over newer ones. A restored stats database no longer gets the old one's pending writes.",
       "/HELPOP is the same command as /HELP, as on UnrealIRCd, for clients that keep /HELP for their own help.",
       "/HELP CHMODES, /HELP UMODES and /HELP EXTBANS explain every channel mode, user mode and extended ban. Before, only the website did.",
-      "/HELP NS was longer than an IRC line may be, so clients could cut it."
+      "/HELP NS was longer than an IRC line may be, so clients could cut it.",
+      "Ident lookups ([security] ident_enabled) left a \"~\" on people whose identd did answer: when the server has several addresses and asked from another one than they connected to, when the answer came in pieces, and when the name held a character an ident may not (john.doe is johndoe now, as with USER). ident_timeout is for the whole lookup.",
+      "Always-on: a session that began without a confirmed ident kept its \"~\" for good, also after its user set up an identd. The next login whose ident is confirmed replaces it now, and the channels see a host change.",
+      "WEBIRC, PROXY protocol and WebSocket gateways: when the gateway's own machine ran an identd, its answer could become the ident of the gateway's users, shown as confirmed. It is dropped now."
     ]
   },
   {

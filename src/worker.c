@@ -409,8 +409,7 @@ static void dns_with_timeout(const job_t *job, job_result_t *r) {
  * blackholed client address used to park a worker thread for the OS SYN
  * timeout (~75s on both Linux and macOS) -- four of those wedged the entire
  * pool, including every scrypt verify. Non-blocking connect + poll gives the
- * configured ident_timeout real teeth. Leaves the fd blocking on success, so
- * SO_RCVTIMEO still bounds the read that follows. */
+ * configured ident_timeout real teeth. Leaves the fd blocking on success. */
 static int connect_with_timeout(int fd, const struct sockaddr *sa, socklen_t slen, double timeout) {
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
@@ -428,47 +427,41 @@ static int connect_with_timeout(int fd, const struct sockaddr *sa, socklen_t sle
     return 0;
 }
 
-/* RFC 1413: connect to the client's own IP on port 113, ask
- * "<remote_port>,<local_port>", parse "...:USERID:...:<name>" from the reply. */
-static int do_ident(const char *ip, int remote_port, int local_port, double timeout, char *out, size_t outsz) {
-    if (timeout <= 0) timeout = 3.0;
-    struct sockaddr_storage sa;
-    socklen_t salen = ip_sockaddr(ip, 113, &sa);
+static double mono_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/* RFC 1413: connect to the client's own IP on port 113, ask "<remote_port>,<local_port>", take the name from the reply.
+ * `timeout` is for all of it: an identd that sends a byte now and then can't hold the worker. */
+static int do_ident(const job_t *j, char *out, size_t outsz) {
+    double timeout = j->timeout > 0 ? j->timeout : 3.0, end = mono_now() + timeout;
+    struct sockaddr_storage sa, me;
+    socklen_t salen = ip_sockaddr(j->ip, 113, &sa), melen = ip_sockaddr(j->local_ip, 0, &me);
     if (!salen) return 0;
     int fd = socket(sa.ss_family, SOCK_STREAM, 0);
     if (fd < 0) return 0;
-    struct timeval tv;
-    tv.tv_sec = (long)timeout;
-    tv.tv_usec = (long)((timeout - (double)tv.tv_sec) * 1e6);
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    /* An identd looks for a connection between the two addresses of the query, so it must come from the address the client
+     * connected to: a server with several addresses heard NO-USER. If that fails, any address is worth a try. */
+    if (melen && me.ss_family == sa.ss_family) (void)bind(fd, (struct sockaddr *)&me, melen);
 
-    if (connect_with_timeout(fd, (struct sockaddr *)&sa, salen, timeout) != 0) { close(fd); return 0; }
+    char buf[256];
+    int n = snprintf(buf, sizeof buf, "%d,%d\r\n", j->remote_port, j->local_port);
+    if (connect_with_timeout(fd, (struct sockaddr *)&sa, salen, timeout) != 0 || write(fd, buf, (size_t)n) != n) { close(fd); return 0; }
 
-    char req[64];
-    snprintf(req, sizeof req, "%d,%d\r\n", remote_port, local_port);
-    if (write(fd, req, strlen(req)) < 0) { close(fd); return 0; }
-
-    char resp[256] = {0};
-    ssize_t n = read(fd, resp, sizeof resp - 1);
+    size_t len = 0;
+    while (len + 1 < sizeof buf && !memchr(buf, '\n', len)) { /* the line may come in pieces */
+        struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
+        int ms = (int)((end - mono_now()) * 1000);
+        if (ms <= 0 || poll(&pfd, 1, ms) <= 0) break;
+        ssize_t got = read(fd, buf + len, sizeof buf - 1 - len);
+        if (got <= 0) break;
+        len += (size_t)got;
+    }
     close(fd);
-    if (n <= 0) return 0;
-
-    /* "<ports> : USERID : <os> : <name>" -- anything else (ERROR, garbage)
-     * is not an answer. */
-    if (!strstr(resp, "USERID")) return 0;
-    char *p = strrchr(resp, ':');
-    if (!p) return 0;
-    p++;
-    while (*p == ' ') p++;
-    char *end = p;
-    while (*end && *end != '\r' && *end != '\n') end++;
-    *end = '\0';
-    /* The remote end picks this string; it lands in nick!user@host, so it
-     * must pass the same validation a USER command would. */
-    if (!irc_valid_user(p, 32)) return 0;
-    snprintf(out, outsz, "%s", p);
-    return 1;
+    buf[len] = '\0';
+    return irc_ident_parse(buf, out, outsz < 33 ? outsz : 33);
 }
 
 static void *worker_main(void *arg) {
@@ -502,8 +495,7 @@ static void *worker_main(void *arg) {
                 dns_with_timeout(&node->job, &r);
                 break;
             case JOB_IDENT:
-                r.success = do_ident(node->job.ip, node->job.remote_port, node->job.local_port,
-                                       node->job.timeout, r.text, sizeof r.text);
+                r.success = do_ident(&node->job, r.text, sizeof r.text);
                 break;
             case JOB_SASL:
                 scrypt_enter();

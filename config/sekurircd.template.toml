@@ -170,7 +170,10 @@ host_masking_secret = ""
 # keep_labels). Off = faster connects, bare IPs.
 rdns_enabled = true
 rdns_timeout = 3.0
-# [optional] RFC 1413 ident lookup. Most hosts run no identd: mostly delay.
+# [optional] RFC 1413 ident lookup: asks port 113 of the client's address who
+# it is. A "~" before an ident means nobody confirmed it; with this off, all
+# have one. Most hosts run no identd, and a firewall that drops the question
+# holds the connection for ident_timeout seconds.
 ident_enabled = false
 ident_timeout = 3.0
 

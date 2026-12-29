@@ -174,6 +174,17 @@ static void test_validators(void) {
     assert(!irc_valid_nick("way-too-long-a-nickname-for-the-limit", 10));
 
     assert(irc_valid_user("ident_ok-1", 30));
+    char id[33];
+    assert(irc_ident_parse("6193, 23 : USERID : UNIX : stjohns\r\n", id, sizeof id) && !strcmp(id, "stjohns"));
+    assert(irc_ident_parse("6193,23:userid:UNIX,US-ASCII:~john.doe \r\n", id, sizeof id) && !strcmp(id, "johndoe"));
+    assert(irc_ident_parse("1,2 : USERID : OTHER : a:b", id, sizeof id) && !strcmp(id, "ab")); /* the name may hold ':' */
+    assert(irc_ident_parse("1,2:USERID:UNIX:0123456789012345678901234567890123456789\r\n", id, sizeof id) && strlen(id) == 32);
+    assert(!irc_ident_parse("6195, 23 : ERROR : NO-USER\r\n", id, sizeof id));
+    assert(!irc_ident_parse("1,2 : ERROR : USERID : UNIX : joe\r\n", id, sizeof id));
+    assert(!irc_ident_parse("1,2 : USERID : UNIX : [c2VjcmV0]\r\n", id, sizeof id)); /* encrypted */
+    assert(!irc_ident_parse("1,2 : USERID : UNIX : ...\r\n", id, sizeof id));
+    assert(!irc_ident_parse("1,2 : USERID : UNIX", id, sizeof id) && !irc_ident_parse("1,2 : USERID\r\n : UNIX : joe", id, sizeof id));
+    assert(!irc_ident_parse("", id, sizeof id));
     assert(!irc_valid_user("-startswithdash", 30)); /* USER_RE: first char must be alnum/_, no leading '~' */
 
     assert(irc_valid_channel("#general", 50));

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 /* --- parsing -------------------------------------------------------------- */
@@ -266,6 +267,32 @@ int irc_valid_user(const char *user, int max_len) {
         if (!(isalnum(c) || c == '_' || c == '-')) return 0;
     }
     return 1;
+}
+
+size_t irc_clean_user(char *out, size_t outsz, const char *in) {
+    size_t n = 0;
+    for (; *in && n + 1 < outsz; in++) {
+        unsigned char c = (unsigned char)*in;
+        if (isalnum(c) || c == '_' || (c == '-' && n > 0)) out[n++] = (char)c;
+    }
+    if (outsz) out[n] = '\0';
+    return n;
+}
+
+int irc_ident_parse(const char *resp, char *out, size_t outsz) {
+    char line[256]; /* "<ports> : USERID : <os> : <name>" */
+    snprintf(line, sizeof line, "%.*s", (int)strcspn(resp, "\r\n"), resp);
+    char *f = strchr(line, ':');
+    if (!f) return 0;
+    f += 1 + strspn(f + 1, " \t");
+    if (strncasecmp(f, "USERID", 6) != 0) return 0; /* ERROR, or garbage */
+    for (int i = 0; i < 2; i++) {
+        if (!(f = strchr(f, ':'))) return 0;
+        f++;
+    }
+    f += strspn(f, " \t");
+    if (*f == '[') return 0; /* an encrypted token (pidentd), another one each time: nothing to know or ban somebody by */
+    return irc_clean_user(out, outsz, f) > 0;
 }
 
 int irc_valid_channel(const char *chan, int max_len) {

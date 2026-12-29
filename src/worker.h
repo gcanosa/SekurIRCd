@@ -32,6 +32,7 @@ typedef struct {
     job_type_t type;
     uint64_t conn_id;
     char ip[64];
+    char local_ip[64]; /* ident only: our address the client connected to */
     int remote_port;   /* ident only: the client's own TCP port */
     int local_port;     /* ident only: our side's TCP port */
     double timeout;

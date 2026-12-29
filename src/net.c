@@ -923,14 +923,13 @@ static client_t *accept_common(server_t *srv, int listen_fd, int mode) {
     if (srv->cfg.security.ident_enabled) {
         struct sockaddr_storage local;
         socklen_t llen = sizeof local;
-        char lip[64];
         int lport = 0;
         job_t j; memset(&j, 0, sizeof j);
         j.type = JOB_IDENT;
         j.conn_id = cl->conn_id;
         snprintf(j.ip, sizeof j.ip, "%s", ipbuf);
         j.remote_port = cl->port;
-        if (getsockname(fd, (struct sockaddr *)&local, &llen) == 0) irc_sockaddr_ip((struct sockaddr *)&local, lip, sizeof lip, &lport);
+        if (getsockname(fd, (struct sockaddr *)&local, &llen) == 0) irc_sockaddr_ip((struct sockaddr *)&local, j.local_ip, sizeof j.local_ip, &lport);
         j.local_port = lport;
         j.timeout = srv->cfg.security.ident_timeout;
         cl->ident_pending = 1;
@@ -1229,8 +1228,15 @@ int net_takeover(server_t *srv, client_t *cl) {
     HASH_DELETE(hh_uid, srv->by_uid, g);
     snprintf(cl->nick, sizeof cl->nick, "%s", g->nick);
     snprintf(cl->casefold_nick, sizeof cl->casefold_nick, "%s", g->casefold_nick);
-    snprintf(cl->user, sizeof cl->user, "%s", g->user);
-    cl->ident_confirmed = g->ident_confirmed;
+    /* An identd answered for this connection and none did for the old one: that's news, or the "~" would stay for as long
+     * as the session does, whatever the user sets up. A confirmed ident (an oper's CHGIDENT too) stays. */
+    int new_ident = cl->ident_confirmed && !g->ident_confirmed;
+    char old_prefix[320];
+    client_prefix(g, old_prefix, sizeof old_prefix);
+    if (!new_ident) {
+        snprintf(cl->user, sizeof cl->user, "%s", g->user);
+        cl->ident_confirmed = g->ident_confirmed;
+    }
     snprintf(cl->host, sizeof cl->host, "%s", g->host); /* what everyone already sees: no CHGHOST */
     snprintf(cl->realname, sizeof cl->realname, "%s", g->realname);
     snprintf(cl->uid, sizeof cl->uid, "%s", g->uid);
@@ -1279,6 +1285,7 @@ int net_takeover(server_t *srv, client_t *cl) {
     server_notify_opers(srv, snote);
     log_info("conn", "%s (%s) resumed its always-on session", cl->nick, cl->ip);
     server_send_welcome(srv, cl);
+    if (new_ident) broadcast_chghost(srv, cl, old_prefix);
     if (cl->umodes != old_modes) netsync_user_modes(srv, cl);
     if (was_away != cl->is_away) cmd_away_changed(srv, cl);
     if (was_detached) netsync_user_detach(srv, cl);

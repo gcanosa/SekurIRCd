@@ -166,13 +166,8 @@ void cmd_user(server_t *srv, client_t *cl, irc_message_t *msg) {
     /* Clients send the OS login name by default (irssi, WeeChat, HexChat), and "john.doe" or "Jöhn" are normal there:
      * keep the characters an ident may hold and truncate, as other ircds do, instead of refusing the connection. */
     char user[USERLEN];
-    size_t ul = 0;
-    for (const char *s = msg->params[0]; *s && ul + 1 < sizeof user && (int)ul < srv->cfg.security.max_nick_length; s++) {
-        unsigned char c = (unsigned char)*s;
-        if (isalnum(c) || c == '_' || (c == '-' && ul > 0)) user[ul++] = (char)c;
-    }
-    user[ul] = '\0';
-    if (!ul) snprintf(user, sizeof user, "user");
+    size_t max = (size_t)srv->cfg.security.max_nick_length + 1;
+    if (!irc_clean_user(user, max < sizeof user ? max : sizeof user, msg->params[0])) snprintf(user, sizeof user, "user");
     const char *realname = msg->nparams > 3 ? irc_join_params(msg, 3) : msg->params[msg->nparams - 1];
     /* An identd that already answered is authoritative -- confirmed ident
      * overrides whatever the client itself claims in USER, same convention
@@ -246,6 +241,7 @@ int client_apply_real_address(server_t *srv, client_t *cl, const char *given, co
     }
     cl->webirc = 1; /* "address supplied by a trusted intermediary" */
     cl->rdns_pending = cl->ident_pending = cl->dnsbl_pending = 0;
+    if (cl->ident_confirmed) { cl->ident_confirmed = 0; cl->user[0] = '\0'; } /* the intermediary's own identd was faster than this */
     const char *kl = server_kline_match(srv, cl->ip, NULL, cl->realhost, 0, cl->cloak);
     if (kl) {
         snprintf(cl->quit_reason, sizeof cl->quit_reason, "%s", kl);

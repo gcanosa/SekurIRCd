@@ -61,6 +61,10 @@ size_t irc_escape(char *out, size_t outsz, const char *in);
 /* --- validators ---------------------------------------------------------- */
 int irc_valid_nick(const char *nick, int max_len);
 int irc_valid_user(const char *user, int max_len);
+/* Copies the characters of `in` an ident may hold, cut to `outsz`, and returns the length (0: none). */
+size_t irc_clean_user(char *out, size_t outsz, const char *in);
+/* The user name in an identd's reply (RFC 1413), through irc_clean_user. 0 = the reply names nobody. */
+int irc_ident_parse(const char *resp, char *out, size_t outsz);
 int irc_valid_channel(const char *chan, int max_len);
 int irc_valid_host(const char *host);
 int irc_valid_vhost(const char *host); /* a host a person is given (vhost, SETHOST, account cloak): also takes '/' ("users/alice") */
