@@ -18,6 +18,7 @@ void svc_toml_str(toml_node_t *t, const char *k, char *out, size_t outsz);
 const char *svc_skip_words(const char *s, int n);
 /* chanserv.c: the first word of a SUSPEND reason as a time ("+30d", "12h", "+3600"): its seconds, at most 10 years; 0 = it is text. */
 long svc_duration(const char *word);
+long svc_take_time(const char **text); /* the "+2h" `*text` starts with, taken off it: seconds, 0 = there is none */
 /* chanserv.c: a user left the network / changed nick (from the user feed, which sees every user, not only the ones in
  * channels ChanServ sits in) -- IDENTIFY / auto-mode state is per nick and must not pass to whoever takes it next. */
 void cs_user_quit(const char *nick);
@@ -55,6 +56,7 @@ account_store_t *ns_accounts(void); /* the account database (MemoServ keeps memo
 void ns_each_login(const char *account, void (*cb)(const char *nick, void *ctx), void *ctx);
 const char *ns_nick_of_uid(const char *uid); /* a user's current nick, or NULL */
 int ns_is_admin_account(const char *account); /* [nickserv] admins */
+int ns_hub_marks_new(void); /* 1 = the hub says who has just connected (SVCUSER's last field; older hubs don't) */
 int ns_autoop(const char *account); /* 0 = SET AUTOOP OFF: ChanServ gives this account no mode by itself */
 /* SET NEVEROP / NEVERGROUP ON: nobody else puts this account on a channel's access list (or makes it founder), or in a group. */
 enum { NS_NEVEROP, NS_NEVERGROUP };
@@ -73,13 +75,17 @@ int ns_is_vhost_staff(const char *account); /* [nickserv] admins, or [[opers]] w
 void ns_each_vhost_staff(void (*cb)(const char *nick, void *ctx), void *ctx); /* every staff member logged in now */
 
 /* memoserv.c -------------------------------------------------------------------------------------------------- */
-int ms_config(toml_node_t *raw, char *err, size_t errsz); /* [memoserv] */
+int ms_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz); /* [memoserv] */
+int ms_start(char *err, size_t errsz); /* load the news */
+void ms_tick(void);
+void ms_shutdown(void);
 void *ms_save(void);
 void ms_restore(void *old);
 void ms_rehashed(void *old, char *kept, size_t keptsz);
 void ms_session_start(void); /* introduce MemoServ */
 int ms_privmsg(const char *target, const char *from_nick, const char *text); /* 1 if `target` is MemoServ */
 void ms_login(const char *nick, const char *account); /* a real login (not a services-restart resend): "you have N new memos" */
+void ms_connected(const char *nick); /* somebody has just connected to the network: the news */
 /* SVCOFFLINE <uid> <nick>: a PRIVMSG from <uid> to <nick> found nobody. A registered <nick>: "leave a memo" to the sender. */
 void ms_offline(irc_message_t *msg);
 /* A memo from a service (HostServ's answer to someone who is away). 0 if MemoServ is off or the box is full. */

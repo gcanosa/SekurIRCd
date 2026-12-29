@@ -142,17 +142,24 @@ password_hash = "scrypt$16384$8$1$&lt;salt-hex&gt;$&lt;digest-hex&gt;"   # from 
 /msg MemoServ SEND #help The FAQ link is dead          # to every op-level (o, a, q, founder) =account on #help's access list
 /msg MemoServ SEND @staff Somebody is using my nick    # to the network's staff ([nickserv] admins and [[opers]]); anybody can
 /msg MemoServ SEND @all Moving to a new host on Sunday # to every account; services admins only
+/msg MemoServ NEWS                                     # what staff announced; the newest three are shown when you connect
+/msg MemoServ NEWS ADD [+3d] Maintenance on Saturday   # everybody who connects is told, for that time (30 days without one); services admins only
+/msg MemoServ NEWS DEL 2                               # by its number in NEWS
 /msg MemoServ FORWARD 3 bob                            # passes your memo 3 on, with who wrote it
 /msg MemoServ LIST [NEW]  |  READ &lt;n|1-3|NEW|LAST&gt;  |  DEL &lt;n|1,4|READ|ALL&gt;
 /msg MemoServ CANCEL alice                             # takes back your last memo to alice while it is unread
 /msg MemoServ IGNORE ADD|DEL &lt;account&gt;  |  IGNORE LIST  # refuse someone's memos
 /msg MemoServ SET MEMOS ON|OFF                         # OFF: take no memos from anybody
 /msg MemoServ SET NOTIFY ON|OFF  |  INFO</pre>
+<p><strong>News, memos or an announcement?</strong> <code>NEWS</code> reaches who connects from now on, registered or not. <code>/GNOTICE</code> reaches who is
+  online now. <code>SEND @all</code> reaches every account and waits until it is read, so also people on a bouncer or always-on, who seldom reconnect.
+  News on connecting needs a hub as new as services: with an older one only <code>/msg MemoServ NEWS</code> shows it, and <code>NEWS ADD</code> says so.</p>
 <p>Only the founder and accounts on a channel's access list can send that channel a memo. In <code>services.toml</code>:</p>
 <pre>[memoserv]
 #enabled = true        # needs [nickserv]; restart to change
 #max_memos = 30        # per account (1-1000); a full box refuses new memos
-#offline_hint = true   # a /msg to a registered nick that is offline gets a "leave a memo" notice (once per nick per 10 min)</pre>
+#offline_hint = true   # a /msg to a registered nick that is offline gets a "leave a memo" notice (once per nick per 10 min)
+#store_file = "memoserv.json"   # the news, beside services.toml</pre>
 
 <h2 id="groupserv">GroupServ</h2>
 <p>A group is a set of NickServ accounts with a founder, managers and members. Put the group on a channel's access list once

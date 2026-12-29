@@ -855,10 +855,10 @@ static client_t *link_bot(link_conn_t *lc, const char *prefix) {
 
 static void send_svc_user(server_t *srv, link_conn_t *lc, client_t *u, int ev) {
     char line[700];
-    if (ev == SVC_EV_USER) {
+    if (ev == SVC_EV_USER || ev == SVC_EV_NEW) {
         const char *p[] = {u->uid, u->nick, u->user, u->realhost, u->ip, u->account[0] ? u->account : "*",
-                           u->certfp[0] ? u->certfp : "*", netsync_server_name_of(srv, u)};
-        irc_build(line, sizeof line, NULL, 0, NULL, "SVCUSER", p, 8, NULL);
+                           u->certfp[0] ? u->certfp : "*", netsync_server_name_of(srv, u), ev == SVC_EV_NEW ? "1" : "0"};
+        irc_build(line, sizeof line, NULL, 0, NULL, "SVCUSER", p, 9, NULL);
     } else if (ev == SVC_EV_NICK) irc_build(line, sizeof line, NULL, 0, NULL, "SVCNICK", (const char *[]){u->uid, u->nick}, 2, NULL);
     else if (ev == SVC_EV_QUIT) irc_build(line, sizeof line, NULL, 0, NULL, "SVCQUIT", (const char *[]){u->uid}, 1, NULL);
     else irc_build(line, sizeof line, NULL, 0, NULL, "SVCACCOUNT", (const char *[]){u->uid, u->account[0] ? u->account : "*"}, 2, NULL);

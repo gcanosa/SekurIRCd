@@ -9,7 +9,10 @@
  *                  "fwd": who wrote a memo that was FORWARDed ("from" is who passed it on)
  *   "memo_ignore": ["bob", ...]   accounts whose memos are refused
  *   "memo_off": true              SET MEMOS OFF: every memo is refused
- *   "memo_notify": false          only when the owner turned new-memo notices off */
+ *   "memo_notify": false          only when the owner turned new-memo notices off
+ *
+ * The NEWS (Anope's logon news: what everybody is told on connecting) has its own file, memoserv.json beside services.toml:
+ *   {"3": {"name": "3", "created_at": ..., "text": "...", "by": "staffer", "expires": ...}}   (oldest first) */
 #include "svc.h"
 
 #include "../src/log.h"
@@ -28,17 +31,24 @@
 #define MS_SEND_DELAY 3   /* ponytail: fixed seconds between two SENDs from one account (Anope's senddelay); a config key if asked */
 #define MS_CHAN_MAX 200   /* accounts one channel or group memo reaches (a group holds at most 200) */
 #define MS_BOX_MAX 1000   /* max_memos' ceiling: READ/DEL selections are sized for it */
+#define MS_NEWS_MAX 20    /* news items kept */
+#define MS_NEWS_SHOWN 3   /* ponytail: the newest ones, shown to whoever connects; a config key if asked */
+#define MS_NEWS_TEXT 300  /* bytes: fits one NOTICE with its number, date, author and end */
+#define MS_NEWS_DAYS 30   /* an item without a time leaves after this */
 
 typedef struct {
     int enabled;
     char nick[64], user[64], host[256], realname[256];
     int max_memos; /* per account: a full box refuses new memos */
     int offline_hint; /* "leave a memo" to whoever messages a registered nick that is offline */
+    char store_file[512]; /* the news */
 } ms_cfg_t;
 static ms_cfg_t M;
+static account_store_t g_news;
+static int g_loaded; /* memoserv.json loaded */
 static int g_introduced; /* MemoServ was introduced this link session (off while NickServ is off) */
 
-int ms_config(toml_node_t *raw, char *err, size_t errsz) {
+int ms_config(toml_node_t *raw, const char *config_path, char *err, size_t errsz) {
     memset(&M, 0, sizeof M);
     toml_node_t *t = tx_table(raw, "memoserv"), *d;
     M.enabled = !(t && (d = tx_bool(t, "enabled")) && !d->u.boolean);
@@ -58,8 +68,24 @@ int ms_config(toml_node_t *raw, char *err, size_t errsz) {
         M.max_memos = (int)d->u.int64;
     }
     if (!irc_valid_nick(M.nick, 30)) { snprintf(err, errsz, "[memoserv] nick is not a valid nickname"); return -1; }
+    char rel[512] = "memoserv.json";
+    svc_toml_str(t, "store_file", rel, sizeof rel);
+    const char *slash = strrchr(config_path, '/');
+    if (rel[0] == '/' || !slash) snprintf(M.store_file, sizeof M.store_file, "%s", rel);
+    else snprintf(M.store_file, sizeof M.store_file, "%.*s/%s", (int)(slash - config_path), config_path, rel);
     return 0;
 }
+
+int ms_start(char *err, size_t errsz) {
+    if (!M.enabled || !ns_accounts()) return 0;
+    char note[700];
+    if (accounts_load(&g_news, M.store_file, 5, note, sizeof note) != 0) { snprintf(err, errsz, "%s", note); return -1; }
+    if (note[0]) log_warn("memoserv", "%s", note);
+    g_loaded = 1;
+    return 0;
+}
+
+void ms_shutdown(void) { if (g_loaded) accounts_free(&g_news); g_loaded = 0; }
 
 void *ms_save(void) {
     ms_cfg_t *o = malloc(sizeof *o);
@@ -70,16 +96,17 @@ void ms_restore(void *old) { if (old) M = *(ms_cfg_t *)old; free(old); }
 void ms_rehashed(void *old, char *kept, size_t keptsz) {
     ms_cfg_t *o = old;
     if (!o) return;
-    /* On or off and the bot's identity: it is introduced when the link session starts. max_memos applies at once. */
+    /* On or off, the bot's identity and the file: introduced and loaded at start. max_memos applies at once. */
     if (o->enabled != M.enabled || strcmp(o->nick, M.nick) || strcmp(o->user, M.user) || strcmp(o->host, M.host) ||
-        strcmp(o->realname, M.realname)) {
+        strcmp(o->realname, M.realname) || strcmp(o->store_file, M.store_file)) {
         M.enabled = o->enabled;
         memcpy(M.nick, o->nick, sizeof M.nick);
         memcpy(M.user, o->user, sizeof M.user);
         memcpy(M.host, o->host, sizeof M.host);
         memcpy(M.realname, o->realname, sizeof M.realname);
+        memcpy(M.store_file, o->store_file, sizeof M.store_file);
         size_t l = strlen(kept);
-        snprintf(kept + l, keptsz - l, "%s[memoserv] enabled/nick/user/host/realname", l ? ", " : "");
+        snprintf(kept + l, keptsz - l, "%s[memoserv] enabled/nick/user/host/realname/store_file", l ? ", " : "");
     }
     free(o);
 }
@@ -538,6 +565,88 @@ void ms_login(const char *nick, const char *account) {
         sayf(nick, "You have %d new memo%s -- /msg %s READ NEW to read %s, LIST to see them all", nn, nn == 1 ? "" : "s", M.nick, nn == 1 ? "it" : "them");
 }
 
+/* --- NEWS --------------------------------------------------------------------------------------------------------- */
+
+static time_t n_time(cJSON *item, const char *k) {
+    cJSON *v = cJSON_GetObjectItemCaseSensitive(item, k);
+    return cJSON_IsNumber(v) ? (time_t)v->valuedouble : 0;
+}
+static void n_date(time_t t, const char *fmt, char *out, size_t outsz) { strftime(out, outsz, fmt, gmtime(&t)); }
+
+void ms_tick(void) {
+    if (!g_loaded) return;
+    time_t now = time(NULL);
+    for (cJSON *n = g_news.data->child, *next; n; n = next) {
+        next = n->next;
+        if (n_time(n, "expires") > now) continue;
+        char id[24];
+        snprintf(id, sizeof id, "%s", m_str(n, "name"));
+        log_info("memoserv", "news #%s expired", id);
+        accounts_drop(&g_news, id);
+    }
+    accounts_flush(&g_news);
+}
+
+void ms_connected(const char *nick) {
+    if (!g_introduced || !g_loaded) return;
+    int skip = accounts_count(&g_news) - MS_NEWS_SHOWN;
+    cJSON *n;
+    cJSON_ArrayForEach(n, g_news.data) {
+        if (skip-- > 0) continue;
+        char day[40];
+        n_date(n_time(n, "created_at"), "%b %d %Y", day, sizeof day);
+        sayf(nick, "\002News\002 (%s): %s", day, m_str(n, "text"));
+    }
+}
+
+/* NEWS, for everybody; NEWS ADD [+time] <text> and NEWS DEL <number>, for services admins. */
+static void cmd_news(const char *to, const char *me, const char *sub, const char *text) {
+    int admin = ns_is_admin_account(me);
+    char till[40];
+    cJSON *n;
+    if (!sub || strcasecmp(sub, "LIST") == 0) {
+        if (!accounts_count(&g_news)) { say(to, "There is no news"); return; }
+        cJSON_ArrayForEach(n, g_news.data) {
+            char day[40], more[140] = "";
+            n_date(n_time(n, "created_at"), "%b %d %Y", day, sizeof day);
+            n_date(n_time(n, "expires"), "%b %d %Y %H:%M UTC", till, sizeof till);
+            if (admin) snprintf(more, sizeof more, " (by %s, until %s)", m_str(n, "by"), till);
+            sayf(to, "  #%s %s: %s%s", m_str(n, "name"), day, m_str(n, "text"), more);
+        }
+        return;
+    }
+    int add = strcasecmp(sub, "ADD") == 0;
+    if (!add && strcasecmp(sub, "DEL") != 0) { say(to, admin ? "Syntax: NEWS, NEWS ADD [+time] <text>, or NEWS DEL <number>" : "Syntax: NEWS"); return; }
+    if (!admin) { say(to, "Only services admins can change the news"); return; }
+    if (!add) {
+        char id[24];
+        snprintf(id, sizeof id, "%s", text + (*text == '#'));
+        if (!id[0]) { say(to, "Syntax: NEWS DEL <number>"); return; }
+        if (!accounts_drop(&g_news, id)) { sayf(to, "There is no news #%s -- NEWS shows the numbers", id); return; }
+        sayf(to, "News #%s is deleted", id);
+        log_info("memoserv", "%s deleted news #%s", me, id);
+        return;
+    }
+    long secs = svc_take_time(&text);
+    if (!text[0]) { say(to, "Syntax: NEWS ADD [+time] <text> -- e.g. NEWS ADD +3d Maintenance on Saturday, 22:00 UTC"); return; }
+    if (strlen(text) > MS_NEWS_TEXT) { sayf(to, "That is too long (%zu bytes; at most %d)", strlen(text), MS_NEWS_TEXT); return; }
+    if (accounts_count(&g_news) >= MS_NEWS_MAX) { sayf(to, "There are %d news items already -- delete one first (NEWS DEL <number>)", MS_NEWS_MAX); return; }
+    long last = 0;
+    cJSON_ArrayForEach(n, g_news.data) if (atol(m_str(n, "name")) > last) last = atol(m_str(n, "name"));
+    char id[24];
+    snprintf(id, sizeof id, "%ld", last + 1);
+    time_t end = time(NULL) + (secs ? secs : MS_NEWS_DAYS * 86400L);
+    n = accounts_create(&g_news, id);
+    cJSON_AddStringToObject(n, "text", text);
+    cJSON_AddStringToObject(n, "by", me);
+    cJSON_AddNumberToObject(n, "expires", (double)end);
+    accounts_changed(&g_news, n);
+    n_date(end, "%b %d %Y %H:%M UTC", till, sizeof till);
+    if (ns_hub_marks_new()) sayf(to, "News #%s is added: whoever connects until %s is told. Who is online now isn't -- /GNOTICE reaches them", id, till);
+    else sayf(to, "News #%s is added, until %s, but only NEWS shows it: the hub is older and doesn't tell services who has just connected", id, till);
+    log_info("memoserv", "%s added news #%s (until %s): %s", me, id, till, text);
+}
+
 /* At most one hint per sender and offline nick every OFFLINE_HINT_EVERY seconds: a script retrying a dead nick hears it once. */
 #define OFFLINE_HINT_EVERY 600
 #define OFFLINE_HINT_SLOTS 256
@@ -589,6 +698,17 @@ static const svc_help_t MS_HELP[] = {
      "A copy for every registered account, but for those who turned memos off or have a full box. CANCEL @all takes\n"
      "back the copies nobody has read yet.\n"
      "Example: /msg MemoServ SEND @all The network moves to a new host on Sunday, 10:00 UTC", 1},
+    {"NEWS", "the network's news",
+     "Syntax: NEWS\n"
+     "What the network's staff has announced, oldest first. The newest three are shown to you when you connect.\n"
+     "Example: /msg MemoServ NEWS", 0},
+    {"NEWS ADD|NEWS DEL", "(admin) change the news everybody sees on connecting",
+     "Syntax: NEWS ADD [+time] <text>\n"
+     "        NEWS DEL <number>\n"
+     "Whoever connects is told the newest three, registered or not, until their time is over (+12h, +3d; 30 days\n"
+     "without one). At most 300 bytes each, and 20 of them. Who is online already isn't told: use /GNOTICE for that.\n"
+     "Examples: /msg MemoServ NEWS ADD +3d Maintenance on Saturday, 22:00 UTC: expect a short split\n"
+     "          /msg MemoServ NEWS DEL 2", 1},
     {"FORWARD", "pass a memo on to somebody else",
      "Syntax: FORWARD <number> <nick|account|#channel|!group|@staff>\n"
      "Sends a copy of one of your memos (LIST shows the numbers), as SEND would. The reader sees who wrote it and\n"
@@ -672,6 +792,7 @@ int ms_privmsg(const char *target, const char *from_nick, const char *text) {
     const char *acc = ns_account_of(from_nick);
     if (acc) snprintf(me, sizeof me, "%s", acc);
     if (strcasecmp(cmd, "SEND") == 0) { cmd_send(from_nick, me[0] ? me : NULL, a, a ? svc_skip_words(text, 2) : "", NULL); return 1; }
+    if (strcasecmp(cmd, "NEWS") == 0) { cmd_news(from_nick, me, a, a ? svc_skip_words(text, 2) : ""); return 1; }
     int known = !strcasecmp(cmd, "LIST") || !strcasecmp(cmd, "READ") || !strcasecmp(cmd, "DEL") || !strcasecmp(cmd, "CANCEL") ||
                 !strcasecmp(cmd, "FORWARD") || !strcasecmp(cmd, "IGNORE") || !strcasecmp(cmd, "SET") || !strcasecmp(cmd, "INFO");
     if (!known) { sayf(from_nick, "Unknown command %s -- /msg %s HELP lists them", cmd, M.nick); return 1; }

@@ -826,8 +826,9 @@ static void handle_uid(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     server_add_user(srv, cl);
     server_monitor_notify(srv, cl, 1);
     server_watch_notify(srv, cl, 1);
-    link_svc_user(srv, cl, SVC_EV_USER);
-    if (server_synced(from)) far_notice(srv, cl, "connecting", NULL); /* burst users aren't new connections */
+    int fresh = server_synced(from); /* burst users aren't new connections */
+    link_svc_user(srv, cl, fresh ? SVC_EV_NEW : SVC_EV_USER);
+    if (fresh) far_notice(srv, cl, "connecting", NULL);
     /* forward with hop + 1 */
     char line[1100], hopb[8];
     snprintf(hopb, sizeof hopb, "%d", atoi(msg->params[1]) + 1);
@@ -2018,7 +2019,7 @@ void netsync_handle(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
 void netsync_introduce_user(server_t *srv, client_t *cl) {
     netsync_assign_uid(srv, cl);
     if (!cl->nick_ts) cl->nick_ts = (long)time(NULL);
-    link_svc_user(srv, cl, SVC_EV_USER);
+    link_svc_user(srv, cl, SVC_EV_NEW);
     if (!netsync_has_links(srv)) return;
     for (link_conn_t *lc = srv->links; lc; lc = lc->next) send_uid_line(srv, lc, cl);
 }

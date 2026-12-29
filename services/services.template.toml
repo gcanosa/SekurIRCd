@@ -181,6 +181,9 @@ realname = "Channel Registration Service"
 # [optional] Someone who messages a registered nick that is offline gets a
 # notice from MemoServ on how to leave a memo (once per nick every 10 min).
 #offline_hint = true
+# [optional] The news everybody sees on connecting (admins: /msg MemoServ HELP
+# NEWS ADD), relative to this file (restart to change).
+#store_file = "memoserv.json"
 
 # =============================================================================
 #  [groupserv] -- groups of accounts (!staff) for ChanServ access lists

@@ -148,8 +148,9 @@ void link_notify_channel_new(struct server *srv, struct channel *chan, struct cl
 void link_notify_merge_ranks(struct server *srv, struct channel *chan, struct client *u, int rank);
 
 /* The services user feed (links with watch_users): SVCUSER <uid> <nick> <user> <realhost> <ip> <account|*> <certfp|*>
- * <server> on connect/update, SVCNICK <uid> <nick>, SVCQUIT <uid>, SVCACCOUNT <uid> <account|*>. Service bots are skipped. */
-enum { SVC_EV_USER, SVC_EV_NICK, SVC_EV_QUIT, SVC_EV_ACCOUNT };
+ * <server> <new> on connect/update, SVCNICK <uid> <nick>, SVCQUIT <uid>, SVCACCOUNT <uid> <account|*>. Service bots are skipped.
+ * <new> is 1 for somebody who has just connected (SVC_EV_NEW), 0 in a resend or a server's burst. */
+enum { SVC_EV_USER, SVC_EV_NEW, SVC_EV_NICK, SVC_EV_QUIT, SVC_EV_ACCOUNT };
 void link_svc_user(struct server *srv, struct client *cl, int ev);
 /* After a rehash: tell the services daemon(s) to reload their config (SVCREHASH; older services ignore it). */
 void link_svc_rehash(struct server *srv);

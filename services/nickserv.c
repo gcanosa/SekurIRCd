@@ -5,7 +5,7 @@
  *
  * What the hub tells us (src/link.c):
  *   SVCINFO <hub> :<network>  (first, after our SVCWATCH)
- *   SVCUSER <uid> <nick> <user> <realhost> <ip> <account|*> <certfp|*> <server>   (connect / update)
+ *   SVCUSER <uid> <nick> <user> <realhost> <ip> <account|*> <certfp|*> <server> <new>   (connect / update)
  *   SVCNICK <uid> <newnick>    SVCQUIT <uid>    SVCACCOUNT <uid> <account|*>
  *   SVCSASL <cid> S <mech> <certfp|*> <ip>  |  SVCSASL <cid> C <data>  |  SVCSASL <cid> D A
  *   SVCREGISTER <cid> <ip> <account> <email|*> :<password>
@@ -1008,9 +1008,14 @@ static void bot_nick_check(nsuser_t *u) {
 
 /* --- user feed ------------------------------------------------------------------------------------------------------ */
 
-/* SVCUSER <uid> <nick> <user> <realhost> <ip> <account|*> <certfp|*> <server> */
+static int g_marks_new;
+int ns_hub_marks_new(void) { return g_marks_new; }
+
+/* SVCUSER <uid> <nick> <user> <realhost> <ip> <account|*> <certfp|*> <server> [new]: `new` is 1 when they have just connected, 0 when
+ * the hub repeats who is there (services came back, a netsplit healed). An older hub doesn't send it. */
 static void ev_user(irc_message_t *m) {
     if (m->nparams < 8) return;
+    g_marks_new = m->nparams > 8;
     nsuser_t *u = user_by_uid(m->params[0]);
     int fresh = !u;
     if (!u) {
@@ -1030,6 +1035,7 @@ static void ev_user(irc_message_t *m) {
     snprintf(u->account, sizeof u->account, "%s", strcmp(m->params[5], "*") ? m->params[5] : "");
     snprintf(u->certfp, sizeof u->certfp, "%s", strcmp(m->params[6], "*") ? m->params[6] : "");
     snprintf(u->server, sizeof u->server, "%s", m->params[7]);
+    if (fresh && g_marks_new && strcmp(m->params[8], "1") == 0) ms_connected(u->nick);
     if (renamed) { enforce_check(u); bot_nick_check(u); }
     if (fresh && sasl_seen_check(u) && !one_login_too_many(u)) { ajoin_send(u->uid, u->account); ms_login(u->nick, u->account); hs_login(u->nick, u->account); } /* SASL: no SVCACCOUNT follows */
     oper_sync(u); /* a SASL login made before registration, or a user the hub resent after a services restart */

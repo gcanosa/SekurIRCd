@@ -191,7 +191,7 @@ static int load_app_config(const char *path, app_cfg_t *cfg, char *errbuf, size_
     if (cfg->backup_count > 50) cfg->backup_count = 50; /* each rotation is that many rename()s */
     resolve_against_dir(path, cfg->storage_path, cfg->storage_path, sizeof cfg->storage_path);
 
-    if (ns_config(raw, path, errbuf, errbufsz) != 0 || ms_config(raw, errbuf, errbufsz) != 0 || gs_config(raw, path, errbuf, errbufsz) != 0 ||
+    if (ns_config(raw, path, errbuf, errbufsz) != 0 || ms_config(raw, path, errbuf, errbufsz) != 0 || gs_config(raw, path, errbuf, errbufsz) != 0 ||
         hs_config(raw, path, errbuf, errbufsz) != 0 || bs_config(raw, path, errbuf, errbufsz) != 0) {
         toml_free(res);
         return -1;
@@ -679,7 +679,7 @@ void svc_toml_str(toml_node_t *t, const char *k, char *out, size_t outsz) {
 }
 
 /* The time `*text` starts with ("+2h flooding"), taken off it: its seconds, 0 = there is none. */
-static long take_time(const char **text) {
+long svc_take_time(const char **text) {
     char w[24];
     *text += strspn(*text, " ");
     size_t n = strcspn(*text, " ");
@@ -1936,7 +1936,7 @@ static void cmd_akick(const char *from_nick, char *args) {
         if (norm[0] == '=' && too_high(from_nick, rec, got, norm + 1, nick_level(rec, "", norm + 1))) return;
         char reason[AKICK_REASON + 1], till[60] = "";
         const char *text = save ? save : "";
-        long secs = take_time(&text);
+        long secs = svc_take_time(&text);
         double until = secs ? (double)time(NULL) + (double)secs : 0;
         if (secs) time_text(until, " until %Y-%m-%d %H:%M UTC", till, sizeof till);
         snprintf(reason, sizeof reason, "%s", text);
@@ -2483,7 +2483,7 @@ static void cmd_svc_ban(const char *from_nick, char *args, int mute) {
     cJSON *rec = authorize(from_nick, chan, save, 'h', &got);
     if (!rec) return;
     const char *text = save ? save : "";
-    long secs = take_time(&text);
+    long secs = svc_take_time(&text);
     if (strpbrk(target, "!@*?.:/=~")) {
         char mask[300], plain[300], ban[340], m[500], span[40] = "";
         if (strlen(target) > 200 || target[0] == '!' || target[0] == '~' || normalize_mask(target, mask, sizeof mask) != 0) {
@@ -3998,6 +3998,7 @@ static int run_session(void) {
         store_flush();
         ns_tick();
         gs_tick();
+        ms_tick();
         hs_tick();
         bs_tick();
         st_tick();
@@ -4234,6 +4235,12 @@ int main(int argc, char **argv) {
         if (pidfile[0]) unlink(pidfile);
         return 1;
     }
+    if (ms_start(errbuf, sizeof errbuf) != 0) {
+        log_error("memoserv", "%s", errbuf);
+        fprintf(stderr, "services:  %s\n", errbuf);
+        if (pidfile[0]) unlink(pidfile);
+        return 1;
+    }
     if (hs_start(errbuf, sizeof errbuf) != 0) {
         log_error("hostserv", "%s", errbuf);
         fprintf(stderr, "services:  %s\n", errbuf);
@@ -4285,6 +4292,7 @@ int main(int argc, char **argv) {
     store_flush();
     bs_shutdown();
     hs_shutdown();
+    ms_shutdown();
     gs_shutdown();
     ns_shutdown();
     if (pidfile[0]) unlink(pidfile);

@@ -1,6 +1,6 @@
 """The second round against Anope and Atheme (2026-12-29): ChanServ MUTE, MODE, GETKEY, CLEAR, STATUS, SEEN, SYNC, CLONE and
-AKICKs for a time, NickServ NEVEROP / NEVERGROUP, MemoServ FORWARD, @staff, @all and SET MEMOS, BotServ default_bot, and the
-opers' CLEARCHAN and CLONES."""
+AKICKs for a time, NickServ NEVEROP / NEVERGROUP, MemoServ FORWARD, @staff, @all, SET MEMOS and
+NEWS, BotServ default_bot, and the opers' CLEARCHAN and CLONES."""
 import json
 import os
 import time
@@ -311,6 +311,67 @@ def test_memos_off_forward_staff_and_all():
         assert has(ms(boss, "CANCEL @all"), "taken back from 1 unread box")
         assert has(ms(a, "LIST"), "no memos")
         assert not has(ms(a, "HELP"), "SEND @ALL") and has(ms(boss, "HELP"), "SEND @ALL")
+
+
+def news(c, wait=1.0):
+    """The news lines a client was told, without asking."""
+    return [l.split(" :", 1)[1] for l in c.drain(wait) if "NOTICE" in l and "\x02News\x02" in l]
+
+
+def test_news_on_connecting():
+    with server() as s:
+        boss, a = register(s, "boss", "staffer", "password1"), register(s, "alice", "alice", "password1")
+        assert has(ms(a, "NEWS"), "There is no news")
+        assert has(ms(a, "NEWS ADD I am staff"), "Only services admins") and has(ms(a, "NEWS DEL 1"), "Only services admins")
+        assert has(ms(boss, "NEWS ADD"), "Syntax: NEWS ADD") and has(ms(boss, "NEWS ADD +2d"), "Syntax: NEWS ADD")
+        assert has(ms(boss, "NEWS ADD " + "x" * 301), "too long")
+        a.drain(0.1)
+        r = ms(boss, "NEWS ADD first :of all")
+        assert has(r, "News #1 is added: whoever connects until"), r
+        for t in ("+3d second", "+3s short", "fourth"):
+            assert has(ms(boss, f"NEWS ADD {t}"), "is added")
+        assert not news(a), "who is here already isn't told"
+        time.sleep(3)
+        g = s.client("guest")
+        got = news(g)
+        assert [l.split("): ")[1] for l in got] == ["first :of all", "second", "fourth"], got
+        ms(boss, "NEWS ADD fifth")
+        assert [l.split("): ")[1] for l in news(s.client("guest2"))] == ["second", "fourth", "fifth"], "the newest three"
+        r = ms(g, "NEWS")
+        assert has(r, "#1 ") and has(r, "#5 ") and not has(r, "short") and not has(r, "staffer"), r
+        assert has(ms(boss, "NEWS"), "second (by staffer, until ")
+        assert has(ms(boss, "NEWS DEL 3"), "no news #3") and has(ms(boss, "NEWS DEL #2"), "News #2 is deleted")
+        assert not has(ms(g, "HELP"), "NEWS ADD") and has(ms(boss, "HELP"), "NEWS ADD")
+        # services come back: the hub repeats everybody, and nobody is told again
+        g.drain(0.1)
+        time.sleep(1.2)
+        s.services.proc.terminate()
+        s.services.proc.wait(5)
+        s.services.start()
+        time.sleep(1)
+        assert has(ms(g, "NEWS"), "#5 "), "kept in the file"
+        assert not news(g)
+        assert len(news(s.client("guest3"))) == 3
+
+
+def test_news_across_servers():
+    net = Network(cfg=ACC)
+    try:
+        net.add("hub")
+        net.add("leaf", parent="hub")
+        net.start()
+        boss = register(net["hub"], "boss", "staffer", "password1")
+        old = net.client("leaf", "old")
+        assert has(ms(boss, "NEWS ADD hello"), "News #1 is added")
+        assert len(news(net.client("leaf", "far"))) == 1, "on another server too"
+        boss.say("OPER boss bosspw", 0.8)
+        old.drain(0.1)
+        boss.say("SQUIT leaf.test.net :split", 0.5)
+        net.wait_converged()
+        assert has(ms(old, "NEWS"), "hello") and not news(old), "a netsplit that heals isn't a new connection"
+        assert len(news(net.client("leaf", "far2"))) == 1
+    finally:
+        net.stop()
 
 
 def test_default_bot_and_the_commands_in_the_channel():
