@@ -157,6 +157,7 @@ static const cmd_entry_t DISPATCH[] = {
     {"TIME", cmd_time, 0, 1, 0},
     {"INFO", cmd_info, 0, 1, 0},
     {"HELP", cmd_help, 0, 1, 0},
+    {"HELPOP", cmd_help, 0, 1, 0}, /* UnrealIRCd's name: many clients keep /help to themselves */
     {"MOTD", cmd_motd, 0, 1, 0},
     {"RULES", cmd_rules, 0, 1, 0},
     {"OPERMOTD", cmd_opermotd, 0, 1, 1},
@@ -373,7 +374,7 @@ static void dispatch_inner(server_t *srv, client_t *cl, irc_message_t *msg) {
     }
     if (cl->registered && !OPER_CAN(cl, OPER_PRIV_IMMUNE) && server_is_shunned(srv, cl)) {
         /* SHUN: only harmless/informational commands still work; everything else is silently dropped. */
-        static const char *ALLOWED[] = {"PING", "PONG", "QUIT", "PART", "MOTD", "VERSION", "TIME", "LUSERS", "HELP", "ADMIN", "INFO", "CAP", "RULES"};
+        static const char *ALLOWED[] = {"PING", "PONG", "QUIT", "PART", "MOTD", "VERSION", "TIME", "LUSERS", "HELP", "HELPOP", "ADMIN", "INFO", "CAP", "RULES"};
         int ok = 0;
         for (size_t a = 0; a < sizeof ALLOWED / sizeof ALLOWED[0]; a++) if (strcasecmp(msg->command, ALLOWED[a]) == 0) { ok = 1; break; }
         if (!ok) return;

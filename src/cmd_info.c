@@ -197,7 +197,7 @@ static const help_entry_t HELP_TABLE[] = {
                   "User avatars (IRCv3 metadata), when this server has them on. METADATA * SET avatar :https://... sets yours, without a URL "
                   "it is removed; METADATA <nick> GET avatar shows someone's.",
                   "IRC operators (host privilege): METADATA <nick> CLEAR removes someone's avatar."}},
-    {"MODE", {"MODE <channel|nick> [modestring [args...]]", "Query or change channel/user modes."}},
+    {"MODE", {"MODE <channel|nick> [modestring [args...]]", "Query or change channel/user modes. What they mean: /HELP CHMODES (channels), /HELP UMODES (your own), /HELP EXTBANS (bans by account, for a time and so on)."}},
     {"OPER", {"OPER <name> <password>", "Become an IRC operator using a configured [[operators]] login."}},
     {"INVITE", {"INVITE <nick> <channel>", "Invite a user to a channel, bypassing +i once."}},
     {"KNOCK", {"KNOCK <channel>", "Ask channel ops for an invite to a +i/+k channel."}},
@@ -296,8 +296,8 @@ static const help_entry_t HELP_TABLE[] = {
             "/BS HELP <command> explains each."}},
     {"NS", {"NS <command> [args...]",
             "Shorthand for /msg NickServ <command> (also NICKSERV); CS and CHANSERV do the same for ChanServ, MS and MEMOSERV for MemoServ "
-            "(memos: messages left for a registered user who is offline -- /MS HELP), GS and GROUPSERV for GroupServ "
-            "(groups of accounts, e.g. !staff, usable in ChanServ access lists -- /GS HELP), HS and HOSTSERV for HostServ "
+            "(memos: messages left for a registered user who is offline -- /MS HELP).",
+            "GS and GROUPSERV are for GroupServ (groups of accounts, e.g. !staff, usable in ChanServ access lists -- /GS HELP), HS and HOSTSERV for HostServ "
             "(vhosts: request one or take an offered one -- /HS HELP), BS and BOTSERV for BotServ (bots for your channel -- /BS HELP). "
             "/NS HELP lists the NickServ commands: REGISTER, IDENTIFY, GHOST, REGAIN, RESETPASS, GROUP, SET, DROP and more."}},
     {"AUTHENTICATE", {"AUTHENTICATE PLAIN|SCRAM-SHA-256|EXTERNAL",
@@ -317,44 +317,134 @@ static const help_entry_t HELP_TABLE[] = {
     {"MOTD", {"MOTD [<server>]", "Show the message of the day."}},
     {"RULES", {"RULES", "Show the network rules."}},
     {"OPERMOTD", {"OPERMOTD", "Show the operator message of the day. Server-oper only."}},
-    {"HELP", {"HELP [command]", "Show this general summary, or detailed usage for one command."}},
+    {"HELP", {"HELP [<command>|CHMODES|UMODES|EXTBANS]", "Show the general summary, detailed usage for one command, or what the modes mean. HELPOP is the same command, for clients that keep /HELP to themselves."}},
 };
 
-static const char *GENERAL_HELP[] = {
+/* What the mode letters mean. Every letter in 004 and in EXTBAN= (server.c) has a line that starts with it: test_commands.py checks. */
+static const char *const CHMODES_HELP[] = {
+    "Channel modes -- /MODE #channel +<letters> [parameters]; - takes one off again.",
+    "+n  no messages from outside the channel",
+    "+t  only halfops and up change the topic",
+    "+i  invite only",
+    "+m  moderated: only voice and up may talk",
+    "+k <key>  a key is needed to join",
+    "+l <number>  at most that many users",
+    "+p  private: hides the channel from everybody outside it",
+    "+s  secret: hides the channel from everybody outside it",
+    "+b <mask>  ban; no mask lists them. More than masks: /HELP EXTBANS",
+    "+e <mask>  exception: a ban does not apply to these users",
+    "+I <mask>  these users need no invite under +i",
+    "+q <nick>  owner (~), above everybody else",
+    "+a <nick>  admin (&)",
+    "+o <nick>  op (@)",
+    "+h <nick>  halfop (%)",
+    "+v <nick>  voice (+): may talk under +m",
+    "+c  refuses messages with colors, except from voice and up",
+    "+S  takes colors out of messages",
+    "+C  no CTCP to the channel, except from voice and up",
+    "+T  no notices to the channel, except from voice and up",
+    "+G  stars out this server's bad words",
+    "+f <lines>:<seconds>  kicks whoever sends more lines than that. [10j#R5,30m,7t#b]:15 also limits joins, messages and more",
+    "+j <joins>:<seconds>  refuses joins once there were that many",
+    "+L <#channel>  whoever +l or +i keeps out goes to that channel",
+    "+z  only users with a secure (TLS) connection may join",
+    "+R  only users logged in to an account may join",
+    "+M  only users logged in to an account, or with voice and up, may talk",
+    "+O  only IRC operators may join",
+    "+D  a join is shown once the user speaks or gets a rank",
+    "+u  only halfops and up see the users without a rank",
+    "+N  no nick changes, except by halfops and up",
+    "+Q  no kicks, except by IRC operators",
+    "+V  no invites, except by halfops and up",
+    "+K  no KNOCK",
+    "+P  permanent: the channel stays when it is empty. Only IRC operators set it",
+    "+r  registered with ChanServ, which sets it",
+    NULL};
+
+static const char *const UMODES_HELP[] = {
+    "User modes -- /MODE <your nick> +<letters>; - takes one off again.",
+    "+i  invisible: left out of WHO and NAMES for people who share no channel with you",
+    "+x  your host is cloaked; -x shows the real one",
+    "+w  receive WALLOPS",
+    "+s  receive server notices",
+    "+d  deaf: no channel messages reach you, private ones do",
+    "+D  private messages only from IRC operators",
+    "+R  private messages only from users logged in to an account",
+    "+Z  private messages only to and from users with a secure (TLS) connection",
+    "+g  private messages only from nicks on your ACCEPT list (/HELP ACCEPT)",
+    "+T  no CTCP",
+    "+p  WHOIS hides your channels",
+    "+I  WHOIS hides your idle time",
+    "+B  marks you as a bot",
+    "Set by the server:",
+    "+o  IRC operator (/OPER)",
+    "+r  logged in to an account",
+    "+z  secure (TLS) connection",
+    "IRC operators only:",
+    "+H  hides that you are an operator",
+    "+q  only IRC operators can kick you",
+    "+W  tells you when somebody does a WHOIS on you",
+    "+F  notices about connections on the other servers",
+    NULL};
+
+static const char *const EXTBANS_HELP[] = {
+    "Extended bans go where a mask goes -- /MODE #channel +b ~a:alice. The long names work too.",
+    "~a:<account>  ~account: users logged in to that account",
+    "~r:<realname>  ~realname: by real name; * and ? match anything",
+    "~j:<#channel>  ~channel: users who are in that channel",
+    "~z  everybody with a secure (TLS) connection",
+    "~S:<fingerprint>  ~certfp: by TLS client certificate",
+    "These say what happens, and take a mask or one of the above:",
+    "~m:<mask>  ~quiet: may join, but not talk",
+    "~n:<mask>  ~nickchange: may not change nick; voice and up may",
+    "~t:<minutes>:<mask>  ~time: the ban is lifted after that time",
+    "~f:<#channel>:<mask>  ~forward: goes to that channel instead",
+    "Example: /MODE #channel +b ~t:60:~m:~a:alice mutes the account alice for an hour.",
+    NULL};
+
+static const struct { const char *name; const char *const *lines; } HELP_TOPICS[] = {
+    {"CHMODES", CHMODES_HELP}, {"EXTBANS", EXTBANS_HELP}, {"UMODES", UMODES_HELP},
+};
+
+static const char *const GENERAL_HELP[] = {
     "SekurIRCd commands: NICK USER JOIN PART QUIT PRIVMSG NOTICE TOPIC NAMES",
     "WHO WHOIS WHOWAS AWAY SETNAME MODE OPER INVITE KNOCK LIST LINKS MAP KICK",
     "KILL MONITOR WATCH SILENCE USERHOST ISON WALLOPS ADMIN LUSERS STATS VERSION",
     "TIME INFO MOTD RULES OPERMOTD REHASH VHOST CHGHOST SETHOST CHGIDENT SETIDENT CHGNAME",
     "SAJOIN SAPART SAMODE CONNECT SQUIT TRACE SERVLIST SQUERY REGISTER AUTHENTICATE CERT NS CS MS GS HS BS.",
     "Type /HELP <command> for that command's usage and parameters.",
+    "Modes: /HELP CHMODES (channels), /HELP UMODES (your own), /HELP EXTBANS (special bans).",
 };
 
+/* 704, the lines (up to `max`, or a NULL), 706. */
+static void send_help(client_t *cl, const char *topic, const char *const *lines, size_t max) {
+    const char *p[] = {topic};
+    client_reply(cl, N_HELPSTART, p, 1, "Help");
+    for (size_t i = 0; i < max && lines[i]; i++) client_reply(cl, N_HELPTXT, p, 1, lines[i]);
+    client_reply(cl, N_ENDOFHELP, p, 1, "End of /HELP");
+}
+
+/* HELP and HELPOP */
 void cmd_help(server_t *srv, client_t *cl, irc_message_t *msg) {
     (void)srv;
-    const char *topic = msg->nparams > 0 ? msg->params[0] : "*";
-    const char *p[] = {topic};
-
-    if (strcmp(topic, "*") != 0) {
-        /* names without an entry of their own: the services' shorthands are all in NS, UNQLINE is in QLINE and so on */
-        static const char *const ALIAS[][2] = {{"NICKSERV", "NS"}, {"CS", "NS"}, {"CHANSERV", "NS"}, {"MS", "NS"}, {"MEMOSERV", "NS"}, {"GS", "NS"},
-            {"GROUPSERV", "NS"}, {"HOSTSERV", "HS"}, {"BOTSERV", "BS"}, {"UNSHUN", "SHUN"}, {"UNELINE", "ELINE"}, {"UNQLINE", "QLINE"}, {"UNRESV", "RESV"}, {"UNXLINE", "XLINE"}};
-        for (size_t i = 0; i < sizeof ALIAS / sizeof ALIAS[0]; i++) if (strcasecmp(topic, ALIAS[i][0]) == 0) { topic = ALIAS[i][1]; break; }
-        for (size_t i = 0; i < sizeof HELP_TABLE / sizeof HELP_TABLE[0]; i++) {
-            if (strcasecmp(HELP_TABLE[i].cmd, topic) != 0) continue;
-            client_reply(cl, N_HELPSTART, p, 1, "Help");
-            for (int j = 0; j < 3 && HELP_TABLE[i].lines[j]; j++)
-                client_reply(cl, N_HELPTXT, p, 1, HELP_TABLE[i].lines[j]);
-            client_reply(cl, N_ENDOFHELP, p, 1, "End of /HELP");
-            return;
-        }
-        client_reply(cl, N_HELPNOTFOUND, p, 1, "No help available on this topic");
+    const char *asked = msg->nparams > 0 ? msg->params[0] : "*";
+    if (*asked == '?') asked++; /* "HELPOP ?topic", as on UnrealIRCd */
+    if (!*asked || strcmp(asked, "*") == 0) {
+        send_help(cl, "*", GENERAL_HELP, sizeof GENERAL_HELP / sizeof GENERAL_HELP[0]);
         return;
     }
 
-    client_reply(cl, N_HELPSTART, p, 1, "Help");
-    for (size_t i = 0; i < sizeof GENERAL_HELP / sizeof GENERAL_HELP[0]; i++)
-        client_reply(cl, N_HELPTXT, p, 1, GENERAL_HELP[i]);
-    client_reply(cl, N_ENDOFHELP, p, 1, "End of /HELP");
+    /* names without an entry of their own: the services' shorthands are all in NS, UNQLINE is in QLINE and so on */
+    static const char *const ALIAS[][2] = {{"NICKSERV", "NS"}, {"CS", "NS"}, {"CHANSERV", "NS"}, {"MS", "NS"}, {"MEMOSERV", "NS"}, {"GS", "NS"},
+        {"GROUPSERV", "NS"}, {"HOSTSERV", "HS"}, {"BOTSERV", "BS"}, {"UNSHUN", "SHUN"}, {"UNELINE", "ELINE"}, {"UNQLINE", "QLINE"}, {"UNRESV", "RESV"}, {"UNXLINE", "XLINE"},
+        {"HELPOP", "HELP"}, {"CHANMODES", "CHMODES"}};
+    const char *topic = asked;
+    for (size_t i = 0; i < sizeof ALIAS / sizeof ALIAS[0]; i++) if (strcasecmp(topic, ALIAS[i][0]) == 0) { topic = ALIAS[i][1]; break; }
+    for (size_t i = 0; i < sizeof HELP_TOPICS / sizeof HELP_TOPICS[0]; i++)
+        if (strcasecmp(HELP_TOPICS[i].name, topic) == 0) { send_help(cl, asked, HELP_TOPICS[i].lines, (size_t)-1); return; }
+    for (size_t i = 0; i < sizeof HELP_TABLE / sizeof HELP_TABLE[0]; i++)
+        if (strcasecmp(HELP_TABLE[i].cmd, topic) == 0) { send_help(cl, asked, HELP_TABLE[i].lines, sizeof HELP_TABLE[i].lines / sizeof HELP_TABLE[i].lines[0]); return; }
+    client_reply(cl, N_HELPNOTFOUND, (const char *[]){asked}, 1, "No help available on this topic");
 }
 
 void cmd_squery(server_t *srv, client_t *cl, irc_message_t *msg) {

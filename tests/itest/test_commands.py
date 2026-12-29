@@ -104,6 +104,35 @@ def test_who_whowas_and_server_queries():
             got(r, f" 365 al2 {mask.split()[-1]} :")
 
 
+def test_help_explains_every_mode():
+    """HELPOP is HELP, and its topics have a line for each letter the server advertises (004, EXTBAN=)."""
+    with Server() as s:
+        a = s.client("al")
+        welcome = a.lines + a.drain()
+        umodes, cmodes = next(l for l in welcome if " 004 " in l).split()[5:7]
+        extbans = next(l for l in welcome if " EXTBAN=" in l).split("EXTBAN=~,")[1].split()[0]
+
+        def texts(line, topic):
+            r = a.say(line)
+            assert all(len(l.encode()) <= 510 for l in r), [l for l in r if len(l.encode()) > 510]
+            assert f" 704 al {topic} :" in r[0] and f" 706 al {topic} :" in r[-1], r
+            return [l.split(" :", 1)[1] for l in r[1:-1]]
+
+        def letters(lines, sign):
+            return sorted(l[1] for l in lines if l[0] == sign)
+
+        assert letters(texts("HELPOP CHMODES", "CHMODES"), "+") == sorted(cmodes)
+        assert letters(texts("HELPOP ?umodes", "umodes"), "+") == sorted(umodes)
+        assert letters(texts("HELP EXTBANS", "EXTBANS"), "~") == sorted(extbans)
+        general = texts("HELP", "*")
+        assert texts("HELPOP", "*") == texts("HELPOP ?", "*") == general and any("CHMODES" in l for l in general)
+        assert texts("HELP HELPOP", "HELPOP") == texts("HELPOP HELP", "HELP")
+        assert any("BotServ" in l for l in texts("HELP NS", "NS"))
+        got(a.say("HELPOP nosuch"), " 524 al nosuch ")
+        a.say("JOIN #c")
+        got(a.say("MODE #c +b ~t:60:~m:~a:alice"), " MODE #c +b ~t:60:~m:~a:alice")  # the example in HELP EXTBANS
+
+
 def test_small_answers():
     with Server() as s:
         a, b = s.client("al"), s.client("bo")

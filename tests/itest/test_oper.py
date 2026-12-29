@@ -31,6 +31,7 @@ def test_shun_drops_messages_but_keeps_connection():
         boss.say("SHUN vic!*@* 10m x")  # no-op mask style: use host mask instead
         boss.say("UNSHUN vic!*@*")
         boss.say("SHUN *@127.0.0.1 10m test")
+        assert any(" 704 " in l for l in vic.say("HELPOP")), "HELP works under a SHUN, by both names"
         vic.say("PRIVMSG boss :muted?")
         assert not boss.saw(r"muted\?", 0.5)
         assert any("PONG" in l for l in vic.say("PING z"))
