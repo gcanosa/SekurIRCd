@@ -91,6 +91,7 @@ def test_who_whowas_and_server_queries():
         assert [l.replace("#s", "#x") for l in a.say("WHO #s")] == a.say("WHO #x"), "a secret channel looks like none"
         far.say("NICK far2"); far.say("NICK far3")
         got(a.say("WHOWAS far"), " 314 al far "); got(a.say("WHOWAS far2"), " 314 al far2 ")
+        got(a.say("WHOWAS far"), " 312 al far leaf.test.net :")
         a.say("NICK al2")
         got(far.say("WHOWAS al"), " 314 far3 al ")
         for c in ("TIME", "VERSION", "ADMIN", "INFO", "MOTD"):

@@ -34,9 +34,10 @@ typedef struct {
     int n;
 } textfile_t;
 
-/* One WHOWAS record: the four strings share a single heap block (nick is its start). NULLs until the slot is first used. */
+/* One WHOWAS record: the strings share a single heap block (nick is its start). NULLs until the slot is first used. */
 typedef struct {
-    const char *nick, *user, *host, *realname;
+    const char *nick, *user, *host, *realname, *ip, *account, *server; /* account: "" = not logged in */
+    time_t when; /* when they quit or changed nick */
 } whowas_entry_t;
 
 typedef struct kline_entry {
@@ -342,10 +343,9 @@ int server_client_line_hits(const char *mask, const char *line_type, const struc
 int server_eline_hits_ip(const kline_entry_t *e, const char *ip);
 int server_eline_ip(server_t *srv, const char *ip);
 
-/* Records nick/user/host/realname into the WHOWAS ring buffer -- called
- * from server_remove_client right before a client is freed. */
-void server_whowas_record(server_t *srv, const char *nick, const char *user,
-                           const char *host, const char *realname);
+/* Records who `cl` is now into the WHOWAS ring buffer -- called right before
+ * a client is freed or its nick changes. */
+void server_whowas_record(server_t *srv, const client_t *cl);
 
 /* Removes `cl` from every other client's /MONITOR list and notifies
  * watchers of the online/offline transition (server->all_clients scan --

@@ -145,7 +145,7 @@ void cmd_nick(server_t *srv, client_t *cl, irc_message_t *msg) {
 
     client_send(cl, line);
     server_send_common_channels(srv, cl, line, 0);
-    server_whowas_record(srv, cl->nick, client_ident(cl), cl->host, cl->realname);
+    server_whowas_record(srv, cl);
     server_monitor_notify(srv, cl, 0); /* MONITOR: old nick went offline, new one online below */
     server_watch_notify(srv, cl, 0);
 

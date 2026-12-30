@@ -838,7 +838,7 @@ void server_remove_client(server_t *srv, client_t *cl, const char *quit_reason) 
     net_release_class(srv, cl);
 
     if (cl->registered && !cl->is_service) {
-        server_whowas_record(srv, cl->nick, client_ident(cl), cl->host, cl->realname);
+        server_whowas_record(srv, cl);
         server_monitor_notify(srv, cl, 0);
         server_watch_notify(srv, cl, 0);
 
@@ -1409,12 +1409,11 @@ int server_defcon(server_t *srv) {
 
 /* --- WHOWAS -------------------------------------------------------------- */
 
-void server_whowas_record(server_t *srv, const char *nick, const char *user,
-                           const char *host, const char *realname) {
-    const char *in[4] = {nick, user, host, realname};
-    static const size_t cap[4] = {NICKLEN - 1, USERLEN - 1, HOSTLEN - 1, REALNAMELEN - 1}; /* the old fixed field sizes */
-    size_t len[4], total = 0;
-    for (int i = 0; i < 4; i++) { len[i] = strnlen(in[i], cap[i]); total += len[i] + 1; }
+void server_whowas_record(server_t *srv, const client_t *cl) {
+    enum { N = 7 };
+    const char *in[N] = {cl->nick, client_ident(cl), cl->host, cl->realname, cl->ip, cl->account, netsync_server_name_of(srv, cl)};
+    size_t len[N], total = 0;
+    for (int i = 0; i < N; i++) { len[i] = strlen(in[i]); total += len[i] + 1; }
     int ring = srv->cfg.limits.whowas_entries; /* [limits] whowas_entries; 0 keeps no WHOWAS at all */
     if (ring <= 0) return;
     char *blob = malloc(total), *p = blob;
@@ -1422,10 +1421,10 @@ void server_whowas_record(server_t *srv, const char *nick, const char *user,
     if (srv->whowas_head >= ring) srv->whowas_head = 0;
     whowas_entry_t *e = &srv->whowas[srv->whowas_head];
     free((void *)e->nick); /* the entry this overwrites (NULL the first time round) */
-    const char **dst[4] = {&e->nick, &e->user, &e->host, &e->realname};
-    for (int i = 0; i < 4; i++) {
-        memcpy(p, in[i], len[i]);
-        p[len[i]] = '\0';
+    const char **dst[N] = {&e->nick, &e->user, &e->host, &e->realname, &e->ip, &e->account, &e->server};
+    e->when = time(NULL);
+    for (int i = 0; i < N; i++) {
+        memcpy(p, in[i], len[i] + 1);
         *dst[i] = p;
         p += len[i] + 1;
     }

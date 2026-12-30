@@ -190,7 +190,7 @@ static const help_entry_t HELP_TABLE[] = {
              "+i users show only if you share a channel. The %fields form (WHOX) selects columns: t c u i h s n f d l a r."}},
     {"WHOIS", {"WHOIS [<nick|server>] <nick>", "Show detailed information about a user. With two arguments the user's own server answers, so idle time shows for users on other servers too."}},
     {"WHOWAS", {"WHOWAS <nick> [count]",
-                "Show recent nick/user/host records for someone who has since quit or changed nick."}},
+                "Show who had a nick before they quit or changed it: user, host, account, server and when. Opers with auspex see the real address too."}},
     {"AWAY", {"AWAY [:<message>]", "Mark yourself away, or (no argument) clear it."}},
     {"SETNAME", {"SETNAME :<realname>", "Change your realname without reconnecting (IRCv3 setname)."}},
     {"METADATA", {"METADATA <*|nick|channel> GET|LIST|SET|CLEAR|SUB|UNSUB|SUBS|SYNC [avatar] [:<url>]",

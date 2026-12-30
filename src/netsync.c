@@ -866,7 +866,7 @@ static void handle_nick(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     client_prefix(u, prefix, sizeof prefix);
     irc_build(line, sizeof line, NULL, 0, prefix, "NICK", NULL, 0, newnick);
     server_send_common_channels(srv, u, line, 0);
-    if (!u->is_service) server_whowas_record(srv, u->nick, client_ident(u), u->host, u->realname);
+    if (!u->is_service) server_whowas_record(srv, u);
     server_monitor_notify(srv, u, 0);
     server_watch_notify(srv, u, 0);
     rekey_nick(srv, u, newnick);

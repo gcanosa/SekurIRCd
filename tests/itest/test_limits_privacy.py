@@ -69,6 +69,25 @@ def test_whowas_can_be_turned_off_or_shrunk():
         assert any(" 314 " in l for l in o.say("WHOWAS a3", 0.4))
 
 
+def test_whowas_shows_account_server_and_when_and_the_address_only_to_opers():
+    acc = {"accounts": {"enabled": True, "store_file": "acc.json", "account_cloak": True}}
+    with Server(cfg=dict(OPERS, **acc)) as s:
+        a = s.client("a")
+        a.say("REGISTER a password1", 1.5)
+        s.client("plain").close(); a.close()
+        time.sleep(0.4)
+        o = s.client("o")
+        r = o.say("WHOWAS a", 0.5)
+        assert any(re.search(r" 314 o a ~?a users/a ", l) for l in r), r
+        assert any(l.endswith(" 330 o a a :was logged in as") for l in r), r
+        assert any(re.search(r" 312 o a irc\.test\.net :\w{3} \w{3} \d\d \d\d:\d\d:\d\d \d{4} UTC$", l) for l in r), r
+        assert not any("127.0.0.1" in l for l in r), ("the address behind a cloak is not for everyone", r)
+        assert " 369 " in r[-1]
+        assert not any(" 330 " in l for l in o.say("WHOWAS plain", 0.4)), "not logged in: no account line"
+        o.say("OPER boss bosspw", 0.8)
+        assert any(l.endswith(" 338 o a 127.0.0.1 :actually using host") for l in o.say("WHOWAS a", 0.5))
+
+
 def test_registration_timeout_is_configurable():
     with Server(cfg={"limits": {"registration_timeout": 5}}) as s:
         sock = socket.create_connection(("127.0.0.1", s.port), timeout=3)
@@ -103,6 +122,9 @@ def test_privacy_hides_server_names_links_idle_names_and_reasons():
         assert any(" 312 " in l and "*.hidden.net" in l for l in who), who
         assert not any(" 317 " in l for l in who), "no idle line for others"
         assert any(" 317 " in l for l in b.say("WHOIS b", 0.4)), "but you see your own"
+        s.client("gone").close(); time.sleep(0.4)
+        was = b.say("WHOWAS gone", 0.4)
+        assert any(" 312 b gone *.hidden.net :" in l for l in was) and not any("irc.test.net :" in l for l in was), was
         links = a.say("LINKS", 0.4)
         assert any(re.search(r" 364 a \*\.hidden\.net \*\.hidden\.net ", l) for l in links) and not any("irc.test.net :" in l for l in links), links
         assert any("*.hidden.net" in l for l in a.say("MAP", 0.4))

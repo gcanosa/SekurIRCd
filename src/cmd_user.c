@@ -1118,6 +1118,16 @@ void cmd_whowas(server_t *srv, client_t *cl, irc_message_t *msg) {
         if (strcasecmp(w->nick, nick) != 0) continue;
         const char *p[] = {w->nick, w->user, w->host, "*"};
         client_reply(cl, N_WHOWASUSER, p, 4, w->realname);
+        /* the address behind a cloak, vhost or hostname is for auspex opers, as in WHOIS */
+        if (w->ip[0] && (OPER_CAN(cl, OPER_PRIV_AUSPEX) || !strcmp(w->host, w->ip)))
+            client_reply(cl, N_WHOISACTUALLY, (const char *[]){w->nick, w->ip}, 2, "actually using host");
+        if (w->account[0]) client_reply(cl, N_WHOISACCOUNT, (const char *[]){w->nick, w->account}, 2, "was logged in as");
+        const char *hidden = srv->cfg.privacy.hide_server_name;
+        char when[64];
+        struct tm tmv;
+        gmtime_r(&w->when, &tmv);
+        strftime(when, sizeof when, "%a %b %d %H:%M:%S %Y UTC", &tmv);
+        client_reply(cl, N_WHOISSERVER, (const char *[]){w->nick, hidden[0] && !(cl->umodes & UMODE_O) ? hidden : w->server}, 2, when);
         shown++;
         if (count > 0 && shown >= count) break;
     }

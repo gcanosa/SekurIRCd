@@ -1203,8 +1203,13 @@
     if (d) out.push(d + "d"); if (h) out.push(h + "h"); if (m) out.push(m + "m"); if (!d && !h) out.push(sec % 60 + "s");
     return out.join(" ");
   }
-  function whois(c, p) { // the common WHOIS replies as sentences; anything else as the server sent it
+  var was = false; // the replies are a WHOWAS's (314 first): it shares 312 and 330 with WHOIS
+  function whois(c, p) { // the common WHOIS and WHOWAS replies as sentences; anything else as the server sent it
     var n = p[1];
+    if (c === "311" || c === "314") was = c === "314";
+    if (c === "314") return n + " was " + p[2] + "@" + p[3] + " (" + p[p.length - 1] + ")";
+    if (c === "312" && was) return n + " was last seen on " + p[2] + " (" + p[3] + ")";
+    if (c === "330" && was) return n + " was logged in as " + p[2];
     if (c === "311") return n + " is " + p[2] + "@" + p[3] + " (" + p[p.length - 1] + ")";
     if (c === "312") return n + " is on " + p[2] + " (" + p[3] + ")";
     if (c === "319") return n + " is in " + p[2];
