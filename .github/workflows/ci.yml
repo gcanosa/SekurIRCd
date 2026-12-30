@@ -16,9 +16,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 env:
-  # The integration suite runs this many tests at a time (tests/itest/run.py -j): a test is mostly waiting on sockets and
-  # timers, so 4 at once cut a job from ~40 minutes to ~10 on a 4-core runner.
-  ITEST_JOBS: 4
+  # The integration suite runs this many tests at a time (tests/itest/run.py -j), on 4 cores: a test is mostly waiting on
+  # sockets and timers. The tests add up to ~70 minutes on every platform, the sanitizer build too, so 4 at a time took ~18.
+  ITEST_JOBS: 16
 
 jobs:
   # Linux x86-64, Linux arm64, macOS: the runner's own toolchain. macOS on Intel, as GitHub often has no arm64 Mac free

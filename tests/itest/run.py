@@ -9,7 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harness  # first, so every test's tempfile.mkdtemp is tracked (harness.cleanup_temp)
 
-PORT_BASE, PORT_SPAN = 10000, 2500  # worker k: ports 10000+2500k..; below every OS's ephemeral range but FreeBSD/OpenBSD's
+PORT_BASE, PORT_SPAN = 10000, 1000  # worker k: ports 10000+1000k..; up to -j 22, below every OS's ephemeral range but FreeBSD/OpenBSD's
 
 
 def tests(filters):
@@ -67,6 +67,7 @@ def main():
                 with lock:
                     slots.append(k)
 
+        todo.sort(key=lambda t: not t[0].startswith("test_multihub."))  # two minutes, twice the next longest: started late, all wait for it
         print(f"running {len(todo)} tests, {jobs} at a time", flush=True)
         with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
             for fut in concurrent.futures.as_completed([pool.submit(child, full) for full, _ in todo]):
