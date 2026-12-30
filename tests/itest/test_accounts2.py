@@ -9,7 +9,11 @@ def ns(c, line, wait=1.2):
     c.drain(0.05)
     c.send(f"PRIVMSG NickServ :{line}")
     time.sleep(wait)
-    return [l for l in c.drain(0.2) if "NickServ" in l]
+    for _ in range(25):  # up to 5 s more for an answer: services save to disk in the loop that answers, and a CI disk can be slow
+        got = [l for l in c.drain(0.2) if "NickServ" in l]
+        if got:
+            break
+    return got
 
 
 def sasl_plain(s, nick, account, pw):

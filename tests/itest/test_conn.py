@@ -11,9 +11,8 @@ def test_webirc_requires_host_and_password():
         c.expect(r" 001 ")
         r = c.say("WHOIS w1")
         assert any(" 311 w1 w1 w1 198.51.100.7 " in l or "host.example.org" in l for l in r), r
-        bad = s.client("w2", register=False, extra=["WEBIRC wrong kiwi h.example.org 198.51.100.8"])
-        bad.send("NICK w2")
-        bad.send("USER w2 0 * :x")
+        # one send: the server hangs up at the wrong password, and a second one could meet a closed socket
+        bad = s.client("w2", register=False, extra=["WEBIRC wrong kiwi h.example.org 198.51.100.8\r\nNICK w2\r\nUSER w2 0 * :x"])
         assert not bad.saw(r" 001 ", 0.8)
 
 
@@ -25,8 +24,7 @@ def test_proxy_protocol_v1_and_enforcement():
         c.expect(r" 001 ")
         assert any("198.51.100.9" in l for l in c.say("WHOIS px"))
         d = s.client("np", register=False)
-        d.send("NICK np")
-        d.send("USER np 0 * :x")
+        d.send("NICK np\r\nUSER np 0 * :x")  # one send, as above: the first line is enough to be dropped
         assert not d.saw(r" 001 ", 0.8), "a proxy peer without a PROXY line must be dropped"
 
 
