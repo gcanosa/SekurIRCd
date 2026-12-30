@@ -1585,6 +1585,18 @@ static void test_metadata_avatar_ok(void) {
     for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) assert(!metadata_avatar_ok(BAD[i]));
 }
 
+static void test_metadata_ext_ok(void) {
+    cfg_metadata_t md = {.allowed_extensions = {"png", "jpeg"}, .n_allowed_extensions = 2};
+    static const char *OK[] = {"https://e.com/a.png", "https://e.com/A.PNG", "https://e.com/x/a.b.jpeg?v=2", "https://e.com/{size}.png#x", "https://e.com/a.png?f=x.svg"};
+    static const char *BAD[] = {"https://e.com/a.svg", "https://e.com/a.pdf", "https://e.com/a.svg?.png", "https://e.com/a.svg#.png", "https://e.com/x.php?f=a.png",
+                                "https://e.com/a", "https://e.com/a.", "https://e.com/png", "https://e.com/a.png/", "https://e.com/a.png/x", "https://e.com/a.pngx",
+                                "https://e.com/a.xpng", "https://e.com/a.jpe", "https://e.png", "https://e.png?a", "https://e.png?/a.png", "https://e.com"};
+    for (size_t i = 0; i < sizeof OK / sizeof OK[0]; i++) assert(metadata_ext_ok(&md, OK[i]));
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) assert(!metadata_ext_ok(&md, BAD[i]));
+    md.n_allowed_extensions = 0;
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) assert(metadata_ext_ok(&md, BAD[i]));
+}
+
 int main(void) {
     RUN(test_parse_basic);
     RUN(test_parse_prefix_and_lowercase_command);
@@ -1650,6 +1662,7 @@ int main(void) {
     RUN(test_protection_bl_match);
     RUN(test_protection_bundle_config);
     RUN(test_metadata_avatar_ok);
+    RUN(test_metadata_ext_ok);
     RUN(test_log_debug_mode_writes);
     printf("OK (%d tests)\n", g_tests_run);
     return 0;

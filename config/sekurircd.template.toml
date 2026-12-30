@@ -311,6 +311,11 @@ registration_timeout = 60
 #[metadata]
 # [optional] Turn avatars on.
 #enabled = false
+# [optional] What the address may end in (a ?query after it is fine). Keeps out
+# types that can carry scripts, such as svg and pdf. Only the name is checked:
+# the server never downloads the picture. [] = any address. It is for this
+# server's own users: set the same list on every server.
+#allowed_extensions = ["png", "jpg", "jpeg", "gif", "webp"]
 
 # =============================================================================
 #  [[operators]] -- /OPER logins on THIS server (one block per login)

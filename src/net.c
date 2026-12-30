@@ -1484,7 +1484,7 @@ static void alwayson_restore(server_t *srv) {
         cl->detached_at = detached_at;
         cl->got_nick = cl->got_user = cl->registered = 1;
         const char *avatar = get_str(o, "avatar");
-        if (srv->cfg.metadata.enabled && metadata_avatar_ok(avatar)) cl->avatar = strdup(avatar);
+        if (srv->cfg.metadata.enabled && metadata_avatar_ok(avatar) && metadata_ext_ok(&srv->cfg.metadata, avatar)) cl->avatar = strdup(avatar);
         const char *away = get_str(o, "away");
         cl->is_away = 1;
         cl->auto_away = !away[0];

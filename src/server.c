@@ -338,6 +338,8 @@ int server_rehash(server_t *srv, char *errbuf, size_t errbufsz) {
     link_tls_cleanup(); /* the next dial reloads this server's certificate (and the new [tls] paths) */
     if (srv->self_srv) snprintf(srv->self_srv->desc, sizeof srv->self_srv->desc, "%s", srv->cfg.server.network); /* LINKS/MAP description follows the network name */
     cmd_cap_notify_changes(srv, srv->services_online, old_history, old_metadata);
+    int n_avatars = metadata_recheck(srv);
+    if (n_avatars) NOTE("avatars: %d removed ([metadata] allowed_extensions no longer lets them in)", n_avatars);
     classes_publish(srv); /* the file's scope = "global" classes may have changed */
     net_apply_listeners(srv);
     server_load_motd(srv);

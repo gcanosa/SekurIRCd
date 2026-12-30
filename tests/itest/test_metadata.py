@@ -71,7 +71,7 @@ def test_refusals():
         assert any("INVALID_TARGET #m" in l for l in b.say("METADATA #m SYNC")), "an outsider must not list a channel"
         assert any(" 461 " in l for l in a.say("METADATA * SET"))
         a.say(f"METADATA * SET avatar :{URL}")
-        r = a.say(f"METADATA * SET avatar :{URL}2")
+        r = a.say(f"METADATA * SET avatar :{URL}?2")
         assert any("FAIL METADATA RATE_LIMITED alice avatar " in l for l in r), r
         assert any(" 761 " in l for l in a.say(f"METADATA * SET avatar :{URL}")), "the same value again is no change"
 
@@ -170,6 +170,48 @@ def test_links_even_through_a_server_with_it_off():
         assert any(" 766 " in l for l in c.say("METADATA alice GET avatar", 0.5))
 
 
+def test_allowed_extensions():
+    with Server(cfg=ON) as s:
+        a, b = s.client("alice", caps=CAPS), s.client("bob", caps=CAPS)
+        a.say("JOIN #m"), b.say("JOIN #m"), sub(a), sub(b)
+        for bad in ("https://e.com/a.svg", "https://e.com/a.pdf", "https://e.com/a.svg?.png", "https://e.com/a"):
+            r = a.say(f"METADATA * SET avatar :{bad}", 0.2)
+            assert any(l.endswith("FAIL METADATA VALUE_INVALID :the address of an avatar must end in .png, .jpg, .jpeg, .gif or .webp") for l in r), (bad, r)
+        assert any(" 761 " in l for l in a.say("METADATA * SET avatar :https://e.com/a.GIF?v=2"))
+        assert b.saw(r" METADATA alice avatar \* :https://e.com/a.GIF")
+        b.say(f"METADATA * SET avatar :{URL}")
+
+        s.cfg["metadata"] = {"enabled": True, "allowed_extensions": [".png"]}  # a rehash drops what no longer fits, and only that
+        s.reload()
+        assert a.saw(r" METADATA alice avatar \* :$", 1), "the user is told"
+        assert b.saw(r" METADATA alice avatar \* :$", 1), "and so is the channel"
+        assert any(" 766 " in l for l in b.say("METADATA alice GET avatar"))
+        assert any(f" 761 bob bob avatar * :{URL}" in l for l in b.say("METADATA * GET avatar"))
+
+        s.cfg["metadata"]["allowed_extensions"] = ["p/ng"]  # refused: the old list stays
+        s.reload()
+        assert "metadata.allowed_extensions: entry 1 is not a file extension" in s.output()
+        assert any("must end in .png" in l for l in a.say("METADATA * SET avatar :https://e.com/a.gif"))
+
+        s.cfg["metadata"]["allowed_extensions"] = []  # anything goes
+        s.reload()
+        time.sleep(5)  # one change per 5 seconds
+        assert any(" 761 alice alice avatar * :https://e.com/u/1?v=4" in l for l in a.say("METADATA * SET avatar :https://e.com/u/1?v=4"))
+
+
+def test_allowed_extensions_are_for_a_servers_own_users():
+    n = Network(cfg=OPERS)
+    n.add("a", cfg={"metadata": {"enabled": True, "allowed_extensions": []}})
+    n.add("b", parent="a", cfg={"metadata": {"enabled": True}})
+    with n:
+        a, b = n.client("a", "alice", caps=CAPS), n.client("b", "bob", caps=CAPS)
+        a.say("JOIN #m", 0.4), b.say("JOIN #m", 0.4), sub(b)
+        a.send("METADATA * SET avatar :https://e.com/u/1")
+        assert b.saw(r" METADATA alice avatar \* :https://e.com/u/1$", 2)
+        n["b"].reload()
+        assert any(" 761 bob alice avatar * :https://e.com/u/1" in l for l in b.say("METADATA alice GET avatar")), "a rehash leaves the others' alone"
+
+
 def test_rehash_on_and_off():
     with Server(cfg=OPERS) as s:
         w = s.client("walt", caps=["batch", "cap-notify"])
@@ -202,3 +244,8 @@ def test_always_on_keeps_it():
         lines = a.drain()
         own = next(i for i, l in enumerate(lines) if l.endswith(f" METADATA aonick avatar * :{URL}"))
         assert own < next(i for i, l in enumerate(lines) if " 376 " in l or " 422 " in l), "own metadata comes before the end of the MOTD"
+        a.close()
+        s.cfg["metadata"] = {"enabled": True, "allowed_extensions": ["gif"]}  # the list changed while the server was down
+        s.write_config()
+        s.restart()
+        assert any(" 766 " in l for l in s.client("bob", caps=CAPS).say("METADATA aonick GET avatar"))

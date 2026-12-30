@@ -1198,6 +1198,20 @@ static int build_config(toml_node_t *raw, const char *path, config_t *out,
         toml_node_t *md = cfg_get_section(raw, "metadata", errbuf, errbufsz, &e);
         if (e) return -1;
         if (cfg_get_bool(md, "enabled", 0, &out->metadata.enabled, errbuf, errbufsz, "metadata.enabled")) return -1;
+        cfg_metadata_t *m = &out->metadata;
+        if (!md || !tx_get(md, "allowed_extensions")) { /* pictures only: not svg or pdf, which can carry scripts */
+            static const char *const DEF[] = {"png", "jpg", "jpeg", "gif", "webp"};
+            for (size_t i = 0; i < sizeof DEF / sizeof DEF[0]; i++) snprintf(m->allowed_extensions[m->n_allowed_extensions++], CFG_STR, "%s", DEF[i]);
+        } else if (cfg_get_str_array(md, "allowed_extensions", m->allowed_extensions, CFG_MAX_AVATAR_EXTS, &m->n_allowed_extensions, errbuf, errbufsz, "metadata.allowed_extensions")) return -1;
+        for (int i = 0; i < m->n_allowed_extensions; i++) {
+            char *x = m->allowed_extensions[i];
+            if (x[0] == '.') memmove(x, x + 1, strlen(x)); /* ".png" is fine too */
+            size_t n = strspn(x, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+            if (!n || x[n] || n > 10) {
+                snprintf(errbuf, errbufsz, "metadata.allowed_extensions: entry %d is not a file extension (letters and digits, at most 10, e.g. \"png\")", i + 1);
+                return -1;
+            }
+        }
     }
 
     /* [dnsbl] */

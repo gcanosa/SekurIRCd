@@ -33,6 +33,7 @@
 #define CFG_MAX_HOSTS_PER_VHOST  16
 #define CFG_MAX_ACCOUNTS_PER_VHOST 16
 #define CFG_MAX_ALLOWED_CHANNELS 64
+#define CFG_MAX_AVATAR_EXTS      16
 #define CFG_MAX_AUTO_JOIN        32
 #define CFG_MAX_DNSBL_ZONES      16
 #define CFG_MAX_LINK_PEERS       32
@@ -402,6 +403,8 @@ typedef struct {
 /* [metadata]: IRCv3 draft/metadata-2, i.e. user avatars (metadata.c). */
 typedef struct {
     int enabled;
+    char allowed_extensions[CFG_MAX_AVATAR_EXTS][CFG_STR]; /* what an avatar's address may end in, without the dot; none = anything */
+    int n_allowed_extensions;
 } cfg_metadata_t;
 
 typedef struct {

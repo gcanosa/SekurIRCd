@@ -962,7 +962,8 @@ static void handle_setname(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     flood(srv, lc, fl);
 }
 
-/* ":uid METADATA avatar :<url>", empty = removed. Kept and passed on even with [metadata] off here (metadata.c). */
+/* ":uid METADATA avatar :<url>", empty = removed. Kept and passed on even with [metadata] off here, or with a file type
+ * that allowed_extensions here refuses: that is for the user's own server to say (metadata.c). */
 static void handle_metadata(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     client_t *u = src_user(srv, lc, msg->prefix);
     if (!u || msg->nparams < 2 || strcmp(msg->params[0], "avatar") != 0) return;

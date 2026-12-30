@@ -34,6 +34,20 @@ int metadata_avatar_ok(const char *url) {
     return 1;
 }
 
+/* `url` passed metadata_avatar_ok. Only the name is looked at, up to a ? or #: the server never sees the picture, so this keeps
+ * out .svg and .pdf addresses, not a site that sends something else than the name says. */
+int metadata_ext_ok(const cfg_metadata_t *md, const char *url) {
+    if (!md->n_allowed_extensions) return 1;
+    const char *p = url + 8, *end = p + strcspn(p, "?#"), *ext = end;
+    while (ext > p && ext[-1] != '.' && ext[-1] != '/') ext--;
+    if (ext == p || ext[-1] != '.' || !memchr(p, '/', (size_t)(ext - p))) return 0; /* no extension, or it is the host's (https://e.png) */
+    for (int i = 0; i < md->n_allowed_extensions; i++) {
+        const char *x = md->allowed_extensions[i];
+        if (strlen(x) == (size_t)(end - ext) && strncasecmp(x, ext, strlen(x)) == 0) return 1;
+    }
+    return 0;
+}
+
 static int key_ok(const char *k) {
     size_t n = strspn(k, "abcdefghijklmnopqrstuvwxyz0123456789_./-");
     return n && n <= KEY_MAX && !k[n];
@@ -170,6 +184,24 @@ void metadata_turned_off(server_t *srv) {
     }
 }
 
+static void drop_avatar(server_t *srv, client_t *u, int tell) {
+    metadata_apply(srv, u, NULL);
+    netsync_user_avatar(srv, u, NULL);
+    if (tell && (u->caps & CAP_META_AVATAR)) { /* metadata_apply only tells the others; a change they didn't make is news to the user too */
+        char line[600];
+        metadata_line(srv, u, line, sizeof line);
+        client_send(u, line);
+    }
+}
+
+int metadata_recheck(server_t *srv) { /* our own users: the others answer to their own server's config */
+    int n = 0;
+    client_t *u, *tmp;
+    HASH_ITER(hh, srv->users, u, tmp)
+        if (!u->remote && u->avatar && !metadata_ext_ok(&srv->cfg.metadata, u->avatar)) drop_avatar(srv, u, 1), n++;
+    return n;
+}
+
 /* --- METADATA <target> GET|LIST|SET|CLEAR|SUB|UNSUB|SUBS|SYNC --- */
 
 static void remove_avatar(server_t *srv, client_t *cl, client_t *u) {
@@ -179,13 +211,7 @@ static void remove_avatar(server_t *srv, client_t *cl, client_t *u) {
         log_info("oper", "%s", note);
         server_notify_opers(srv, note);
     }
-    metadata_apply(srv, u, NULL);
-    netsync_user_avatar(srv, u, NULL);
-    if (u != cl && (u->caps & CAP_META_AVATAR)) { /* metadata_apply only tells the others; an oper's change is news to the user too */
-        char line[600];
-        metadata_line(srv, u, line, sizeof line);
-        client_send(u, line);
-    }
+    drop_avatar(srv, u, u != cl);
 }
 
 static void cmd_set(server_t *srv, client_t *cl, client_t *u, const char *name, const char *key, const char *value) {
@@ -202,6 +228,16 @@ static void cmd_set(server_t *srv, client_t *cl, client_t *u, const char *name, 
         return;
     }
     if (!metadata_avatar_ok(value)) { fail(srv, cl, "", "VALUE_INVALID", NULL, NULL, NULL, "an avatar is an https:// URL of up to 300 plain characters"); return; }
+    const cfg_metadata_t *md = &srv->cfg.metadata;
+    if (!metadata_ext_ok(md, value)) {
+        char text[300] = "the address of an avatar must end in ";
+        for (int i = 0; i < md->n_allowed_extensions; i++) {
+            size_t l = strlen(text);
+            snprintf(text + l, sizeof text - l, "%s.%s", !i ? "" : i == md->n_allowed_extensions - 1 ? " or " : ", ", md->allowed_extensions[i]);
+        }
+        fail(srv, cl, "", "VALUE_INVALID", NULL, NULL, NULL, text);
+        return;
+    }
     if (!u->avatar || strcmp(u->avatar, value) != 0) {
         time_t now = time(NULL), wait = u->avatar_at + CHANGE_WAIT - now;
         if (wait > 0 && wait <= CHANGE_WAIT) { /* a clock set back must not lock it */

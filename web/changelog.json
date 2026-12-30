@@ -112,7 +112,8 @@
       "WEBIRC, PROXY protocol and WebSocket gateways: when the gateway's own machine ran an identd, its answer could become the ident of the gateway's users, shown as confirmed. It is dropped now.",
       "/NS, /CS, /MS, /GS, /HS, /BS and their long names work as UnrealIRCd's do. The command is no longer sent back to clients with echo-message: The Lounge opened a private chat for it, with the password of an /NS IDENTIFY in it, and the service's notices followed it there. /msg NickServ is echoed as before.",
       "While services are away these commands say so (440, Services are currently down), and never go to a user who took the service's nick.",
-      "WHOWAS says more than user, host and real name: the account (330), the server and when they left or changed nick, in UTC (312), and their address (338). An address that a cloak, a vhost or a hostname hides is shown only to opers with auspex, as in WHOIS. The web chat words it as a WHOWAS."
+      "WHOWAS says more than user, host and real name: the account (330), the server and when they left or changed nick, in UTC (312), and their address (338). An address that a cloak, a vhost or a hostname hides is shown only to opers with auspex, as in WHOIS. The web chat words it as a WHOWAS.",
+      "Avatars: [metadata] allowed_extensions says what the address of a picture may end in. The default is png, jpg, jpeg, gif and webp, so SVG and PDF, which can carry scripts, stay out. If you already have avatars on, addresses without an extension are refused after the upgrade as well (use https://github.com/NAME.png for GitHub, add .jpg for Gravatar); allowed_extensions = [] takes any address, as before. The server checks the name only and never downloads the picture. Each server checks its own users: set the same list on all of them. /REHASH removes avatars that no longer fit."
     ]
   },
   {
