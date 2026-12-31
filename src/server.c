@@ -1054,8 +1054,11 @@ void server_send_rules(server_t *srv, client_t *cl) {
 
 void server_send_welcome(server_t *srv, client_t *cl) {
     char msg[768]; /* worst case: CFG_STR network/name/version + NICKLEN + USERLEN + HOSTLEN */
-    snprintf(msg, sizeof msg, "Welcome to the %s IRC Network %s!%s@%s",
-             srv->cfg.server.network, cl->nick, client_ident(cl), cl->host);
+    const char *net = srv->cfg.server.network;
+    size_t nl = strlen(net);
+    int says_so = nl >= 7 && strcasecmp(net + nl - 7, "network") == 0; /* "Example Network" is no "Example Network IRC Network" */
+    snprintf(msg, sizeof msg, "Welcome to the %s%s %s!%s@%s",
+             net, says_so ? "" : " IRC Network", cl->nick, client_ident(cl), cl->host);
     client_reply(cl, N_WELCOME, NULL, 0, msg);
 
     snprintf(msg, sizeof msg, "Your host is %s, running version %s",

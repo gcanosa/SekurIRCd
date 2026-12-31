@@ -75,6 +75,15 @@ def load(path):
     return m
 
 
+def test_a_build_without_git_is_a_clean_release():
+    """Nothing to compare with is not "modified": every release tarball said SekurIRCd-1.3.7(release-dirty) in /VERSION."""
+    d = tempfile.mkdtemp(prefix="itest-tarball-")
+    shutil.copy(f"{REPO}/Makefile", d)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MAKE")}
+    out = subprocess.run([shutil.which("gmake") or "make", "-pn"], cwd=d, env=env, capture_output=True, text=True).stdout
+    assert "BUILD_ID := release\n" in out, [l for l in out.splitlines() if "BUILD_ID" in l]
+
+
 def test_selftests():
     env = {**os.environ, "OPENSSL_CONF": "/nonexistent"}  # as on NetBSD, which has no openssl.cnf
     ps = {f: subprocess.Popen([sys.executable, f"{REPO}/tools/{f}.py", "--selftest"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

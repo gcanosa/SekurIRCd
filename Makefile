@@ -100,7 +100,7 @@ ALL_OBJS  := $(patsubst %.c,$(OBJ_DIR)/%.o,$(ALL_SRCS))
 
 # Build id for /VERSION: short commit (+ -dirty), "release" outside git. build.o depends on
 # every other object, so it is regenerated whenever anything else is.
-BUILD_ID := $(shell git rev-parse --short HEAD 2>/dev/null || echo release)$(shell git diff --quiet HEAD 2>/dev/null || echo -dirty)
+BUILD_ID := $(shell if id=$$(git rev-parse --short HEAD 2>/dev/null); then git diff --quiet HEAD 2>/dev/null || id=$$id-dirty; echo $$id; else echo release; fi)
 # "-git.<commit date>" on the version (1.2.3-git.20261018) for any checkout that isn't exactly a v* release tag: the
 # commits since the last release, dated by HEAD's commit (so rebuilding the same code gives the same version).
 # version.h stays the plain release number; a tarball without .git is the release itself. Keep tools/upgrade.py's

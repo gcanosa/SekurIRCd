@@ -127,7 +127,8 @@
       "NickServ LIST shows when an account was registered, and no longer \"last used never\", when its owner hasn't come back since. VHOST OFF says when you wear none. BotServ SET BANEXPIRE takes +2h as well as 2h.",
       "Address ranges work in channel bans, exceptions and quiets, in ChanServ AKICK and in SILENCE: +b 203.0.113.0/24 was accepted, and matched nobody. The same goes for SILENCE with user@host or an address, which are stored as a ban is (*!user@host). ChanServ BAN takes ~user@host.",
       "NAMES and WHOIS with an empty name are answered (366, 431).",
-      "No client gets a line over IRC's 512 bytes any more (LINELEN, message tags not counted). With a very long nick, host, channel or real name, messages, WHO, WHOIS and the JOIN of extended-join could go up to 100 bytes over, and a client that stops at 512 takes the rest for a line of its own. The web chat splits long messages a little earlier, so nothing is lost."
+      "No client gets a line over IRC's 512 bytes any more (LINELEN, message tags not counted). With a very long nick, host, channel or real name, messages, WHO, WHOIS and the JOIN of extended-join could go up to 100 bytes over, and a client that stops at 512 takes the rest for a line of its own. The web chat splits long messages a little earlier, so nothing is lost.",
+      "A server built from the release tarball calls itself SekurIRCd-1.3.8(release) in /VERSION: it said release-dirty, as if its source had been changed. The greeting no longer says \"Network IRC Network\" when the network's name ends in Network."
     ]
   },
   {

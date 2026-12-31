@@ -48,6 +48,14 @@ def test_utf8only_can_be_turned_off():
         assert b.saw(r"PRIVMSG #l1 :caf")
 
 
+def test_a_network_name_of_two_words():
+    """As in the template: the greeting said "Example Network IRC Network"; in 005 a space would end the token."""
+    with Server(cfg={"server": {"network": "Example Network"}}) as s:
+        c = s.client("nn", register=False, extra=["NICK nn", "USER nn 0 * :x"])
+        c.expect(" 001 nn :Welcome to the Example Network nn!")
+        c.expect(" NETWORK=Example_Network ")
+
+
 def test_extended_isupport_before_registration():
     with Server() as s:
         c = s.client("eis", register=False, extra=["CAP LS 302", "CAP REQ :draft/extended-isupport batch"])
