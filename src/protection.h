@@ -51,10 +51,10 @@ typedef struct {
 void protection_reload(struct server *srv);
 void protection_free(struct server *srv);
 
-/* IP matches an [exempt] glob: never DNSBL-checked or scanned. */
 /* [connection] new_users_per_minute: called as a client is about to register. 1 = too many newcomers this minute, turn it
  * away. Logged-in users and ELINEd addresses never count. */
 int protection_new_user_refused(struct server *srv, const struct client *cl);
+/* IP matches an [exempt] glob: never DNSBL-checked or scanned. */
 int protection_exempt(const cfg_protection_t *p, const char *ip);
 /* True for one connection from `ip` per scan of it: the probe relayed back to
  * our listener must not trip the connect-flood throttle or the per-IP cap, or
@@ -65,8 +65,7 @@ int protection_ip_related(struct server *srv, const char *ip);
  * scanner.max_concurrent. */
 int protection_scan_start(struct server *srv, const char *ip);
 
-/* Poll-loop hooks (net.c). fill appends this module's fds at fds[*n..] and
- * their scan pointers at fd_scan[*n..]. */
+/* Poll-loop hooks (net.c). */
 /* Registers each probe socket's readiness interest with net.c's event loop (ev.h), every loop pass. */
 void protection_ev_sync(struct server *srv);
 /* False once a scan has been freed (a hit frees all probes for its address, so

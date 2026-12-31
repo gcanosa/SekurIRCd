@@ -232,6 +232,11 @@ void client_send(client_t *cl, const char *line) {
      * copy of the line per recipient: a channel message hits this once per member). */
     char tag[48];
     size_t at = 0, tl = 0, len = strlen(line);
+    if (len >= IRC_LINE_SZ) { /* LINELEN: 512 bytes with CR LF, tags aside. A client that keeps to it would take the rest for a line of its own */
+        const char *sp = line[0] == '@' ? strchr(line, ' ') : NULL;
+        size_t tags = sp ? (size_t)(sp + 1 - line) : 0;
+        len = tags + (size_t)irc_cut(line + tags, IRC_LINE_SZ - 1);
+    }
     if (cl->caps & CAP_SERVER_TIME) tl = irc_time_tag_insert(line, tag, sizeof tag, &at);
 
     size_t total = len + tl + 2, pending = client_sendq_len(cl);
@@ -299,6 +304,7 @@ void client_reply(client_t *cl, const char *code, const char **params, int npara
 int client_flood_ok(client_t *cl, int max_msgs, double window_seconds) {
     time_t now = time(NULL);
     double dt = difftime(now, cl->flood_window_start);
+    if (dt < 0) dt = window_seconds; /* the clock was set back: this window would never end */
     if (cl->flood_window_start == 0 || dt >= window_seconds) {
         for (double w = window_seconds; cl->flood_count > 0 && w <= dt; w += window_seconds) cl->flood_count -= max_msgs;
         if (cl->flood_count < 0) cl->flood_count = 0;

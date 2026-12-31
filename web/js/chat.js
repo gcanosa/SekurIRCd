@@ -470,15 +470,23 @@
   var pasteDlg = dlg('<form method="dialog"><h3></h3><p class="why"></p><pre class="prev"></pre><p class="alt"></p>' +
     '<div class="act"><button class="btn" value="no">Cancel</button><button class="btn" value="one">Paste as one line</button><button class="btn primary" value="send">Send</button></div></form>');
   var pasteQ = [], pasteT = 0, pasteJob = null;
+  // draft/multiline: the paste as one message, as [tag, text] lines (one too long for a line goes in pieces that are joined again). null: too much for one, or the server can't.
+  function oneMessage(lines) {
+    var d = avail["draft/multiline"] || "", ml = /max-bytes=(\d+)/.exec(d), mll = /max-lines=(\d+)/.exec(d), out = [];
+    lines.forEach(function (l) {
+      for (var tag = "", t; (t = cut(l, MAX_BODY)); l = l.slice(t.length), tag = ";draft/multiline-concat") out.push([tag, t]);
+    });
+    return caps["draft/multiline"] && caps.batch && ml && mll && out.length <= +mll[1] && enc.encode(lines.join("\n")).length <= +ml[1] ? out : null;
+  }
   function askPaste(lines) {
-    var to = active, n = lines.length, joined = lines.join(" "), big = n > PASTE_WARN, over = n > PASTE_MAX;
+    var to = active, n = lines.length, joined = lines.join(" "), big = n > PASTE_WARN, over = n > PASTE_MAX, one = !!oneMessage(lines);
     var q = function (s) { return pasteDlg.querySelector(s); }, alt = q(".alt"), yes = q('[value="send"]'), no = q('[value="no"]');
     pasteJob = { to: to, lines: lines, joined: joined };
     pasteDlg.classList.toggle("warn", big);
     q("h3").textContent = over ? "Too many lines to paste" : big ? "This will post " + n + " lines in " + to : "Send " + n + " lines?";
     q(".why").textContent = over ? n + " lines is more than this chat sends at once (" + PASTE_MAX + ")."
-      : big ? "Pasting this much floods the conversation, and many channels and their operators kick or ban for it. " + (caps["draft/multiline"] ? "It goes out as one message, but" : "The lines go out one at a time, but") + " everyone in " + to + " still has to scroll past all of them."
-      : (caps["draft/multiline"] && n <= 24 ? "The lines go to " + to + " together, as one message." : "Each line is sent as its own message to " + to + ".");
+      : big ? "Pasting this much floods the conversation, and many channels and their operators kick or ban for it. " + (one ? "It goes out as one message, but" : "The lines go out one at a time, but") + " everyone in " + to + " still has to scroll past all of them."
+      : (one ? "The lines go to " + to + " together, as one message." : "Each line is sent as its own message to " + to + ".");
     q(".prev").textContent = lines.slice(0, 5).map(function (l) { return l.length > 80 ? l.slice(0, 80) + " ..." : l; }).join("\n") + (n > 5 ? "\n... and " + (n - 5) + " more" : "");
     alt.textContent = ""; alt.hidden = !big;
     if (big) {
@@ -506,14 +514,13 @@
     if (!bufs[key(to)]) return;
     if (!up()) return say(active, "Not connected, so the lines were not sent.", "err");
     activity("");
-    var ml = /max-bytes=(\d+)/.exec(avail["draft/multiline"] || ""), mll = /max-lines=(\d+)/.exec(avail["draft/multiline"] || "");
-    var body = lines.map(function (l) { return cut(l, MAX_BODY); });
-    if (caps["draft/multiline"] && caps.batch && ml && mll && body.length <= +mll[1] && enc.encode(body.join("\n")).length <= +ml[1]) {
-      var ref = "p" + (++mlSeq); // draft/multiline: the whole paste is one message, shown to others as a block
+    var body = oneMessage(lines);
+    if (body) { // shown to others as a block
+      var ref = "p" + (++mlSeq);
       waiting.push([to, "BATCH +" + ref + " draft/multiline " + to, 1]); // paced like the rest: 24 lines at once are a flood to the server
-      body.forEach(function (l) { waiting.push([to, "@batch=" + ref + " PRIVMSG " + to + " :" + l, 1]); });
+      body.forEach(function (l) { waiting.push([to, "@batch=" + ref + l[0] + " PRIVMSG " + to + " :" + l[1], 1]); });
       waiting.push([to, "BATCH -" + ref, 1]); pumpLater();
-      if (!caps["echo-message"]) say(to, body.join("\n"), "me", { from: nick, kind: "msg" });
+      if (!caps["echo-message"]) say(to, lines.join("\n"), "me", { from: nick, kind: "msg" });
       return;
     }
     pasteQ = pasteQ.concat(lines.map(function (l) { return [to, l]; }));
@@ -1264,7 +1271,7 @@
   }
   // The server drops a whole line over 512 bytes, and accents, emoji or CJK get there well before the input's 400 characters:
   // long text goes out as several lines, cut at the last space unless that leaves a short line.
-  var MAX_BODY = 350; // bytes per line, leaving room for "PRIVMSG target :" and the nick!user@host the server adds when relaying
+  var MAX_BODY = 330; // bytes per line: with the longest nick!user@host, channel and "\x01ACTION" the server's line is 512, and no more goes out
   function chunks(text) {
     var cps = Array.from(text), out = [], start = 0, bytes = 0, sp = -1, spAt = 0; // code points, so an emoji is never cut in half
     for (var i = 0; i < cps.length; i++) {

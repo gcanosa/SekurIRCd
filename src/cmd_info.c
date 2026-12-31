@@ -210,7 +210,7 @@ static const help_entry_t HELP_TABLE[] = {
     {"KLINE", {"KLINE [<mask> [<duration>] [:reason]]",
                "List, or add, a ban. <mask> may be the nick of someone online (their IP is banned), an IP glob (203.0.113.*), a CIDR range (203.0.113.0/24, "
                "2001:db8::/32 -- write an IPv6 one starting with ':' as 0::...), a host glob (*.example.com), "
-               "or user@host. No argument lists all active K/G/Z-lines. Server-oper only."}},
+               "or user@host. No argument lists all active lines. Server-oper only."}},
     {"GLINE", {"GLINE [<mask> [<duration>] [:reason]]", "Same as KLINE, but network-wide: every linked server applies it. Server-oper only."}},
     {"ZLINE", {"ZLINE [GLOBAL] [<mask> [<duration>] [:reason]]",
                "Like KLINE, but matched at connect time against the IP only -- it cannot see a "
@@ -220,14 +220,14 @@ static const help_entry_t HELP_TABLE[] = {
     {"UNZLINE", {"UNZLINE <mask>", "Remove a Z-line (a global one from every server). Server-oper only."}},
     {"GLOB", {"GLOB <pattern>", "Non-standard: glob-match nicknames server-wide."}},
     {"WALLOPS", {"WALLOPS :<text>", "Message every user with mode +w set. Server-oper only."}},
-    {"SILENCE", {"SILENCE [(+|-)mask ...]", "Manage your ignore list for private messages; no argument lists it."}},
+    {"SILENCE", {"SILENCE [(+|-)mask ...]", "Manage your ignore list for private messages; no argument lists it. A mask is a nick, user@host, an address or range (203.0.113.0/24) or nick!user@host."}},
     {"USERHOST", {"USERHOST <nick> [nick...]", "Show host/away/oper info for up to 5 nicks."}},
     {"GLOBOPS", {"GLOBOPS :<text>", "IRC operators only: message every online operator."}},
     {"GNOTICE", {"GNOTICE :<text>", "IRC operators only: an announcement to every user on every server, as a server notice."}},
     {"CHGIDENT", {"CHGIDENT <nick> <ident>", "IRC operators only: change a user's ident."}},
     {"SANICK", {"SANICK <nick> <newnick>", "IRC operators only: force a nick change."}},
-    {"SHUN", {"SHUN [<mask> [duration] [reason]]", "IRC operators only: silently drop a connected user's messages (no disconnect), on every linked server. Needs UNSHUN to lift."}},
-    {"ELINE", {"ELINE [GLOBAL] [<mask> [duration] [reason]]", "IRC operators only: exempt a mask from K/G-lines. On a whole address (IP, glob or CIDR such as 2001:db8::/64) it also exempts it from Z-lines, the connect-flood throttle, the per-IP connection cap, the DNSBL and the proxy scanner. GLOBAL puts it on every linked server; UNELINE lifts it everywhere."}},
+    {"SHUN", {"SHUN [<mask> [duration] [reason]]", "IRC operators only: silently drop a connected user's messages (no disconnect), on every linked server; no argument lists the SHUNs. Needs UNSHUN to lift."}},
+    {"ELINE", {"ELINE [GLOBAL] [<mask> [duration] [reason]]", "IRC operators only: exempt a mask from K/G-lines. On a whole address (IP, glob or CIDR such as 2001:db8::/64) it also exempts it from Z-lines, the connect-flood throttle, the per-IP connection cap, the DNSBL and the proxy scanner. GLOBAL puts it on every linked server; UNELINE lifts it everywhere. No argument lists the ELINEs."}},
     {"CLASS", {"CLASS [LIST] | ADD [GLOBAL] <name> <host,host,...> [max_clients=N] [max_per_ip=N] [sendq_max=N] [flood_max_msgs=N] [flood_window=S] | DEL <name>",
                "IRC operators only: connection classes, limits for some addresses (IP globs or CIDR ranges). GLOBAL publishes the class to every linked server, each of which applies it to its own connections. A class from the config file is changed there."}},
     {"DEFCON", {"DEFCON [GLOBAL] [<5|4|3|2|1> [duration]]", "IRC operators only: tighten this server (GLOBAL: every linked server) against an attack. 4 halves the connect rate and allows two connections per address; 3 also needs a login (SASL) to connect; 2 also needs TLS; 1 takes no new connections. 5 is normal; an ELINE'd address is never held to it. A duration (30m) puts the level back by itself. No argument shows the level."}},
@@ -264,14 +264,14 @@ static const help_entry_t HELP_TABLE[] = {
     {"VHOST", {"VHOST [<host> [<password>]|off]", "Non-standard: list the virtual hosts you may use, wear one (some need their password), or clear it (\"off\"). Yours are this server's [[vhosts]] and the ones your account was given (NickServ VHOST; to request or take one, see HS).",
                "Opers with the host privilege: VHOST ADD|DEL <account> <host> and VHOST LIST <account> give an account vhosts to choose from, on every server."}},
     {"CHGHOST", {"CHGHOST <nick> <new-host>",
-                 "Non-standard, server-oper only: force-set another local user's displayed host."}},
+                 "Non-standard, server-oper only: force-set another user's displayed host, on any server."}},
     {"SETHOST", {"SETHOST <host>|off", "Non-standard, server-oper only: set your own displayed host to any value, or clear it (\"off\")."}},
     {"CHGNAME", {"CHGNAME <nick> :<realname>", "Non-standard, server-oper only: change a user's realname (shown to clients with IRCv3 SETNAME)."}},
     {"SETIDENT", {"SETIDENT <ident>", "Non-standard, server-oper only: set your own ident (CHGIDENT for someone else's)."}},
     {"SAJOIN", {"SAJOIN <nick> <channel>[,<channel2>...]",
-                "Non-standard, server-oper only: force a local user into one or more channels, bypassing +i/+k/+l/+b/+z."}},
+                "Non-standard, server-oper only: force a user, on any server, into one or more channels, bypassing +i/+k/+l/+b/+z."}},
     {"SAPART", {"SAPART <nick> <channel>[,<channel2>...] [:reason]",
-                "Non-standard, server-oper only: force a local user out of one or more channels."}},
+                "Non-standard, server-oper only: force a user, on any server, out of one or more channels."}},
     {"SAMODE", {"SAMODE <channel> <modestring> [args...]",
                 "Non-standard, server-oper only: force a channel-mode change, bypassing membership and op/halfop requirements."}},
     {"CONNECT", {"CONNECT <peer name>", "Server-oper only: establish a configured outbound server link on demand."}},
@@ -304,7 +304,7 @@ static const help_entry_t HELP_TABLE[] = {
                        "SASL login to an existing account -- normally sent by your client automatically "
                        "during connection setup, not typed by hand. EXTERNAL logs in via a TLS client "
                        "certificate bound with /msg NickServ CERT ADD, instead of a password."}},
-    {"CERT", {"CERT ADD|DEL|INFO",
+    {"CERT", {"CERT ADD [fingerprint] | DEL [number|fingerprint] | INFO",
               "Shorthand for /msg NickServ CERT: bind (ADD), clear (DEL), or show (INFO) the TLS client certificate fingerprint "
               "SASL EXTERNAL logs your account in with. Requires being logged in and connected with a "
               "certificate (the server must ask for one: [tls] request_client_cert, on by default)."}},
@@ -455,7 +455,8 @@ void cmd_squery(server_t *srv, client_t *cl, irc_message_t *msg) {
         return;
     }
     char textbuf[420];
-    snprintf(textbuf, sizeof textbuf, "%.*s", srv->cfg.messages.max_message_length, irc_join_params(msg, 1));
+    const char *text = irc_join_params(msg, 1);
+    snprintf(textbuf, sizeof textbuf, "%.*s", irc_cut(text, (size_t)srv->cfg.messages.max_message_length), text);
     if (target->remote) { netsync_message(srv, cl, "PRIVMSG", target->nick, target, textbuf, NULL, 0); return; } /* services linked elsewhere */
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);

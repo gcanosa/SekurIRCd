@@ -164,6 +164,9 @@ def test_topicappend_prepend_swap():
             assert "isn't in the topic" in r, r
             r = " ".join(f.say("PRIVMSG ChanServ :TOPICAPPEND #tp %s pw12345" % ("x" * 290), 1.0))
             assert "the limit is 307" in r, r
+            f.say("PRIVMSG ChanServ :TOPIC #tp %s pw12345" % ("y" * 306 + "\u20ac"), 1.0)
+            assert topic().endswith(":" + "y" * 306), "as long as /TOPIC takes it, without half a character: " + topic()
+            f.say("PRIVMSG ChanServ :TOPIC #tp Welcome | first | no news pw12345", 1.0)
             s.client("stranger").say("PRIVMSG ChanServ :TOPICAPPEND #tp x wrongpw", 1.0)
             assert topic().endswith(":Welcome | first | no news"), "a bad password changes nothing"
 

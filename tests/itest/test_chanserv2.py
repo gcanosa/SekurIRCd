@@ -241,6 +241,12 @@ def test_answers_say_what_really_happened():
             assert any("no account called ghosty" in l for l in cs(f, cmd)), cmd
         for cmd in ("ACCESS #cs ADD bob o", "AKICK #cs ADD bob"):
             assert any("needs a host" in l and "=name" in l for l in cs(f, cmd)), cmd
+        # without a name (or with only the password after it) it cleared the founder account; only "-" does
+        for cmd in ("SET #cs FOUNDER", "SET #cs FOUNDER chanpass1"):
+            assert any("Syntax: SET" in l for l in cs(f, cmd, 1.2)), cmd
+        # the founder's account needs no password, so a wrong one isn't "correct"
+        assert any("isn't the channel's password, but you are the founder" in l for l in cs(f, "IDENTIFY #cs nonsense", 1.2))
+        assert any("You are the founder already" in l for l in cs(f, "IDENTIFY #cs", 1.2)) and any("Password correct" in l for l in cs(f, "IDENTIFY #cs chanpass1", 1.2))
         # a founder by account needs no old password: "two words" is not old + new
         assert any("Not changed" in l for l in cs(f, "SETPASS #cs two words"))
         time.sleep(3)

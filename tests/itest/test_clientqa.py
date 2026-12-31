@@ -36,7 +36,7 @@ def test_multiline_history_keeps_lines_and_length():
         plain = s.client("mlp", caps=["batch", "draft/chathistory", "server-time", "message-tags"])
         plain.say("JOIN #mh")
         p = [l for l in plain.say("CHATHISTORY LATEST #mh * 10", 0.6) if " PRIVMSG " in l]
-        assert len(p) == 2 and p[0].endswith(f":{a}") and p[1].endswith(":" + (b + c)[:419]), p
+        assert len(p) == 3 and all(l.endswith(f":{t}") for l, t in zip(p, (a, b, c))), "b and c don't fit in one message: all of it, in two lines" + str(p)
 
 
 def test_ident_tilde_consistent_everywhere():
@@ -75,6 +75,23 @@ def test_cap_gated_commands_answer_without_the_cap():
         assert any("FAIL MARKREAD INVALID #g" in l for l in c.say("MARKREAD #g", 0.4))
 
 
+def test_no_line_goes_over_512_bytes():
+    """LINELEN=512, tags aside: a client that keeps to it would take the rest for a line of its own."""
+    with Server() as s:
+        nick, chan = "n" * 30, "#" + "c" * 49
+        a = s.client(nick, user="u" * 10, realname="\u20ac" * 130)
+        b = s.client("bob", caps=["message-tags", "server-time"])
+        a.say("JOIN " + chan); b.say("JOIN " + chan)
+        a.say(f"PRIVMSG {chan} :" + "\u20ac" * 133)
+        got = b.drain()
+        for line in ("WHO " + nick, "WHOIS " + nick, "USERHOST " + " ".join([nick] * 5), "WHOIS " + "x" * 480, "BATCH " + "x" * 480):
+            got += b.say(line)
+        bodies = [l.split(" ", 1)[1] if l[0] == "@" else l for l in got]
+        assert max(len(l.encode()) for l in bodies) in range(508, 511), "cut there, and not in the middle of a character"
+        assert not any("\ufffd" in l for l in bodies)
+        assert any("FAIL BATCH INVALID xxx" in l for l in bodies), "a refusal keeps what it is about"
+
+
 def test_liststart_and_default_modes():
     with Server() as s:
         c = s.client("lst")
@@ -107,7 +124,7 @@ def test_multiline_crosses_linked_servers():
         assert any(l.endswith(f"PRIVMSG #ml2 :{a}") for l in got) and any("multiline-concat" in l and l.endswith(f":{b}") for l in got), got
         assert any(l.endswith("PRIVMSG #ml2 :last line") for l in got), got
         plain = [l for l in old.drain(0.5) if " PRIVMSG " in l]
-        assert len(plain) == 2 and plain[0].endswith(":" + (a + b)[:419]) and plain[1].endswith(":last line"), plain
+        assert len(plain) == 3 and all(l.endswith(f":{t}") for l, t in zip(plain, (a, b, "last line"))), "nothing of a long line is lost without the cap: " + str(plain)
         h = far.say("CHATHISTORY LATEST #ml2 * 5", 0.6)
         assert any("BATCH +hml" in l for l in h) and any(l.endswith(":last line") for l in h), "history on c keeps the batch: " + str(h)
         snd.send("BATCH +p draft/multiline mlfar")

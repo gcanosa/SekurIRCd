@@ -133,8 +133,8 @@ ipv6 = true
   <li><strong>Addresses:</strong> an IPv6 client shows as e.g. <code>2001:db8::5</code>. One that would start with <code>:</code> is written
     <code>0::1</code>, because an IRC parameter can't start with <code>:</code>. Type IPv6 ban masks the same way (<code>0::1</code>, <code>0::/64</code>).</li>
   <li><strong>CIDR masks</strong> work everywhere an IP is matched, as well as globs: K/G/Z-lines and E-lines, <code>allowed_ips</code>, oper
-    <code>hosts</code>, WEBIRC/class/proxy hosts and protection exemptions, e.g. <code>KLINE *@2001:db8::/32</code> or
-    <code>ZLINE 203.0.113.0/24</code>. A literal IP is stored in canonical form, and a <code>/0</code> (everyone) is refused like <code>*</code>.</li>
+    <code>hosts</code>, WEBIRC/class/proxy hosts, protection exemptions, channel bans, ChanServ's AKICK and <code>SILENCE</code>, e.g.
+    <code>KLINE *@2001:db8::/32</code>, <code>ZLINE 203.0.113.0/24</code> or <code>MODE #chan +b 203.0.113.0/24</code>. A literal IP is stored in canonical form, and a <code>/0</code> (everyone) is refused like <code>*</code>.</li>
   <li><strong>Limits and cloaks per /64:</strong> providers give each IPv6 customer a whole block, so connections per IP, the connect-flood
     throttle with its automatic Z-lines, and host cloaks count an IPv6 client by its <code>/64</code>. Rotating addresses inside it gets
     around none of them. IPv4 is unaffected.</li>

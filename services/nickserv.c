@@ -128,6 +128,7 @@ void ns_rehashed(void *old, char *kept, size_t keptsz) {
     KEEP(strcmp(o->store_file, C.store_file), "[nickserv] store_file", memcpy(C.store_file, o->store_file, sizeof C.store_file));
 #undef KEEP
     if (!C.network_set) memcpy(C.network, o->network, sizeof C.network); /* the one the hub's SVCINFO named */
+    g_acc.backup_count = C.backup_count;
     free(o);
     opers_resync(); /* [[opers]] entries added or removed: logged-in users get (or lose) oper status now */
     vhost_resync_all(); /* account_cloak turned on/off or its format changed */
@@ -349,7 +350,7 @@ static void users_clear(void) {
 /* --- wire helpers -------------------------------------------------------------------------------------------------- */
 
 static void say(const char *to, const char *text) {
-    char prefix[400], line[700];
+    char prefix[400], line[IRC_LINE_SZ];
     irc_prefix_for(prefix, sizeof prefix, C.nick, C.user, C.host);
     irc_build(line, sizeof line, NULL, 0, prefix, "NOTICE", (const char *[]){to}, 1, text);
     svc_queue_line(line);
@@ -1376,7 +1377,7 @@ static void cmd_info(nsuser_t *u, const char *a) {
     if (ns_refuses(who, NS_NEVERGROUP)) say(u->nick, "NEVERGROUP: nobody can add this account to a group");
     int gn = accounts_group_count(&g_acc, who);
     if (gn) {
-        char list[300] = "";
+        char list[400] = ""; /* 10 nicks of up to 30 */
         for (int i = 0; i < gn; i++) {
             strncat(list, i ? ", " : "", sizeof list - strlen(list) - 1);
             strncat(list, accounts_group_nick(&g_acc, who, i), sizeof list - strlen(list) - 1);
@@ -1474,8 +1475,9 @@ static void cmd_list(nsuser_t *u, const char *pat, const char *only) {
         if ((susp && !is_susp) || (keep && !is_keep) || (wait && !is_wait)) continue;
         if (++n > LIST_MAX) continue;
         time_t t = (time_t)accounts_seen_at(&g_acc, name);
-        char day[24] = "never";
-        if (t) strftime(day, sizeof day, "%Y-%m-%d", gmtime(&t));
+        char day[24];
+        if (!t) t = (time_t)accounts_created_at(&g_acc, name); /* registering logs in too */
+        strftime(day, sizeof day, "%Y-%m-%d", gmtime(&t));
         sayf(u->nick, "  %s%s%s%s -- %s, last used %s%s%s", name, is_susp ? " [suspended]" : "", is_keep ? " [noexpire]" : "", is_wait ? " [unverified]" : "",
              em ? em : "no email", day, from ? " from " : "", from ? from : "");
     }
@@ -1766,7 +1768,7 @@ static void cmd_vhost(nsuser_t *u, const char *a) {
         return;
     }
     if (strcasecmp(a, "OFF") == 0 || strcasecmp(a, "DEFAULT") == 0 || (cloak[0] && strcasecmp(a, cloak) == 0)) {
-        if (!accounts_vhost(&g_acc, account)) say(u->nick, "No vhost is saved for your account");
+        if (!accounts_vhost(&g_acc, account)) say(u->nick, "You aren't wearing a vhost");
         else if (cloak[0]) sayf(u->nick, "You show your account cloak %s again", cloak);
         else say(u->nick, "Vhost off: you show your usual host, and no vhost is applied at login");
         ns_vhost_wear(account, NULL);

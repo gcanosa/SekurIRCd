@@ -35,7 +35,8 @@ def test_shun_drops_messages_but_keeps_connection():
         vic.say("PRIVMSG boss :muted?")
         assert not boss.saw(r"muted\?", 0.5)
         assert any("PONG" in l for l in vic.say("PING z"))
-        boss.say("UNSHUN *@127.0.0.1")
+        late = oper(s, "late")  # an operator who shares the address and connects now: without OPER they could never lift it
+        late.say("UNSHUN *@127.0.0.1")
         vic.say("PRIVMSG boss :heard")
         assert boss.saw(r"heard")
 
@@ -94,6 +95,8 @@ def test_sanick_chgident_globops():
         assert t.saw(r":tgt!.* NICK :newname")
         r = boss.say("CHGIDENT newname fresh")
         assert any("newname's ident is now fresh" in l for l in r), r  # the oper is told, as CHGHOST does
+        for c in ("CHGIDENT newname", "CHGHOST newname", "SETIDENT", "UNQLINE"):  # what was typed comes back without half a character
+            r = boss.say(f"{c} " + "€" * 130); assert r and "�" not in r[0] and "€€" in r[0], (c, r)
         r = boss.say("WHOIS newname")
         assert any(re.search(r" 311 boss newname fresh \S+ \* :", l) for l in r), r  # RFC 2812: "*" before realname
         r = boss.say("SETIDENT myid")
@@ -277,6 +280,30 @@ def test_a_line_on_a_nick_bans_that_users_address():
         assert any("boss removed K-Line '*@127.0.0.1'" in l for l in boss.say("UNKLINE *@127.0.0.1")), "opers see who lifted it"
 
 
+def test_a_line_that_could_match_nobody_is_not_added():
+    with Server(cfg=CFG) as s:
+        boss, vic = oper(s, "boss"), s.client("vic")
+        assert any("goes by user@host" in l for l in boss.say("KLINE vic!*@127.0.0.1 1h :x")), "it knows no nicks"
+        for line in ("ZLINE 10.9.8.7/99", "KLINE *@10.9.8.7/33", "SHUN *@2001:db8::/129"):
+            assert any("no address range" in l for l in boss.say(line + " 1h :x")), line
+        assert any("No active SHUNs" in l for l in boss.say("SHUN")) and any("No active ELINEs" in l for l in boss.say("ELINE"))
+        assert any("S-line added: *@10.9.8.7 " in l for l in boss.say("SHUN *!*@10.9.8.7 1h :hush")), "a mask copied from a channel ban"
+        assert any("Z-line added: 10.9.8.0/24 " in l for l in boss.say("ZLINE 10.9.8.0/24 1h :net"))
+        boss.say("KLINE *!*@127.0.0.1 1h :out")
+        assert vic.saw("K-Lined: out")
+        shuns, lines = " ".join(boss.say("SHUN")), " ".join(boss.say("KLINE"))
+        assert "S-line *@10.9.8.7" in shuns and "K-line" not in shuns and "Z-line" not in shuns, "SHUN lists the SHUNs"
+        assert all(l in lines for l in ("K-line *@127.0.0.1", "Z-line 10.9.8.0/24", "S-line *@10.9.8.7")), "KLINE all there are"
+        assert any("matching every address" in l for l in boss.say("KLINE bob@ 1h :x"))
+        assert any("K-line added: *@10.9.8.5 (No reason given) " in l for l in boss.say("KLINE @10.9.8.5 1h :")), "an empty user or reason"
+        # the line is found however it is written, but not one that names a user
+        assert any("No such line" in l for l in boss.say("UNKLINE bob@10.9.8.5"))
+        assert any("Removed line: *@10.9.8.5" in l for l in boss.say("UNKLINE *!*@10.9.8.5"))
+        assert any("Removed line: *@10.9.8.7" in l for l in boss.say("UNSHUN 10.9.8.7"))
+        for cmd in ("WALLOPS", "GLOBOPS", "LOCOPS"):
+            assert any(f" 461 boss {cmd} " in l for l in boss.say(cmd + " :")), cmd
+
+
 def test_the_oper_hears_what_a_command_did():
     n = Network(cfg=CFG)
     hub = n.add("hub")
@@ -388,3 +415,33 @@ def test_auspex_shows_secret_and_private_channels():
         assert any(" 442 " in l for l in boss.say("TOPIC #snear :mine")), "seeing it is not being in it"
     finally:
         n.stop()
+
+
+def test_overrides_only_reach_users_who_are_on():
+    # a nick that is still connecting is on this server only: put in a channel, the others would never hear of it
+    n = Network(cfg=CFG)
+    hub = n.add("hub")
+    n.add("leaf", parent="hub")
+    with n:
+        boss = oper(hub, "boss")
+        half = hub.client("half", register=False)
+        half.send("NICK half")
+        time.sleep(0.3)
+        for line in ("SAJOIN half #x", "SAPART half #x", "CHGHOST half a.b", "SANICK half other"):
+            assert any(" 401 boss half " in l for l in boss.say(line, 0.5)), line
+        half.send("USER half 0 * :x")
+        assert half.saw(r" 001 half ", 5)
+        boss.send("SAJOIN half #x")
+        assert half.saw(r":half!\S+ JOIN :?#x", 2)
+
+
+def test_sajoin_and_sapart_leave_services_alone():
+    # services keep track of where their bots sit: moved from here, a bot stopped answering in its own channel
+    n = Network(cfg={**CFG, "accounts": {"enabled": True, "store_file": "acc.json"}})
+    hub = n.add("hub")
+    leaf = n.add("leaf", parent="hub")
+    with n:
+        far, boss = oper(leaf, "far"), oper(hub, "boss")
+        for c in (boss, far):
+            for line in ("SAJOIN ChanServ #x", "SAPART ChanServ #x"):
+                assert any(f" 401 {c.nick} ChanServ " in l for l in c.say(line, 0.6)), (c.nick, line)

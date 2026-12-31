@@ -64,9 +64,14 @@ try {
   check("ten channels at once are not a flood", !(await al.lines("*")).some(l => /Flood/.test(l)), (await al.lines("*")).slice(-2));
 
   await al.go("#lab");
-  const paste = `(()=>{const dt=new DataTransfer();dt.setData("text",Array(24).fill("}").join("\\n"));document.getElementById("input").dispatchEvent(new ClipboardEvent("paste",{clipboardData:dt,cancelable:true}));document.querySelector('dialog[open] [value="send"]').click()})()`;
-  await al.ev(paste);
+  const paste = text => `(()=>{const dt=new DataTransfer();dt.setData("text",${JSON.stringify(text)});document.getElementById("input").dispatchEvent(new ClipboardEvent("paste",{clipboardData:dt,cancelable:true}));document.querySelector('dialog[open] [value="send"]').click()})()`;
+  await al.ev(paste(Array(24).fill("}").join("\n")));
   check("a 24-line paste arrives as one message", await until(async () => (await op.lines("#lab")).some(l => l.split("\n").length === 24), 5000), (await op.lines("#lab")).slice(-2));
+
+  await sleep(3000);
+  const long = "a line of nine hundred characters € ".repeat(25) + "ends";
+  await al.ev(paste("first\n" + long));
+  check("a pasted line too long for one IRC line arrives whole", await until(async () => (await op.lines("#lab")).includes("first\n" + long), 5000), (await op.lines("#lab")).slice(-2));
 
   await sleep(1100);
   const status = (await al.lines("*")).length;

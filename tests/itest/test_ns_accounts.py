@@ -74,7 +74,8 @@ def test_several_certificates():
         assert external("ph2"), "the second one logs in too"
         assert has(ns(a, f"CERT ADD {phone}"), "on your account already")
         assert has(ns(b, f"CERT ADD {phone}"), "belongs to another account"), "or bob would catch alice's logins"
-        ns(a, f"CERT ADD {third}")
+        # /CERT is /msg NickServ CERT, what follows included: it bound the certificate of the connection, whichever one was named
+        assert has(a.say(f"CERT ADD {third}", 0.5), f"{third} bound to alice") and has(a.say("CERT DEL 4", 0.5), "no certificate with that number")
         r = ns(a, "CERT INFO")
         assert has(r, f"1. {laptop}") and has(r, f"2. {phone}") and has(r, f"3. {third}"), r
         assert has(ns(a, "CERT DEL"), "several certificates") and has(ns(a, "CERT DEL 4"), "no certificate with that number")
@@ -224,6 +225,7 @@ def test_staff_suspend_for_a_time_list_note_and_email():
         assert last_mail(out)[0] == "new@example.org"
         r = ns(root, "LIST *@example.org")
         assert has(r, "victim -- new@example.org, last used 2") and has(r, "1 account matches"), r
+        assert not has(ns(root, "LIST *"), "last used never"), "registering counts"
         assert has(ns(root, "LIST vic*"), "  victim") and has(ns(root, "LIST zzz*"), "0 accounts match")
         assert has(ns(root, "SASET EMAIL victim OFF"), "to none") and has(ns(v, "INFO"), "Email: (none)")
 

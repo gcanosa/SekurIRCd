@@ -248,8 +248,21 @@ def test_masks_on_an_account():
         cs(a, "UNMUTE #c bob")
         assert not bans(a, "#c")
         assert has(cs(a, "BAN #c =bob +2h"), "for 2 hours")
+        assert has(cs(a, "BAN #c ~joe@198.51.100.0/24"), "Banned *!~joe@198.51.100.0/24"), "an ident nobody confirmed is no extban"
         b.say("PART #c", 0.3)
         assert any(" 474 " in l for l in b.say("JOIN #c", 0.4)), bans(a, "#c")
+
+
+def test_answers_that_quote_you_fit_a_line():
+    s = server("[hostserv]\n")
+    with s:
+        a = founder(s)
+        euros, long = "\u20ac" * 120, "x" * 390
+        for bot, line in (("GroupServ", f"INFO !{long}"), ("GroupServ", f"ADD !{long} bob"), ("MemoServ", f"IGNORE ADD {long}"), ("MemoServ", f"READ {long}"), ("ChanServ", f"HELP a{euros}"),
+                          ("ChanServ", f"INVITE #c a{euros}"), ("ChanServ", f"CLONE #c a{euros}"), ("ChanServ", f"SET #c FOUNDER a{euros}"), ("HostServ", f"ON a{euros}"),
+                          ("ChanServ", f"OP #c a{euros}"), ("ChanServ", f"SEEN #c a{euros}")):
+            r = ask(a, bot, line)
+            assert r and all(len(l.encode()) <= 510 and "\ufffd" not in l for l in r), (bot, line[:20], r)  # half a character reads as U+FFFD
 
 
 def test_no_command_tells_a_cloaked_address():

@@ -150,10 +150,10 @@ static void emit_stats_snote(server_t *srv) {
             } else if (errno == ESRCH) {
                 snprintf(chanserv_part, sizeof chanserv_part, " | services: not running (stale pidfile, pid %d)", cs_pid);
             } else {
-                snprintf(chanserv_part, sizeof chanserv_part, " | chanserv: pid %d unreachable (%s)", cs_pid, strerror(errno));
+                snprintf(chanserv_part, sizeof chanserv_part, " | services: pid %d unreachable (%s)", cs_pid, strerror(errno));
             }
         } else if (!chanserv_part[0]) {
-            snprintf(chanserv_part, sizeof chanserv_part, " | chanserv: not running (empty/invalid pidfile)");
+            snprintf(chanserv_part, sizeof chanserv_part, " | services: not running (empty/invalid pidfile)");
         }
     }
 
@@ -521,6 +521,7 @@ static void ws_encode_pending(client_t *cl) {
         size_t end = (size_t)(nl - cl->sbuf);
         size_t l = end - pos;
         if (l > 0 && cl->sbuf[end - 1] == '\r') l--;
+        if (!cl->ws_bin) irc_utf8_scrub(cl->sbuf + pos, l); /* [messages] utf8_only = false, another server... */
         ws_send_frame(cl, cl->ws_bin ? 2 : 1, (const unsigned char *)cl->sbuf + pos, l);
         pos = end + 1;
     }
@@ -573,7 +574,7 @@ static int connect_flood_hit_n(int max, double window, const char *ip) {
         slot = oldest_i;
     }
     connect_track_t *t = &g_connect_tracks[slot];
-    if (strcmp(t->ip, ip) != 0 || now - t->window_start > window) {
+    if (strcmp(t->ip, ip) != 0 || now < t->window_start || now - t->window_start > window) {
         snprintf(t->ip, sizeof t->ip, "%s", ip);
         t->window_start = now;
         t->count = 1;
@@ -1871,7 +1872,7 @@ static void tick(server_t *srv) {
         } else if (idle > srv->cfg.security.ping_timeout) {
             client_mark_quit(cl);
             cl->soft_quit = 1;
-        snprintf(cl->quit_reason, sizeof cl->quit_reason, "Ping timeout: %d seconds", (int)idle);
+            snprintf(cl->quit_reason, sizeof cl->quit_reason, "Ping timeout: %d seconds", (int)idle);
         } else if (!cl->ping_sent && idle > srv->cfg.security.ping_interval) {
             char line[200];
             snprintf(line, sizeof line, "PING :%s", srv->cfg.server.name);

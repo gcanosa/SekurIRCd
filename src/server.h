@@ -252,10 +252,10 @@ void server_send_oper_motd(server_t *srv, client_t *cl);
 void server_send_rules(server_t *srv, client_t *cl);
 void server_send_lusers(server_t *srv, client_t *cl);
 
-/* Broadcast `line` (already built, no CRLF) to every member of `chan` except
- * `except` (may be NULL). */
 /* MODE from `source` to the channel's local members: as many lines as it takes, `maxargs` arguments at most in each. */
 void server_tell_modes(channel_t *chan, const char *source, const char *modes, const char *const *args, int nargs, int maxargs);
+/* Broadcast `line` (already built, no CRLF) to every member of `chan` except
+ * `except` (may be NULL). */
 void server_broadcast_channel(channel_t *chan, const char *line, client_t *except);
 void server_history_event(server_t *srv, channel_t *chan, const char *line);
 enum { FB_NETSPLIT = 1, FB_NETJOIN = 2 };

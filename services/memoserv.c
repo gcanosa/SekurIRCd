@@ -124,7 +124,7 @@ void ms_session_start(void) {
 /* --- helpers ------------------------------------------------------------------------------------------------------ */
 
 static void say(const char *to, const char *text) {
-    char prefix[400], line[700];
+    char prefix[400], line[IRC_LINE_SZ];
     irc_prefix_for(prefix, sizeof prefix, M.nick, M.user, M.host);
     irc_build(line, sizeof line, NULL, 0, prefix, "NOTICE", (const char *[]){to}, 1, text);
     svc_queue_line(line);
@@ -387,7 +387,7 @@ static void cmd_list(const char *to, cJSON *rec, int only_new) {
         when(m, w, sizeof w);
         from_str(m, from, sizeof from);
         const char *tx = m_str(m, "text");
-        sayf(to, " %c%3d  %-24s %s  %.40s%s", m_read(m) ? ' ' : '*', i, from, w, tx, strlen(tx) > 40 ? "..." : "");
+        sayf(to, " %c%3d  %-24s %s  %.*s%s", m_read(m) ? ' ' : '*', i, from, w, irc_cut(tx, 40), tx, strlen(tx) > 40 ? "..." : "");
     }
     sayf(to, "End of list -- READ <number> or READ NEW to read, DEL <number> to delete");
 }

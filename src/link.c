@@ -525,7 +525,7 @@ static int link_verify_throttled(const char *ip) {
     }
     if (slot < 0) slot = oldest_i;
     link_verify_track_t *t = &g_link_verify_tracks[slot];
-    if (strcmp(t->ip, ip) != 0 || now - t->window_start > LINK_VERIFY_WINDOW) {
+    if (strcmp(t->ip, ip) != 0 || now < t->window_start || now - t->window_start > LINK_VERIFY_WINDOW) {
         snprintf(t->ip, sizeof t->ip, "%s", ip);
         t->window_start = now;
         t->count = 0;
@@ -1129,7 +1129,7 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
         if (svc) client_prefix(svc, prefix, sizeof prefix); /* as its MODE/JOIN lines show it: a service's user has no "~" */
         else irc_prefix_for(prefix, sizeof prefix, from_nick, from_user, from_host);
 
-        char out[700];
+        char out[IRC_LINE_SZ];
         const char *p[] = {target};
         irc_build(out, sizeof out, NULL, 0, prefix, msg.command, p, 1, msg.params[msg.nparams - 1]);
         client_send(dst, out);
@@ -1266,7 +1266,7 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
         channel_t *chan = server_find_channel(srv, msg.params[0]);
         if (!chan) return 0;
         const char *newtopic = msg.nparams > 1 ? msg.params[msg.nparams - 1] : "";
-        snprintf(chan->topic, TOPIC_MAX_LEN + 1, "%s", newtopic); /* TOPICLEN, same cap as cmd_topic */
+        snprintf(chan->topic, sizeof chan->topic, "%.*s", irc_cut(newtopic, TOPIC_MAX_LEN), newtopic); /* TOPICLEN, same cap as cmd_topic */
         client_prefix(svc, chan->topic_setter, sizeof chan->topic_setter);
         chan->topic_time = time(NULL);
         char prefix[320];
@@ -1342,12 +1342,8 @@ static int link_process_line(server_t *srv, link_conn_t *lc, char *line) {
         return 0;
     }
     if (strcasecmp(msg.command, "WHOISUSER") == 0) {
-        /* Real (realhost/account/ident_confirmed) identity of a nick, for
-         * SUCCESSOR CLAIM -- matching against the PRIVMSG prefix instead
-         * (the cloaked display host under host_masking) meant a hostmask
-         * successor could never claim, and an "=account" successor never
-         * matched at all (it went through irc_mask_match, which doesn't
-         * know about the "=" account syntax). "*" fields mean not found. */
+        /* Real (realhost/account/ident_confirmed) identity of a nick, for ChanServ STATUS (and SUCCESSOR CLAIM of older
+         * services): the PRIVMSG prefix only has the host everyone sees. "*" fields mean not found. */
         if (msg.nparams < 1) return 0;
         client_t *target = server_find_user(srv, msg.params[0]);
         char reply[400];

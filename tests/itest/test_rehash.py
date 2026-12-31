@@ -3,6 +3,7 @@ SID stay, [logging] moves, an oper whose login is removed is de-opered, a new kl
 daemon reloads services.toml on --rehash (SIGHUP) and keeps its link and bots."""
 import json, os, signal, time
 from harness import Server, Client
+from test_accounts import register
 
 OPERS = [{"name": "boss", "password": "bosspw", "hosts": ["*@*"]}, {"name": "temp", "password": "temppw", "hosts": ["*@*"]}]
 
@@ -60,6 +61,28 @@ def test_services_rehash_reloads_and_keeps_what_needs_a_restart():
         assert "rehashed" in out and "[chanserv] nick/user/host/realname" in out, out[-1500:]
         c = Client(s.port, "who")
         assert any(" 311 who ChanServ " in l for l in c.say("WHOIS ChanServ", 0.5)), "the bot keeps its nick until a restart"
+
+        def rehash(old, new):
+            conf = open(path).read()
+            assert old in conf, conf
+            open(path, "w").write(conf.replace(old, new))
+            os.kill(svc.proc.pid, signal.SIGHUP)
+            time.sleep(1.0)
+
+        # [nickserv] backup_count: how many old copies of the accounts are kept, from the next save on
+        store = os.path.join(s.dir, "accounts.json")
+        backups = lambda: [f for f in os.listdir(s.dir) if f.startswith("accounts.json.bak")]
+        rehash("[nickserv]\n", "[nickserv]\nbackup_count = 0\n")
+        keeper = register(s, "keeper", "keeper", "password1")
+        rehash("backup_count = 0", "backup_count = 2")
+        assert os.path.exists(store) and not backups(), os.listdir(s.dir)
+        keeper.say("PRIVMSG NickServ :SET GREET hello ", 0.5)
+        end = time.time() + 5  # saved on the next tick
+        while not backups() and time.time() < end:
+            time.sleep(0.1)
+        time.sleep(0.3)
+        assert backups() == ["accounts.json.bak1"], os.listdir(s.dir)
+        assert '"hello"' in open(store).read(), "without the space typed after it"
 
         open(path, "w").write("[link]\nthis is not toml = = =\n")
         os.kill(svc.proc.pid, signal.SIGHUP)

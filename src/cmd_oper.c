@@ -257,7 +257,7 @@ static int check_extra_password(const char *plain, const char *given) {
 
 void cmd_kill(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *target_nick = msg->params[0];
-    const char *reason = msg->nparams > 1 ? irc_join_params(msg, 1) : "No reason given";
+    const char *reason = irc_reason(msg, 1);
     client_t *target = server_find_user(srv, target_nick);
     if (!target) { err_no_such_nick(cl, target_nick); return; }
     if (target->remote && !target->is_service) { /* someone else's user: their server disconnects them */
@@ -295,6 +295,7 @@ void cmd_kill(server_t *srv, client_t *cl, irc_message_t *msg) {
 
 void cmd_wallops(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *text = irc_join_params(msg, 0);
+    if (!text[0]) { err_need_more_params(cl, msg->command); return; }
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
     char line[600];
@@ -309,6 +310,7 @@ void cmd_wallops(server_t *srv, client_t *cl, irc_message_t *msg) {
 /* GLOBOPS: like WALLOPS but only operators receive it. */
 void cmd_globops(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *text = irc_join_params(msg, 0);
+    if (!text[0]) { err_need_more_params(cl, msg->command); return; }
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
     char line[600];
@@ -336,6 +338,7 @@ void cmd_gnotice(server_t *srv, client_t *cl, irc_message_t *msg) {
 /* LOCOPS: like GLOBOPS but only operators on THIS server (a linked network keeps it local). */
 void cmd_locops(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *text = irc_join_params(msg, 0);
+    if (!text[0]) { err_need_more_params(cl, msg->command); return; }
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
     char line[600];
@@ -473,7 +476,7 @@ void cmd_clones(server_t *srv, client_t *cl, irc_message_t *msg) {
  * in the confirmation and the oper notice. */
 static void set_ident(server_t *srv, client_t *cl, client_t *target, const char *ident, const char *verb) {
     if (!irc_valid_user(ident, USERLEN - 1)) {
-        char m[300]; snprintf(m, sizeof m, "Invalid ident: %s", ident);
+        char m[300]; snprintf(m, sizeof m, "Invalid ident: %.*s", irc_cut(ident, 200), ident);
         oper_notice(srv, cl, m);
         return;
     }
@@ -522,6 +525,7 @@ void cmd_chgname(server_t *srv, client_t *cl, irc_message_t *msg) {
  * Returns 0, or -1 if `newnick` is invalid or taken (nothing changed). */
 int force_nick_change(server_t *srv, client_t *target, const char *newnick) {
     if (!irc_valid_nick(newnick, srv->cfg.security.max_nick_length)) return -1;
+    if (strcmp(target->nick, newnick) == 0) return 0; /* nothing to announce */
     client_t *existing = server_find_user(srv, newnick);
     if (existing && existing != target) return -1;
     char cf[NICKLEN];
@@ -869,7 +873,7 @@ void cmd_vhost(server_t *srv, client_t *cl, irc_message_t *msg) {
         if (strcasecmp(srv->cfg.vhosts[i].host, requested) == 0) { match = &srv->cfg.vhosts[i]; break; }
     if (!match) {
         if (vhost_to_nickserv(srv, cl, requested)) return;
-        char m[300]; snprintf(m, sizeof m, "No such vhost: %s", requested); notice_self(srv, cl, m);
+        char m[300]; snprintf(m, sizeof m, "No such vhost: %.*s", irc_cut(requested, 200), requested); notice_self(srv, cl, m);
         return;
     }
     if (!may_use_vhost(cl, match)) { notice_self(srv, cl, "You are not permitted to use that vhost"); return; }
@@ -894,11 +898,11 @@ void cmd_vhost(server_t *srv, client_t *cl, irc_message_t *msg) {
 
 void cmd_chghost(server_t *srv, client_t *cl, irc_message_t *msg) {
     client_t *target = server_find_user(srv, msg->params[0]);
-    if (!target) { err_no_such_nick(cl, msg->params[0]); return; }
+    if (!target || !target->registered) { err_no_such_nick(cl, msg->params[0]); return; }
     if (target->remote) { netsync_encap(srv, cl, target, "CHGHOST", msg->params + 1, msg->nparams - 1); return; }
     const char *new_host = msg->params[1];
     if (!irc_valid_vhost(new_host)) {
-        char m[300]; snprintf(m, sizeof m, "Invalid hostname: %s", new_host);
+        char m[300]; snprintf(m, sizeof m, "Invalid hostname: %.*s", irc_cut(new_host, 200), new_host);
         oper_notice(srv, cl, m);
         return;
     }
@@ -927,7 +931,7 @@ void cmd_sethost(server_t *srv, client_t *cl, irc_message_t *msg) {
         return;
     }
     if (!irc_valid_vhost(requested)) {
-        char m[300]; snprintf(m, sizeof m, "Invalid hostname: %s", requested);
+        char m[300]; snprintf(m, sizeof m, "Invalid hostname: %.*s", irc_cut(requested, 200), requested);
         notice_self(srv, cl, m);
         return;
     }
@@ -953,8 +957,9 @@ static void format_expiry(time_t t, char *out, size_t outsz) {
 static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const char *line_type) {
     server_kline_prune_expired(srv);
     if (msg->nparams < 1) {
-        int any = 0;
+        int any = 0, own = line_type[0] == 'S' || line_type[0] == 'E'; /* SHUN and ELINE list their own; KLINE, GLINE and ZLINE all there are */
         for (kline_entry_t *k = srv->klines; k; k = k->next) {
+            if (own && k->line_type[0] != line_type[0]) continue;
             any = 1;
             char m[500];
             if (k->expires_at) {
@@ -965,7 +970,7 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
             } else snprintf(m, sizeof m, "%s-line %s%s (by %s, permanent): %s", k->line_type, k->mask, k->global ? " [global]" : "", k->set_by, k->reason);
             notice_self(srv, cl, m);
         }
-        if (!any) notice_self(srv, cl, "No active K/G/Z-lines");
+        if (!any) notice_self(srv, cl, !own ? "No active lines" : line_type[0] == 'S' ? "No active SHUNs" : "No active ELINEs");
         return;
     }
     if ((line_type[0] == 'G' || line_type[0] == 'S') && netsync_scope_refuse(srv, cl, line_type[0] == 'G' ? "GLINE (a network-wide ban; use KLINE for this server)" : "SHUN (a network-wide shun)")) return;
@@ -988,6 +993,20 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
         if (!t || !t->registered || t->is_service) { err_no_such_nick(cl, maskbuf); return; }
         snprintf(maskbuf, sizeof maskbuf, "*@%s", t->ip);
     }
+    char *bang = strchr(maskbuf, '!');
+    if (bang && line_type[0] != 'Z') { /* written as a channel ban is, "*!*@host": these go by user@host, and with a nick in it one would match nobody */
+        if (strspn(maskbuf, "*") != (size_t)(bang - maskbuf)) {
+            char m[200];
+            snprintf(m, sizeof m, "%s %s-line goes by user@host: leave out the nick and the \"!\", or give only the nick of someone who is online", strchr("ES", line_type[0]) ? "An" : "A", line_type);
+            notice_self(srv, cl, m);
+            return;
+        }
+        memmove(maskbuf, bang + 1, strlen(bang + 1) + 1);
+    }
+    if (maskbuf[0] == '@' && strlen(maskbuf) < sizeof maskbuf - 1) { /* "@host": nobody's ident is empty */
+        memmove(maskbuf + 1, maskbuf, strlen(maskbuf) + 1);
+        maskbuf[0] = '*';
+    }
     /* A Z-line is enforced at accept(), before any user/host exists, so it
      * can only ever be an IP glob -- reduce a user@host spelling to its host
      * part rather than storing a mask that could never match. K and G keep
@@ -1008,7 +1027,7 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
     hostpart = hostpart ? hostpart + 1 : maskbuf;
     const char *slash = strchr(hostpart, '/');
     if (slash && !isdigit((unsigned char)slash[1])) slash = NULL; /* "users/alice" is a host, not a CIDR */
-    if (strcmp(hostpart, "*") == 0 || (slash && strtol(slash + 1, NULL, 10) == 0)) {
+    if (!hostpart[0] || strcmp(hostpart, "*") == 0 || (slash && strtol(slash + 1, NULL, 10) == 0)) {
         notice_self(srv, cl, "Refusing to add a line matching every address (mask '*' or a /0)");
         return;
     }
@@ -1019,10 +1038,15 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
         size_t nl = slash ? (size_t)(slash - hostpart) : strlen(hostpart);
         if (nl < sizeof net) {
             snprintf(net, sizeof net, "%.*s", (int)nl, hostpart);
-            if (irc_ip_normalize(net, norm, sizeof norm) == 0 && strcmp(net, norm) != 0) {
+            int is_ip = irc_ip_normalize(net, norm, sizeof norm) == 0;
+            if (is_ip && strcmp(net, norm) != 0) {
                 char rest[64];
                 snprintf(rest, sizeof rest, "%s", slash ? slash : "");
                 snprintf(hostpart, sizeof maskbuf - (size_t)(hostpart - maskbuf), "%s%s", norm, rest);
+            }
+            if (is_ip && slash && !irc_ip_mask_match(hostpart, norm)) { /* 1.2.3.4/99: not even that address is in it */
+                notice_self(srv, cl, "That is no address range: the number after the \"/\" goes up to 32, or 128 for IPv6");
+                return;
             }
         }
     }
@@ -1032,7 +1056,7 @@ static void line_common(server_t *srv, client_t *cl, irc_message_t *msg, const c
         long d = irc_parse_duration(msg->params[argi]);
         if (d >= 0) { duration = d; argi++; }
     }
-    const char *reason = argi < msg->nparams ? irc_join_params(msg, argi) : "No reason given";
+    const char *reason = irc_reason(msg, argi);
     server_kline_add(srv, maskbuf, reason, cl->nick, line_type, duration);
     long expires = duration > 0 ? (long)time(NULL) + duration : 0;
     if (line_type[0] == 'G') netsync_gline(srv, maskbuf, cl->nick, expires, reason); /* G and SHUN are network-wide */
@@ -1069,6 +1093,28 @@ void cmd_zline(server_t *srv, client_t *cl, irc_message_t *msg) { line_common(sr
 void cmd_shun(server_t *srv, client_t *cl, irc_message_t *msg) { line_common(srv, cl, msg, "S"); }
 void cmd_eline(server_t *srv, client_t *cl, irc_message_t *msg) { line_common(srv, cl, msg, "E"); }
 
+/* The host of a mask that names no user: "*!*@x", "*@x" and "@x" all say x. */
+static const char *bare_host(const char *mask) {
+    const char *at = strrchr(mask, '@');
+    return at && mask[strspn(mask, "*!")] == '@' ? at + 1 : mask;
+}
+
+/* The stored mask that `typed` means: that very one, else the same line written another way (a K-line set on *!*@x is stored as *@x). */
+static const char *stored_mask(server_t *srv, const char *typed, char type) {
+    static char out[256];
+    snprintf(out, sizeof out, "%s", typed);
+    for (int loose = 0; loose < 2; loose++) {
+        for (kline_entry_t *k = srv->klines; k; k = k->next) {
+            char t = k->line_type[0];
+            if (type ? t != type : (t == 'S' || t == 'E')) continue;
+            if (strcasecmp(loose ? bare_host(k->mask) : k->mask, loose ? bare_host(typed) : typed) != 0) continue;
+            snprintf(out, sizeof out, "%s", k->mask);
+            return out;
+        }
+    }
+    return out;
+}
+
 static void unline_common(server_t *srv, client_t *cl, const char *mask) {
     if (server_kline_remove_typed(srv, mask, 0, cl->nick)) {
         char m[300]; snprintf(m, sizeof m, "Removed line: %s", mask);
@@ -1083,7 +1129,7 @@ static void unline_typed(server_t *srv, client_t *cl, const char *mask, char typ
     snprintf(m, sizeof m, server_kline_remove_typed(srv, mask, type, cl->nick) ? "Removed line: %s" : "No such line: %s", mask);
     notice_self(srv, cl, m);
 }
-void cmd_unshun(server_t *srv, client_t *cl, irc_message_t *msg) { if (netsync_scope_refuse(srv, cl, "UNSHUN")) return; unline_typed(srv, cl, msg->params[0], 'S'); netsync_unshun(srv, msg->params[0]); }
+void cmd_unshun(server_t *srv, client_t *cl, irc_message_t *msg) { if (netsync_scope_refuse(srv, cl, "UNSHUN")) return; const char *m = stored_mask(srv, msg->params[0], 'S'); unline_typed(srv, cl, m, 'S'); netsync_unshun(srv, m); }
 /* UNZLINE/UNELINE: a line set with GLOBAL is lifted on every server, which needs the same reach as setting it. */
 static int unline_global(server_t *srv, client_t *cl, const char *mask, char type) {
     kline_entry_t *k = server_kline_find(srv, mask, type);
@@ -1095,10 +1141,10 @@ static int unline_global(server_t *srv, client_t *cl, const char *mask, char typ
     netsync_global_line(srv, type, 1, m, NULL, 0, NULL);
     return 1;
 }
-void cmd_uneline(server_t *srv, client_t *cl, irc_message_t *msg) { if (!unline_global(srv, cl, msg->params[0], 'E')) unline_typed(srv, cl, msg->params[0], 'E'); }
-void cmd_unkline(server_t *srv, client_t *cl, irc_message_t *msg) { unline_common(srv, cl, msg->params[0]); }
-void cmd_ungline(server_t *srv, client_t *cl, irc_message_t *msg) { if (netsync_scope_refuse(srv, cl, "UNGLINE")) return; unline_typed(srv, cl, msg->params[0], 'G'); netsync_ungline(srv, msg->params[0]); }
-void cmd_unzline(server_t *srv, client_t *cl, irc_message_t *msg) { if (!unline_global(srv, cl, msg->params[0], 'Z')) unline_common(srv, cl, msg->params[0]); }
+void cmd_uneline(server_t *srv, client_t *cl, irc_message_t *msg) { const char *m = stored_mask(srv, msg->params[0], 'E'); if (!unline_global(srv, cl, m, 'E')) unline_typed(srv, cl, m, 'E'); }
+void cmd_unkline(server_t *srv, client_t *cl, irc_message_t *msg) { unline_common(srv, cl, stored_mask(srv, msg->params[0], 0)); }
+void cmd_ungline(server_t *srv, client_t *cl, irc_message_t *msg) { if (netsync_scope_refuse(srv, cl, "UNGLINE")) return; const char *m = stored_mask(srv, msg->params[0], 'G'); unline_typed(srv, cl, m, 'G'); netsync_ungline(srv, m); }
+void cmd_unzline(server_t *srv, client_t *cl, irc_message_t *msg) { if (!unline_global(srv, cl, stored_mask(srv, msg->params[0], 'Z'), 'Z')) unline_common(srv, cl, stored_mask(srv, msg->params[0], 0)); }
 
 /* DEFCON [level [duration]]: see server_defcon. Local to this server; the level resets with a restart. */
 static const char *const DEFCON_WHAT[] = {"", "lockdown: no new connections", "TLS and a login (SASL) are required to connect",

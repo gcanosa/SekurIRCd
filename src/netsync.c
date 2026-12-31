@@ -907,7 +907,7 @@ static void handle_away(server_t *srv, link_conn_t *lc, irc_message_t *msg) {
     if (!u) return;
     const char *text = msg->nparams > 0 ? msg->params[msg->nparams - 1] : "";
     u->is_away = text[0] != '\0';
-    snprintf(u->away, sizeof u->away, "%.399s", text);
+    snprintf(u->away, sizeof u->away, "%.*s", irc_cut(text, sizeof u->away - 1), text);
     char prefix[320], line[500];
     client_prefix(u, prefix, sizeof prefix);
     irc_build(line, sizeof line, NULL, 0, prefix, "AWAY", NULL, 0, u->is_away ? u->away : NULL);

@@ -546,7 +546,7 @@ static int resolve_account(const char *from_nick, char *name, size_t sz) {
     if (!st) return 0; /* no NickServ here to ask */
     const char *own = accounts_owner_of_nick(st, name);
     char m[200];
-    if (!own) { snprintf(m, sizeof m, "There is no account called %.60s", name); reply(from_nick, m); return -1; }
+    if (!own) { snprintf(m, sizeof m, "There is no account called %.*s", irc_cut(name, 60), name); reply(from_nick, m); return -1; }
     snprintf(m, sizeof m, "%s", own);
     snprintf(name, sz, "%s", m);
     return 0;
@@ -753,7 +753,7 @@ static int is_ours(cJSON *rec, const char *nick) {
 static char g_fantasy[128];
 
 static void notice_as(const char *prefix, const char *to_nick, const char *text) {
-    char line[700];
+    char line[IRC_LINE_SZ];
     irc_build(line, sizeof line, NULL, 0, prefix, "NOTICE", (const char *[]){to_nick}, 1, text);
     queue_line(line);
 }
@@ -1375,13 +1375,17 @@ static void cmd_identify(const char *from_nick, char *args) {
     char *save = NULL;
     char *chan = strtok_r(args, " ", &save);
     if (!chan) { reply(from_nick, "Syntax: IDENTIFY <#channel> [password]"); return; }
+    int typed = save && *save;
     if (!authorize(from_nick, chan, save, 'F', NULL)) return;
     mark_identified(chan, from_nick);
     audit(from_nick, chan, "identified as founder");
     /* Trusted MODE (see link.c's `lc->service` branch) -- applies even if
      * ChanServ itself isn't sitting in the channel (no GUARD needed). */
     { char fm[3] = {'+', g_cfg.founder_mode, '\0'}; wire_mode(chan, fm, from_nick); }
-    reply(from_nick, g_cfg.founder_mode == 'q' ? "Password correct -- you have been made channel owner." : "Password correct -- you have been re-opped.");
+    char m[160]; /* authorize takes the password off `save`; it lets the founder's account in with any word, or none */
+    snprintf(m, sizeof m, "%s -- you have been %s.", !typed ? "You are the founder already" : *save ? "That isn't the channel's password, but you are the founder already" : "Password correct",
+             g_cfg.founder_mode == 'q' ? "made channel owner" : "re-opped");
+    reply(from_nick, m);
 }
 
 /* The registration ends (DROP, FDROP, expiry). `chan` may not be the record's own string. */
@@ -1939,7 +1943,7 @@ static void cmd_akick(const char *from_nick, char *args) {
         long secs = svc_take_time(&text);
         double until = secs ? (double)time(NULL) + (double)secs : 0;
         if (secs) time_text(until, " until %Y-%m-%d %H:%M UTC", till, sizeof till);
-        snprintf(reason, sizeof reason, "%s", text);
+        snprintf(reason, sizeof reason, "%.*s", irc_cut(text, AKICK_REASON), text);
         const char *by = g_from_account[0] ? g_from_account : from_nick;
         cJSON *akick = cJSON_GetObjectItemCaseSensitive(rec, "akick");
         if (!akick) { akick = cJSON_CreateArray(); cJSON_AddItemToObject(rec, "akick", akick); }
@@ -2094,8 +2098,9 @@ static void cmd_staff(const char *from_nick, const char *verb, char *args) {
     snprintf(name, sizeof name, "%s", rec_str(rec, "name"));
     if (suspend) {
         long secs = svc_duration(a);
-        char reason[201];
-        snprintf(reason, sizeof reason, "%s%s%s", !a || secs ? "" : a, a && !secs && save && *save ? " " : "", save ? save : "");
+        char all[512], reason[201];
+        snprintf(all, sizeof all, "%s%s%s", !a || secs ? "" : a, a && !secs && save && *save ? " " : "", save ? save : "");
+        snprintf(reason, sizeof reason, "%.*s", irc_cut(all, sizeof reason - 1), all);
         cJSON *s = cJSON_CreateObject();
         cJSON_AddStringToObject(s, "by", from_nick);
         cJSON_AddStringToObject(s, "reason", reason);
@@ -2169,7 +2174,7 @@ static int mlock_parse(const char *value, char *on, size_t onsz, char *off, size
             case 'k': ok = strlen(arg) < 60 && arg[0] != ':' && !strchr(arg, ','); break; /* the ircd refuses the rest */
             case 'l': { char *e; long n = strtol(arg, &e, 10); ok = !*e && n >= 1 && n <= 1000000; break; }
             case 'f': case 'j': { int a, b; char x; ok = sscanf(arg, "%d:%d%c", &a, &b, &x) == 2 && a >= 1 && a <= 100 && b >= 1 && b <= 600;
-                if (*c == 'f' && arg[0] == '[') ok = strlen(arg) < 96 && strstr(arg, "]:") != NULL; /* UnrealIRCd form: the ircd checks the rest */
+                if (*c == 'f' && arg[0] == '[') ok = strlen(arg) < 80 && strstr(arg, "]:") != NULL; /* UnrealIRCd form: the ircd checks the rest */
                 break; }
             case 'L': ok = irc_valid_channel(arg, 50); break;
         }
@@ -2197,7 +2202,7 @@ static void cmd_set(const char *from_nick, char *args) {
      * FOUNDER is the founder's; everything else needs owner (q) access. */
     if (!authorize(from_nick, chan, save, strcmp(optlower, "founder") == 0 ? 'F' : 'q', NULL)) return;
     char value[300];
-    snprintf(value, sizeof value, "%s", save ? save : "");
+    snprintf(value, sizeof value, "%.*s", save ? irc_cut(save, sizeof value - 1) : 0, save ? save : "");
     char on[32], off[32], fields[N_MLOCK_PARAMS][80], err[120];
     if (strcmp(optlower, "mlock") == 0 && !mlock_parse(value, on, sizeof on, off, sizeof off, fields, err, sizeof err)) { reply(from_nick, err); return; }
     int flag_val = -1;
@@ -2206,11 +2211,12 @@ static void cmd_set(const char *from_nick, char *args) {
         else if (strcasecmp(value, "off") == 0) flag_val = 0;
         else { char m[100]; snprintf(m, sizeof m, "Syntax: SET <#channel> %s ON|OFF [password]", option); reply(from_nick, m); return; }
     }
-    if (strcmp(optlower, "founder") == 0 && value[0] && strcmp(value, "-") != 0 && !irc_valid_user(value, 30)) {
+    if (strcmp(optlower, "founder") == 0 && !value[0]) { reply(from_nick, "Syntax: SET <#channel> FOUNDER <account|-> [password] -- INFO shows who it is"); return; } /* only "-" clears it */
+    if (strcmp(optlower, "founder") == 0 && strcmp(value, "-") != 0 && !irc_valid_user(value, 30)) {
         reply(from_nick, "FOUNDER must be an account name (or - to clear it)");
         return;
     }
-    if (strcmp(optlower, "founder") == 0 && value[0] && strcmp(value, "-") != 0) {
+    if (strcmp(optlower, "founder") == 0 && strcmp(value, "-") != 0) {
         if (resolve_account(from_nick, value, sizeof value) != 0) return;
         if (strcasecmp(value, rec_str(rec, "founder")) != 0 && refuses_access(from_nick, value)) return;
         if (strcasecmp(value, rec_str(rec, "founder")) != 0 && at_channel_limit(value)) { reply(from_nick, "That account already founded the most channels allowed here."); return; }
@@ -2310,7 +2316,7 @@ static member_pend_t *act_on_member(const char *from_nick, const char *chan, con
     snprintf(w->chan, sizeof w->chan, "%s", chan);
     snprintf(w->nick, sizeof w->nick, "%s", from_nick);
     snprintf(w->account, sizeof w->account, "%s", g_from_account);
-    snprintf(w->target, sizeof w->target, "%s", target);
+    snprintf(w->target, sizeof w->target, "%.*s", irc_cut(target, sizeof w->target - 1), target);
     snprintf(w->mode, sizeof w->mode, "%s", mode);
     snprintf(w->reason, sizeof w->reason, "%s", reason);
     w->at = time(NULL);
@@ -2426,7 +2432,7 @@ static void cmd_svc_invite(const char *from_nick, char *args) {
     const char *target = save && *save ? strtok_r(NULL, " ", &save) : from_nick;
     if (strcasecmp(target, from_nick) != 0 && need_more(from_nick, got, 'h', chan)) return;
     char msg[200];
-    if (!ns_online(target)) { snprintf(msg, sizeof msg, "%.60s is not online", target); reply(from_nick, msg); return; }
+    if (!ns_online(target)) { snprintf(msg, sizeof msg, "%.*s is not online", irc_cut(target, 60), target); reply(from_nick, msg); return; }
     wire_invite(chan, target);
     snprintf(msg, sizeof msg, "Invited %s to %s", target, chan);
     reply(from_nick, msg);
@@ -2442,7 +2448,7 @@ static void cmd_svc_unban(const char *from_nick, char *args, int mute) {
     const char *target = save && *save ? strtok_r(NULL, " ", &save) : from_nick;
     if (strcasecmp(target, from_nick) != 0 && need_more(from_nick, got, 'h', chan)) return;
     if (!ns_online(target)) {
-        snprintf(msg, sizeof msg, "%.60s is not online, so there is no address to match %s with", target, mute ? "mutes" : "bans");
+        snprintf(msg, sizeof msg, "%.*s is not online, so there is no address to match %s with", irc_cut(target, 60), target, mute ? "mutes" : "bans");
         reply(from_nick, msg);
         return;
     }
@@ -2455,7 +2461,8 @@ static void cmd_svc_unban(const char *from_nick, char *args, int mute) {
 
 /* The kick shows ChanServ or the channel's bot as the kicker, so the reason names who asked: "stop flooding (alice)". */
 static void kick_reason(char *out, size_t outsz, const char *text, const char *def, const char *from_nick) {
-    snprintf(out, outsz, "%.220s (%s)", text && *text ? text : def, from_nick);
+    if (!text || !*text) text = def;
+    snprintf(out, outsz, "%.*s (%s)", irc_cut(text, 220), text, from_nick);
 }
 
 static void cmd_svc_kick(const char *from_nick, char *args) {
@@ -2486,7 +2493,9 @@ static void cmd_svc_ban(const char *from_nick, char *args, int mute) {
     long secs = svc_take_time(&text);
     if (strpbrk(target, "!@*?.:/=~")) {
         char mask[300], plain[300], ban[340], m[500], span[40] = "";
-        if (strlen(target) > 200 || target[0] == '!' || target[0] == '~' || normalize_mask(target, mask, sizeof mask) != 0) {
+        const char *at = strchr(target, '@');
+        int ext = target[0] == '~' && (!at || memchr(target, ':', (size_t)(at - target))); /* ~a:bob; but ~bob@host is an ident nobody confirmed */
+        if (strlen(target) > 200 || target[0] == '!' || ext || normalize_mask(target, mask, sizeof mask) != 0) {
             reply(from_nick, "That isn't a mask I can ban: use *!*@host, user@host, a host with a dot, or =account.");
             return;
         }
@@ -2724,7 +2733,8 @@ static void cmd_status(const char *from_nick, char *args, int seen) {
     int k = g_status_pend_next++ % 8;
     snprintf(g_status_pend[k].chan, sizeof g_status_pend[k].chan, "%s", chan);
     snprintf(g_status_pend[k].nick, sizeof g_status_pend[k].nick, "%s", from_nick);
-    snprintf(g_status_pend[k].target, sizeof g_status_pend[k].target, "%s", self ? from_nick : who + (who[0] == '='));
+    const char *target = self ? from_nick : who + (who[0] == '=');
+    snprintf(g_status_pend[k].target, sizeof g_status_pend[k].target, "%.*s", irc_cut(target, sizeof g_status_pend[k].target - 1), target);
     g_status_pend[k].seen = seen;
     g_status_pend[k].full = !self || staff || sender_level(rec, from_nick);
     g_status_pend[k].hosts = self || staff;
@@ -2749,7 +2759,7 @@ static void cmd_clone(const char *from_nick, char *args) {
     for (size_t i = 0; i < sizeof PART / sizeof *PART; i++) known |= what && strcasecmp(what, PART[i].what) == 0;
     if (!b || !known) { reply(from_nick, "Syntax: CLONE <#from> <#to> [ACCESS|AKICK|SETTINGS|BOT]"); return; }
     cJSON *from = store_get(a), *to = store_get(b);
-    if (!from || !to) { snprintf(m, sizeof m, "%.60s isn't registered.", from ? b : a); reply(from_nick, m); return; }
+    if (!from || !to) { if (from) a = b; snprintf(m, sizeof m, "%.*s isn't registered.", irc_cut(a, 60), a); reply(from_nick, m); return; }
     if (from == to) { reply(from_nick, "Those are the same channel."); return; }
     if (suspension(from) || suspension(to)) { reply(from_nick, "Network staff closed one of those channels -- see INFO."); return; }
     if (sender_level(from, from_nick) != 'F' || sender_level(to, from_nick) != 'F') {
@@ -2800,7 +2810,7 @@ static void cmd_clone(const char *from_nick, char *args) {
 enum { TOP_SET, TOP_APPEND, TOP_PREPEND, TOP_SWAP };
 #define CS_TOPICLEN 307 /* the ircd's TOPICLEN (TOPIC_MAX_LEN) */
 /* ponytail: 8 slots, the oldest is overwritten; an unanswered request ages out after 30s */
-static struct { char chan[128], nick[64], text[300]; int op, fantasy; time_t at; } g_topic_pend[8];
+static struct { char chan[128], nick[64], text[CS_TOPICLEN + 1]; int op, fantasy; time_t at; } g_topic_pend[8];
 static int g_topic_pend_next;
 
 static void cmd_svc_topic(const char *from_nick, char *args, const char *verb, int op) {
@@ -2810,8 +2820,8 @@ static void cmd_svc_topic(const char *from_nick, char *args, const char *verb, i
     char err[200];
     if (!chan) { snprintf(err, sizeof err, "Syntax: %s <#channel> %s [password]", verb, syn); reply(from_nick, err); return; }
     if (!authorize(from_nick, chan, save, 'h', NULL)) return;
-    char topic[300];
-    snprintf(topic, sizeof topic, "%s", save ? save : "");
+    char topic[CS_TOPICLEN + 1];
+    snprintf(topic, sizeof topic, "%.*s", save ? irc_cut(save, CS_TOPICLEN) : 0, save ? save : "");
     if (op != TOP_SET && (!topic[0] || (op == TOP_SWAP && (topic[0] == ':' || !strchr(topic, ':'))))) {
         snprintf(err, sizeof err, "Syntax: %s <#channel> %s [password]", verb, syn); reply(from_nick, err); return;
     }
@@ -2922,7 +2932,8 @@ void svc_help(const char *svc, const char *intro, const svc_help_t *t, size_t n,
               void (*out)(const char *to, const char *line), const char *to) {
     char want[100], line[400];
     size_t w = 0;
-    for (const char *p = args ? args : ""; *p && w + 1 < sizeof want; p++) /* "  set   mlock " -> "set mlock" */
+    if (!args) args = "";
+    for (const char *p = args, *end = args + irc_cut(args, sizeof want - 1); p < end; p++) /* "  set   mlock " -> "set mlock" */
         if (*p != ' ' || (w && want[w - 1] != ' ')) want[w++] = *p;
     while (w && want[w - 1] == ' ') w--;
     want[w] = '\0';
@@ -3363,7 +3374,7 @@ static int suspended_kick(cJSON *rec, const char *chan, const char *nick, const 
     if (!s) return 0;
     if (ns_is_admin_account(account)) return 1;
     char why[300];
-    snprintf(why, sizeof why, "This channel is suspended%s%.200s", rec_str(s, "reason")[0] ? ": " : "", rec_str(s, "reason"));
+    snprintf(why, sizeof why, "This channel is suspended%s%.*s", rec_str(s, "reason")[0] ? ": " : "", irc_cut(rec_str(s, "reason"), 200), rec_str(s, "reason"));
     wire_kick(chan, nick, why);
     return 1;
 }
@@ -3877,6 +3888,8 @@ static void process_line(char *line) {
             return;
         }
         if (is_notice) return;
+        char *said = msg.params[msg.nparams - 1]; /* "SET GREET OFF ": a space after the last word means nothing */
+        for (size_t l = strlen(said); l && said[l - 1] == ' '; l--) said[l - 1] = '\0';
         if (ns_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
         if (ms_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
         if (gs_privmsg(msg.params[0], from_nick, msg.params[msg.nparams - 1])) return;
@@ -4221,7 +4234,10 @@ int main(int argc, char **argv) {
     sa.sa_handler = on_hup;
     sigaction(SIGHUP, &sa, NULL);
 
-    if (store_load() != 0) return 1;
+    if (store_load() != 0) {
+        if (pidfile[0]) unlink(pidfile);
+        return 1;
+    }
     store_index_all();
     if (ns_start(errbuf, sizeof errbuf) != 0) {
         log_error("nickserv", "%s", errbuf);

@@ -133,9 +133,10 @@ request_client_cert = true   # the default; only requests a cert, clients withou
 <p>Most clients (WeeChat, irssi, ...) have a "client certificate" option pointing at the pair.</p>
 <h3>3. bind it to your account</h3>
 <p>Connect with the certificate, log in normally (PLAIN or <code>/REGISTER</code>), then:</p>
-<pre>/CERT ADD      # binds the fingerprint of the certificate you connected with
-/CERT INFO     # show it
-/CERT DEL      # remove it (disables EXTERNAL until you ADD again)</pre>
+<pre>/CERT ADD                 # binds the certificate you connected with
+/CERT ADD &lt;fingerprint&gt;   # or another one, by its SHA-256 (up to 10, one for each device)
+/CERT INFO                # lists them, numbered
+/CERT DEL &lt;number&gt;        # removes one (without any, EXTERNAL is off until you ADD again)</pre>
 <h3>4. connect passwordless</h3>
 <p>Connecting with that certificate and sending <code>AUTHENTICATE EXTERNAL</code> logs the account in. Most clients do this
   automatically once both client-cert and SASL EXTERNAL are configured.</p>

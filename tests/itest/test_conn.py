@@ -109,6 +109,37 @@ def test_websocket_frames_split_across_reads():
         assert got == tokens, [(g[:4], len(g)) for g in got]
 
 
+def test_websocket_survives_long_texts_in_any_alphabet():
+    # cut at a number of bytes, the last character was left in half: no valid text frame, and a browser hangs up on it
+    s = Server(cfg={"websocket": {"enabled": True, "port": 0}, "messages": {"utf8_only": False}})
+    s.cfg["websocket"]["port"] = s.ws_port
+    with s:
+        a = s.client("alice", caps=["draft/multiline", "batch", "message-tags"])
+        a.say("JOIN #u")
+        a.say("TOPIC #u :" + "\u20ac" * 120)
+        sock = ws_connect(s.ws_port)
+        ws_session(sock, "webby")
+        sock.sendall(ws_frame("JOIN #u"))
+        got = ws_read(sock, 0.8)
+        for i in range(3):  # wherever the limit falls in a three-byte character
+            a.send("PRIVMSG #u :" + "x" * i + "\u20ac" * 150)
+            a.send("AWAY :" + "x" * i + "\u20ac" * 150)
+            a.send(f"BATCH +b{i} draft/multiline #u")
+            a.send(f"@batch=b{i} PRIVMSG #u :" + "x" * i + "\u20ac" * 150)
+            a.send(f"@batch=b{i};draft/multiline-concat PRIVMSG #u :" + "\u20ac" * 100)
+            a.send(f"BATCH -b{i}")
+            time.sleep(0.3)
+        a.sock.sendall(b"PRIVMSG #u :caf\xe9\r\n")  # Latin-1: this server lets it in
+        a.send("QUIT :" + "\u20ac" * 120)
+        got += ws_read(sock, 1.2)
+        frames, _ = ws_parse(got)
+        text = "\n".join(t for o, t in frames)
+        assert "\ufffd" not in text, [t for o, t in frames if "\ufffd" in t]
+        assert " 332 webby #u :" + "\u20ac" * 102 in text and "PRIVMSG #u :caf?" in text, text
+        assert ":alice!" in text and " QUIT :" in text, text
+        assert text.count("PRIVMSG #u :") == 1 + 3 * 3, "each message, and both parts of each long one: " + text
+
+
 def make_cert(d):
     crt, key = os.path.join(d, "t.crt"), os.path.join(d, "t.key")
     conf = os.path.join(d, "t.cnf")  # our own: NetBSD's openssl has no system openssl.cnf to read

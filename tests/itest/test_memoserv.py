@@ -47,7 +47,7 @@ def test_memo_send_read_delete_cancel_ignore():
         assert has(r, "*  1") and has(r, "alice") and has(r, "hello bob"), r
         r = ms(bob, "READ NEW")
         assert has(r, "Memo 1 from alice") and has(r, "  hello bob, call me"), r
-        assert has(ms(bob, "READ NEW"), "no new memos")
+        assert has(ms(bob, "READ NEW "), "no new memos"), "a space after the last word means nothing"
 
         time.sleep(3.1)
         alice.send("PRIVMSG MemoServ :SEND bob second note")

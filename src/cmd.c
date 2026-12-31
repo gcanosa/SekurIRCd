@@ -316,7 +316,7 @@ static int cmd_rate_limited(server_t *srv, client_t *cl, const char *command) {
     for (int j = 0; j < sec->n_cmd_limits; j++) {
         if (strcasecmp(sec->cmd_limits[j].name, command) != 0) continue;
         time_t now = time(NULL);
-        if (cl->cmd_rate[j].start == 0 || difftime(now, cl->cmd_rate[j].start) >= sec->cmd_limits[j].window) {
+        if (now < cl->cmd_rate[j].start || cl->cmd_rate[j].start == 0 || difftime(now, cl->cmd_rate[j].start) >= sec->cmd_limits[j].window) {
             cl->cmd_rate[j].start = now;
             cl->cmd_rate[j].count = 0;
         }
@@ -373,8 +373,9 @@ static void dispatch_inner(server_t *srv, client_t *cl, irc_message_t *msg) {
         return;
     }
     if (cl->registered && !OPER_CAN(cl, OPER_PRIV_IMMUNE) && server_is_shunned(srv, cl)) {
-        /* SHUN: only harmless/informational commands still work; everything else is silently dropped. */
-        static const char *ALLOWED[] = {"PING", "PONG", "QUIT", "PART", "MOTD", "VERSION", "TIME", "LUSERS", "HELP", "HELPOP", "ADMIN", "INFO", "CAP", "RULES"};
+        /* SHUN: only harmless/informational commands still work; everything else is silently dropped. OPER is for the operator
+         * who shares the address (a bouncer, a NAT) and reconnected: without it they could never lift the shun. */
+        static const char *ALLOWED[] = {"PING", "PONG", "QUIT", "PART", "OPER", "MOTD", "VERSION", "TIME", "LUSERS", "HELP", "HELPOP", "ADMIN", "INFO", "CAP", "RULES"};
         int ok = 0;
         for (size_t a = 0; a < sizeof ALLOWED / sizeof ALLOWED[0]; a++) if (strcasecmp(msg->command, ALLOWED[a]) == 0) { ok = 1; break; }
         if (!ok) return;

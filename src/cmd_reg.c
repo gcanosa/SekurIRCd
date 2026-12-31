@@ -173,7 +173,7 @@ void cmd_user(server_t *srv, client_t *cl, irc_message_t *msg) {
      * overrides whatever the client itself claims in USER, same convention
      * every ircd follows. */
     if (!cl->ident_confirmed) snprintf(cl->user, sizeof cl->user, "%s", user);
-    snprintf(cl->realname, sizeof cl->realname, "%.*s", SETNAME_MAX, realname); /* as long as SETNAME allows (NAMELEN) */
+    snprintf(cl->realname, sizeof cl->realname, "%.*s", irc_cut(realname, SETNAME_MAX), realname); /* as long as SETNAME allows (NAMELEN) */
     cl->got_user = 1;
     cmd_send_welcome_if_ready(srv, cl);
 }
@@ -314,7 +314,7 @@ static const struct { const char *name; unsigned int bit; } CAP_ATTRS[] = {
 };
 #define N_CAP_ATTRS (int)(sizeof CAP_ATTRS / sizeof CAP_ATTRS[0])
 
-/* Two capabilities follow the config. */
+/* Some follow the config, or need services. */
 static int cap_offered(server_t *srv, unsigned bit) {
     if (bit & (CAP_SASL | CAP_ACCOUNT_REG)) return services_agent(srv) != NULL; /* accounts live in services: offered while they are reachable */
     if (bit == CAP_CHATHISTORY) return srv->cfg.messages.history_size > 0;
@@ -478,7 +478,7 @@ void cmd_quit(server_t *srv, client_t *cl, irc_message_t *msg) {
     int spammy = spam_check_text(srv, cl, SPAM_T_QUIT, reason);
     if (cl->quitting) return; /* a spam rule already disconnected them with its own reason */
     if (spammy) reason = "Client Quit";
-    snprintf(cl->quit_reason, sizeof cl->quit_reason, "Quit: %s", reason);
+    snprintf(cl->quit_reason, sizeof cl->quit_reason, "Quit: %.*s", irc_cut(reason, sizeof cl->quit_reason - sizeof "Quit: "), reason);
     cl->soft_quit = 1; /* an always-on client stays on the network (as on Ergo) */
     client_mark_quit(cl);
 }
@@ -503,7 +503,7 @@ int auth_fail_throttled(const char *ip) {
     for (int i = 0; i < AUTH_FAIL_SLOTS; i++) {
         auth_fail_track_t *t = &g_auth_fail_tracks[i];
         if (strcmp(t->ip, ip) != 0) continue;
-        return now - t->window_start <= AUTH_FAIL_WINDOW && t->count >= AUTH_FAIL_MAX;
+        return now >= t->window_start && now - t->window_start <= AUTH_FAIL_WINDOW && t->count >= AUTH_FAIL_MAX;
     }
     return 0;
 }
@@ -520,7 +520,7 @@ void auth_fail_record(const char *ip) {
     }
     if (slot < 0) slot = oldest_i;
     auth_fail_track_t *t = &g_auth_fail_tracks[slot];
-    if (strcmp(t->ip, ip) != 0 || now - t->window_start > AUTH_FAIL_WINDOW) {
+    if (strcmp(t->ip, ip) != 0 || now < t->window_start || now - t->window_start > AUTH_FAIL_WINDOW) {
         snprintf(t->ip, sizeof t->ip, "%s", ip);
         t->window_start = now;
         t->count = 0;
@@ -675,7 +675,7 @@ int cmd_pass_login(server_t *srv, client_t *cl) {
 /* IRCv3 standard-replies FAIL for clients that negotiated it, a NOTICE otherwise. */
 static void send_fail(server_t *srv, client_t *cl, const char *cmd, const char *code, const char *account, const char *desc) {
     if (cl->caps & CAP_STANDARD_REPLIES) {
-        char line[500];
+        char line[1024];
         const char *p[] = {cmd, code, account};
         irc_build(line, sizeof line, NULL, 0, srv->cfg.server.name, "FAIL", p, 3, desc);
         client_send(cl, line);
@@ -745,17 +745,16 @@ void cmd_verify(server_t *srv, client_t *cl, irc_message_t *msg) {
 void cmd_to_nickserv(server_t *srv, client_t *cl, const char *text) {
     irc_message_t m;
     memset(&m, 0, sizeof m);
-    m.command = "PRIVMSG";
-    m.params[0] = "NickServ";
-    m.params[1] = (char *)text;
-    m.nparams = 2;
-    cmd_privmsg(srv, cl, &m);
+    m.command = "NS";
+    m.params[0] = (char *)text;
+    m.nparams = 1;
+    cmd_service_alias(srv, cl, &m);
 }
 
 /* CERT ADD|DEL|INFO -- kept as shorthand for /msg NickServ CERT ..., which owns certificate fingerprints now. */
 void cmd_cert(server_t *srv, client_t *cl, irc_message_t *msg) {
-    char text[64];
-    snprintf(text, sizeof text, "CERT %s", msg->params[0]);
+    char text[512];
+    snprintf(text, sizeof text, "CERT %s", irc_join_params(msg, 0));
     cmd_to_nickserv(srv, cl, text);
 }
 

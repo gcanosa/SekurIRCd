@@ -30,6 +30,8 @@ def test_a_qline_refuses_matching_nicks_but_not_existing_users_or_opers():
         old = s.client("evilold")
         o = oper(s, "boss")
         assert any("Q-line added" in l for l in o.say("QLINE evil* 1h trolls", 0.4))
+        for mask in ("#evil", "*!*@10.0.0.1"):
+            assert any("takes a nick" in l for l in o.say("QLINE " + mask, 0.4)), "that is a RESV or a KLINE: no nick looks like it"
         c = Client(s.port, "x1", register=False)
         c.send("NICK evilbob"); c.send("USER x 0 * :x")
         assert c.saw(r" 437 .*evilbob.*trolls", 1.0), c.lines

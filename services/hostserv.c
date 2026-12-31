@@ -90,6 +90,7 @@ void hs_rehashed(void *old, char *kept, size_t keptsz) {
         size_t l = strlen(kept);
         snprintf(kept + l, keptsz - l, "%s[hostserv] enabled/nick/user/host/realname/store_file", l ? ", " : "");
     }
+    g_offers.backup_count = H.backup_count;
     free(o);
 }
 
@@ -120,7 +121,7 @@ void hs_shutdown(void) { if (g_loaded) accounts_free(&g_offers); g_loaded = 0; }
 /* --- helpers ------------------------------------------------------------------------------------------------------- */
 
 static void say(const char *to, const char *text) {
-    char prefix[400], line[700];
+    char prefix[400], line[IRC_LINE_SZ];
     irc_prefix_for(prefix, sizeof prefix, H.nick, H.user, H.host);
     irc_build(line, sizeof line, NULL, 0, prefix, "NOTICE", (const char *[]){to}, 1, text);
     svc_queue_line(line);
@@ -432,7 +433,7 @@ static void cmd_on(const char *to, const char *me, const char *host) {
     }
     char h[300];
     snprintf(h, sizeof h, "%s", host); /* wearing it rewrites the record `host` may point into */
-    if (!ns_vhost_wear(me, h)) { sayf(to, "Your account has no vhost %s -- LIST shows yours", h); return; }
+    if (!ns_vhost_wear(me, h)) { sayf(to, "Your account has no vhost %s -- LIST shows yours", host); return; }
     sayf(to, "Your vhost is now %s", h);
 }
 
@@ -491,7 +492,7 @@ static int decide(const char *to, const char *me, const char *account, int appro
     if (approve) {
         ns_vhost_wear(who, host);
         snprintf(m, sizeof m, "Your vhost %s was approved and is now on", host);
-    } else snprintf(m, sizeof m, "Your vhost %s was rejected%s%.200s", host, reason ? ": " : "", reason ? reason : "");
+    } else snprintf(m, sizeof m, "Your vhost %s was rejected%s%.*s", host, reason ? ": " : "", reason ? irc_cut(reason, 200) : 0, reason ? reason : "");
     if (!silent) tell(who, m);
     sayf(to, "%s: %s %s", who, host, approve ? "approved" : "rejected");
     log_info("hostserv", "%s %s %s for %s%s%s", me, approve ? "approved" : "rejected", host, who, reason ? ": " : "", reason ? reason : "");

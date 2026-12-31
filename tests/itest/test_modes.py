@@ -187,6 +187,14 @@ def test_unreal_style_modes_deaf_noctcp_noknock_nickban_hostban():
         assert op.saw(r"MODE #u \+b \*!\*@203\.0\.113\.9")
         op.send("MODE #u -b 203.0.113.9")
         assert op.saw(r"MODE #u -b \*!\*@203\.0\.113\.9")
+        # an address range counts in +b, +e and a quiet
+        v = s.client("ranger")
+        op.say("MODE #u +b 127.0.0.0/8")
+        assert any(" 474 " in l for l in v.say("JOIN #u"))
+        op.say("MODE #u +e 127.0.0.0/9")
+        assert any(" 366 " in l for l in v.say("JOIN #u"))
+        op.say("MODE #u -be+b 127.0.0.0/8 127.0.0.0/9 ~q:127.0.0.0/8")
+        assert any(" 404 " in l for l in v.say("PRIVMSG #u :hi"))
 
 
 def test_banlist_setter_unreal_flood_and_secure_only_pm():

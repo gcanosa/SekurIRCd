@@ -12,6 +12,7 @@
 
 #define IRC_MAX_PARAMS 32   /* generous; server.c enforces the configured max_params */
 #define IRC_MAX_TAGS   32
+#define IRC_LINE_SZ    511  /* room for one line without tags: 510 bytes and the NUL (its CR LF make IRC's 512) */
 
 typedef struct {
     const char *key;
@@ -40,6 +41,7 @@ int irc_parse_line(char *line, irc_message_t *msg);
 /* The parameters from `from` on as one text, the words "KILL bob being rude" has when the client left out the ':' (in place: params
  * must still point into the parsed line, in order). Returns it; `from` must be < msg->nparams. */
 char *irc_join_params(irc_message_t *msg, int from);
+const char *irc_reason(irc_message_t *msg, int from); /* the same for a reason: "No reason given" if there is none */
 
 /* Build a wire line (no trailing CRLF) into `out` (size `outsz`).
  * `trailing` (may be NULL) is appended as the final ":"-prefixed param.
@@ -408,6 +410,9 @@ size_t irc_time_tag_insert(const char *line, char *tag, size_t tagsz, size_t *at
 #define N_SASLALREADY      "907"
 #define N_SASLMECHS        "908"
 
+/* UTF-8. A browser hangs up on a WebSocket text frame with a broken character in it, so a text is never cut in the middle of one. */
 int irc_utf8_valid(const char *s);
+int irc_cut(const char *s, size_t max);         /* how many bytes of `s` fit in `max` without half a character at the end: for "%.*s" */
+void irc_utf8_scrub(char *s, size_t len);       /* bytes that are no UTF-8 become '?'. s[len] must be readable: a CR, LF or NUL */
 
 #endif /* SEKURIRCD_PROTO_H */

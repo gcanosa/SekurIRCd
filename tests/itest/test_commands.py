@@ -141,6 +141,7 @@ def test_small_answers():
         got(a.say("PRIVMSG bo :"), " 412 al ")
         assert not b.drain(0.2)
         got(a.say("PING tok irc.test.net"), " PONG irc.test.net :tok")
+        got(a.say("NAMES :"), " 366 al * "); got(a.say("WHOIS :"), " 431 al ")
         got(a.say("PASS x"), " 462 al ")
         got(a.say("PART #none"), " 403 al #none ")
         a.say("JOIN #c")
@@ -151,7 +152,7 @@ def test_small_answers():
         got(a.say("WATCH L"), " 605 al ghost ")
         r = a.say("WATCH S")
         got(r, " 603 al :You have 2 and are on 1 WATCH"); got(r, " 606 al :bo ghost")
-        got(a.say("SILENCE +bo"), " SILENCE :+bo")
+        got(a.say("SILENCE +bo"), " SILENCE :+bo!*@*")
         assert a.say("SILENCE +bo -zz") == [], "neither changed anything"
         a.say("ACCEPT bo")
         got(a.say("ACCEPT bo,-zz"), " 457 al bo :"); got(a.say("ACCEPT -zz"), " 458 al zz :")
@@ -159,4 +160,9 @@ def test_small_answers():
         got(a.say("ACCEPT *"), " 281 al bo2")  # the entry is the person, under the nick they have now
         assert not any(" 458 " in l for l in a.say("ACCEPT -bo2")); b.say("NICK bo")
         got(a.say("HELP CS"), "NS <command>"); got(a.say("HELP UNQLINE"), "QLINE")
-        got(a.say("SILENCE -bo"), " SILENCE :-bo")
+        got(a.say("SILENCE -bo"), " SILENCE :-bo!*@*")
+        for mask, full in (("~bo@127.0.0.1", "*!~bo@127.0.0.1"), ("127.0.0.0/8", "*!*@127.0.0.0/8")):
+            got(a.say("SILENCE +" + mask), " SILENCE :+" + full)
+            b.say("PRIVMSG al :psst"); assert not any("psst" in l for l in a.drain()), mask
+            got(a.say("SILENCE -" + mask), " SILENCE :-" + full)
+        b.say("PRIVMSG al :psst"); got(a.drain(), "psst")

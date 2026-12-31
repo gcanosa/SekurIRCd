@@ -290,7 +290,7 @@ static void do_join_one(server_t *srv, client_t *cl, const char *chan_name, cons
         }
         if ((chan->modes & CMODE_JTHROT) && chan->jt_joins > 0) {
             time_t now = time(NULL);
-            if (now - chan->jt_start >= chan->jt_secs) { chan->jt_start = now; chan->jt_count = 0; }
+            if (now < chan->jt_start || now - chan->jt_start >= chan->jt_secs) { chan->jt_start = now; chan->jt_count = 0; }
             if (++chan->jt_count > chan->jt_joins) { /* attempts count too, so a retry loop can't slip through */
                 const char *p[] = {chan->name};
                 client_reply(cl, N_CHANNELISFULL, p, 1, "Cannot join channel (+j, joining too fast -- try again shortly)");
@@ -407,7 +407,7 @@ void cmd_rename(server_t *srv, client_t *cl, irc_message_t *msg) {
     member_t *me = channel_find_member(chan, cl);
     if (!me && !OPER_CAN(cl, OPER_PRIV_OVERRIDE)) { const char *p[] = {chan->name}; client_reply(cl, N_NOTONCHANNEL, p, 1, "You're not on that channel"); return; }
     if (!OPER_CAN(cl, OPER_PRIV_OVERRIDE) && !(me->rank & (RANK_OP | RANK_HALFOP))) { err_not_channel_op(cl, chan->name); return; }
-    char fail[300];
+    char fail[1024];
     const char *fp[] = {"RENAME", NULL, chan->name, newname};
     const char *code = NULL, *desc = NULL;
     char ncf[CHAN_NAMELEN];
@@ -478,7 +478,7 @@ void cmd_channel_rename_apply(server_t *srv, channel_t *chan, client_t *by, cons
 
 void cmd_sajoin(server_t *srv, client_t *cl, irc_message_t *msg) {
     client_t *target = server_find_user(srv, msg->params[0]);
-    if (!target) { err_no_such_nick(cl, msg->params[0]); return; }
+    if (!target || !target->registered || target->is_service) { err_no_such_nick(cl, msg->params[0]); return; } /* services say where their bots sit */
     if (target->remote) { netsync_encap(srv, cl, target, "SAJOIN", msg->params + 1, msg->nparams - 1); return; }
     char joined[600] = "";
     char chanlist[600];
@@ -508,7 +508,7 @@ void cmd_sajoin(server_t *srv, client_t *cl, irc_message_t *msg) {
 
 void cmd_sapart(server_t *srv, client_t *cl, irc_message_t *msg) {
     client_t *target = server_find_user(srv, msg->params[0]);
-    if (!target) { err_no_such_nick(cl, msg->params[0]); return; }
+    if (!target || !target->registered || target->is_service) { err_no_such_nick(cl, msg->params[0]); return; } /* services say where their bots sit */
     if (msg->nparams > 2) irc_join_params(msg, 2);
     if (target->remote) { netsync_encap(srv, cl, target, "SAPART", msg->params + 1, msg->nparams - 1); return; }
     const char *reason = msg->nparams > 2 ? msg->params[2] : cl->nick;
@@ -582,7 +582,8 @@ void cmd_topic(server_t *srv, client_t *cl, irc_message_t *msg) {
     }
     const char *newtopic = irc_join_params(msg, 1);
     if (spam_check_text(srv, cl, SPAM_T_TOPIC, newtopic)) return;
-    snprintf(chan->topic, (size_t)srv->cfg.limits.topic_length + 1, "%s", newtopic); /* TOPICLEN (<= TOPIC_MAX_LEN): longer would overflow the broadcast line */
+    /* TOPICLEN (<= TOPIC_MAX_LEN): longer would overflow the broadcast line */
+    snprintf(chan->topic, sizeof chan->topic, "%.*s", irc_cut(newtopic, (size_t)srv->cfg.limits.topic_length), newtopic);
     client_prefix(cl, chan->topic_setter, sizeof chan->topic_setter);
     chan->topic_time = time(NULL);
 
@@ -596,7 +597,7 @@ void cmd_topic(server_t *srv, client_t *cl, irc_message_t *msg) {
 }
 
 void cmd_names(server_t *srv, client_t *cl, irc_message_t *msg) {
-    if (msg->nparams < 1) {
+    if (msg->nparams < 1 || !msg->params[0][0]) {
         const char *star[] = {"*"};
         client_reply(cl, N_ENDOFNAMES, star, 1, "End of /NAMES list.");
         return;
@@ -906,7 +907,7 @@ int channel_flood_event(server_t *srv, channel_t *chan, char type) {
     int i = (int)(t - FP_TYPES);
     if (!f->limit[i]) return 0;
     time_t now = time(NULL);
-    if (now - f->start[i] >= chan->flood_secs) { f->start[i] = now; f->count[i] = 0; }
+    if (now < f->start[i] || now - f->start[i] >= chan->flood_secs) { f->start[i] = now; f->count[i] = 0; }
     if (++f->count[i] <= f->limit[i]) return 0;
     unsigned bit = channel_flag_bit(f->action[i]);
     if (bit && !(chan->modes & bit)) {
@@ -998,17 +999,9 @@ void cmd_force_kick(server_t *srv, client_t *by, channel_t *chan, client_t *targ
 void cmd_kick(server_t *srv, client_t *cl, irc_message_t *msg) {
     const char *chan_name = msg->params[0];
     const char *target_nick = msg->params[1];
-    /* cut to KICKLEN bytes, backing off to a character boundary */
-    char reason_buf[KICK_MAX_REASON + 1];
+    char reason[KICK_MAX_REASON + 1];
     const char *raw = msg->nparams > 2 ? irc_join_params(msg, 2) : cl->nick;
-    size_t rl = strlen(raw);
-    if (rl > (size_t)srv->cfg.limits.kick_length) {
-        rl = (size_t)srv->cfg.limits.kick_length;
-        while (rl > 0 && ((unsigned char)raw[rl] & 0xC0) == 0x80) rl--;
-    }
-    memcpy(reason_buf, raw, rl);
-    reason_buf[rl] = '\0';
-    const char *reason = reason_buf;
+    snprintf(reason, sizeof reason, "%.*s", irc_cut(raw, (size_t)srv->cfg.limits.kick_length), raw);
 
     channel_t *chan = server_find_channel(srv, chan_name);
     if (!chan) { err_no_such_channel(cl, chan_name); return; }
@@ -1242,10 +1235,7 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
                 member_t *hm, *htmp;
                 HASH_ITER(hh, chan->members, hm, htmp) if (hm->hidden) channel_reveal_member(chan, hm);
             }
-            if (sign == '-' && flagbit == CMODE_AUDITORIUM) { /* -u: announce the members the audience couldn't see */
-                /* nothing to replay: they were always in NAMES for ranked viewers; ordinary members just start seeing each other
-                 * on their next NAMES/WHO. */
-            }
+            /* -u: nothing to replay. Ranked members saw everyone all along; the others see each other from their next NAMES/WHO. */
             if (cursign != sign) { outflags[of++] = sign; cursign = sign; }
             outflags[of++] = c;
             continue;
@@ -1405,7 +1395,7 @@ void cmd_apply_channel_mode(server_t *srv, client_t *cl, channel_t *chan,
             snprintf(outparams[n_outparams++], sizeof outparams[0], "%s", mask);
             argi++;
         } else {
-            char letterbuf[2] = {c, '\0'};
+            char letterbuf[2] = {(unsigned char)c < 128 ? c : '?', '\0'}; /* not a piece of a longer character */
             const char *p[] = {chan->name, letterbuf};
             client_reply(cl, N_UNKNOWNMODE, p, 2, "is unknown mode char to me");
         }

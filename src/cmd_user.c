@@ -102,7 +102,7 @@ void cmd_ml_part(server_t *srv, client_t *from, const char *msgid, int concat, c
     ml_state_t *ml = &g_mlp[slot].ml;
     g_mlp[slot].at = now;
     if (ml->n >= ML_MAX_LINES || (ml->n == 0 && concat)) return;
-    snprintf(ml->text[ml->n], sizeof ml->text[0], "%.*s", srv->cfg.messages.max_message_length, text);
+    snprintf(ml->text[ml->n], sizeof ml->text[0], "%.*s", irc_cut(text, (size_t)srv->cfg.messages.max_message_length), text);
     if (ml->bytes + (int)strlen(ml->text[ml->n]) > ML_MAX_BYTES) return;
     ml->bytes += (int)strlen(ml->text[ml->n]);
     ml->concat[ml->n++] = concat;
@@ -163,11 +163,11 @@ static void deliver_ml(client_t *rcpt, client_t *from, const msg_extra_t *x) {
         client_send(rcpt, line);
         return;
     }
-    /* No multiline cap: concat fragments are glued into one line, every other line is its own message. */
+    /* No multiline cap: concat fragments are glued into one line as long as it fits in a message, every other line is its own. */
     char cur[420] = "";
     int first = 1;
     for (int i = 0; i <= ml->n; i++) {
-        int boundary = i == ml->n || !ml->concat[i];
+        int boundary = i == ml->n || !ml->concat[i] || strlen(cur) + strlen(ml->text[i]) > (size_t)srv->cfg.messages.max_message_length;
         if (boundary && (i > 0)) {
             snprintf(txt, sizeof txt, "%s", cur);
             if (strip) { irc_strip_formatting(tmp, sizeof tmp, txt); snprintf(txt, sizeof txt, "%s", tmp); }
@@ -440,7 +440,7 @@ static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char
      * daemon (see CLAUDE.md's "Security invariants to preserve"). */
     char textbuf[420];
     if (is_tagmsg) textbuf[0] = '\0';
-    else snprintf(textbuf, sizeof textbuf, "%.*s", srv->cfg.messages.max_message_length, msg->params[msg->nparams - 1]);
+    else snprintf(textbuf, sizeof textbuf, "%.*s", irc_cut(msg->params[msg->nparams - 1], (size_t)srv->cfg.messages.max_message_length), msg->params[msg->nparams - 1]);
 
     int spam;
     if (is_tagmsg) { /* what its tags say, minus a plain typing indicator */
@@ -527,7 +527,7 @@ static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char
         }
         if ((chan->modes & CMODE_FLOOD) && chan->flood_lines > 0 && m && !privileged && !is_tagmsg) { /* typing indicators are not lines of text */
             time_t now = time(NULL);
-            if (now - m->fl_start >= chan->flood_secs) { m->fl_start = now; m->fl_count = 0; }
+            if (now < m->fl_start || now - m->fl_start >= chan->flood_secs) { m->fl_start = now; m->fl_count = 0; }
             if (++m->fl_count > chan->flood_lines) { /* +f: kick the flooder; ops/halfops/voice/opers are exempt */
                 if (chan->fp && chan->fp->action[5] == 'b') { /* +f [..t#b]: kick-ban */
                     char mask[300];
@@ -542,7 +542,7 @@ static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char
             unsigned h = 2166136261u;
             for (const unsigned char *q = (const unsigned char *)textbuf; *q; q++) h = (h ^ *q) * 16777619u;
             time_t now = time(NULL);
-            if (h != m->rp_hash || now - m->rp_start >= chan->flood_secs) { m->rp_hash = h; m->rp_count = 0; m->rp_start = now; }
+            if (h != m->rp_hash || now < m->rp_start || now - m->rp_start >= chan->flood_secs) { m->rp_hash = h; m->rp_count = 0; m->rp_start = now; }
             if (++m->rp_count > chan->fp->limit[6]) {
                 char act = chan->fp->action[6];
                 if (act == 'd') { /* drop it, quietly to the channel */
@@ -644,7 +644,7 @@ static void send_msg(server_t *srv, client_t *cl, irc_message_t *msg, const char
 }
 
 static void batch_fail(server_t *srv, client_t *cl, const char *code, const char *ref, const char *desc) {
-    char line[400];
+    char line[1024]; /* `ref` is the client's, of any length: irc_build leaves out a parameter that does not fit, and all that follows */
     const char *p[] = {"BATCH", code, ref};
     irc_build(line, sizeof line, NULL, 0, srv->cfg.server.name, "FAIL", p, 3, desc);
     client_send(cl, line);
@@ -673,7 +673,7 @@ static int ml_collect(server_t *srv, client_t *cl, irc_message_t *msg, const cha
     if (ml->n == 0 && concat) { batch_fail(srv, cl, "MULTILINE_INVALID", ml->ref, "The first line cannot be a concat"); goto cancel; }
     if (!concat && text[0] == '\0') { batch_fail(srv, cl, "MULTILINE_INVALID", ml->ref, "Blank lines are not allowed"); goto cancel; }
     if (ml->bytes + (int)strlen(text) > ML_MAX_BYTES) { batch_fail(srv, cl, "MULTILINE_MAX_BYTES", ML_STR(ML_MAX_BYTES), "Batch too large"); goto cancel; }
-    snprintf(ml->text[ml->n], sizeof ml->text[0], "%.*s", srv->cfg.messages.max_message_length, text);
+    snprintf(ml->text[ml->n], sizeof ml->text[0], "%.*s", irc_cut(text, (size_t)srv->cfg.messages.max_message_length), text);
     ml->concat[ml->n] = concat;
     ml->bytes += (int)strlen(ml->text[ml->n]);
     ml->n++;
@@ -733,7 +733,7 @@ void cmd_batch(server_t *srv, client_t *cl, irc_message_t *msg) {
         snprintf(cl->ml->target, sizeof cl->ml->target, "%s", msg->params[2]);
         return;
     }
-    if (r[0] != '-' || !cl->ml || strcmp(cl->ml->ref, r + 1) != 0) { batch_fail(srv, cl, "INVALID_REFTAG", r[0] ? r + 1 : r, "No such open batch"); return; }
+    if (r[0] != '-' || !cl->ml || strcmp(cl->ml->ref, r + 1) != 0) { batch_fail(srv, cl, "INVALID_REFTAG", r + (r[0] == '-'), "No such open batch"); return; }
     ml_state_t *ml = cl->ml;
     cl->ml = NULL; /* ours to free below, whatever happens */
     int all_concat = 1;
@@ -746,7 +746,7 @@ void cmd_batch(server_t *srv, client_t *cl, irc_message_t *msg) {
         if (i && !ml->concat[i]) strncat(full, " ", sizeof full - strlen(full) - 1);
         strncat(full, ml->text[i], sizeof full - strlen(full) - 1);
     }
-    snprintf(joined, sizeof joined, "%s", full);
+    snprintf(joined, sizeof joined, "%.*s", irc_cut(full, sizeof joined - 1), full);
     /* past what the synthetic line holds: the spam filters still see all of it (send_msg checks only `joined`) */
     if (strlen(full) >= sizeof joined && spam_check_message(srv, cl, ml->target, full, strcmp(ml->verb, "NOTICE") == 0)) { free(ml); return; }
     irc_message_t synth;
@@ -892,6 +892,7 @@ void cmd_whois(server_t *srv, client_t *cl, irc_message_t *msg) {
     snprintf(list, sizeof list, "%s", msg->params[msg->nparams - 1]);
     char *save = NULL;
     char *tok = strtok_r(list, ",", &save);
+    if (!tok) client_reply(cl, N_NONICKNAMEGIVEN, NULL, 0, "No nickname given");
     while (tok) { whois_one(srv, cl, tok); tok = strtok_r(NULL, ",", &save); }
 }
 
@@ -1090,7 +1091,7 @@ void cmd_away(server_t *srv, client_t *cl, irc_message_t *msg) {
     if (!cl->registered) { /* draft/pre-away: set the status quietly before registration finishes */
         if (!(cl->caps & CAP_PRE_AWAY)) { err_not_registered(cl); return; }
         if (msg->nparams < 1 || msg->params[0][0] == '\0' || strcmp(msg->params[0], "*") == 0) { cl->is_away = 0; cl->away[0] = '\0'; }
-        else { cl->is_away = 1; snprintf(cl->away, sizeof cl->away, "%.*s", cl->srv->cfg.limits.away_length, msg->params[msg->nparams - 1]); }
+        else { cl->is_away = 1; snprintf(cl->away, sizeof cl->away, "%.*s", irc_cut(msg->params[msg->nparams - 1], (size_t)srv->cfg.limits.away_length), msg->params[msg->nparams - 1]); }
         return;
     }
     if (msg->nparams < 1 || msg->params[0][0] == '\0') {
@@ -1100,7 +1101,7 @@ void cmd_away(server_t *srv, client_t *cl, irc_message_t *msg) {
     } else {
         if (spam_check_text(srv, cl, SPAM_T_AWAY, msg->params[msg->nparams - 1])) return;
         cl->is_away = 1;
-        snprintf(cl->away, sizeof cl->away, "%.*s", cl->srv->cfg.limits.away_length, msg->params[msg->nparams - 1]);
+        snprintf(cl->away, sizeof cl->away, "%.*s", irc_cut(msg->params[msg->nparams - 1], (size_t)srv->cfg.limits.away_length), msg->params[msg->nparams - 1]);
         client_reply(cl, N_NOWAWAY, NULL, 0, "You have been marked as being away");
     }
     broadcast_away(srv, cl);
@@ -1160,7 +1161,7 @@ void cmd_setname(server_t *srv, client_t *cl, irc_message_t *msg) {
 
 /* A local user's realname, announced with IRCv3 SETNAME to them, their channel-mates and the network. SETNAME and CHGNAME. */
 void user_set_realname(server_t *srv, client_t *cl, const char *name) {
-    snprintf(cl->realname, sizeof cl->realname, "%.*s", SETNAME_MAX, name);
+    snprintf(cl->realname, sizeof cl->realname, "%.*s", irc_cut(name, SETNAME_MAX), name);
 
     char prefix[320];
     client_prefix(cl, prefix, sizeof prefix);
@@ -1429,18 +1430,20 @@ void cmd_silence(server_t *srv, client_t *cl, irc_message_t *msg) {
         return;
     }
     for (int i = 0; i < msg->nparams; i++) {
-        const char *entry = msg->params[i];
+        const char *entry = msg->params[i], *typed = entry + (entry[0] == '+' || entry[0] == '-');
+        char mask[256];
+        if (typed[0]) channel_normalize_mask(typed, mask, sizeof mask); /* bob, bob@host or an address, as in a ban */
+        else mask[0] = '\0';
         if (entry[0] == '-') {
             for (int j = 0; j < cl->n_silence; j++) {
-                if (strcasecmp(cl->silence[j], entry + 1) == 0) {
+                if (strcasecmp(cl->silence[j], mask) == 0) {
                     memmove(cl->silence[j], cl->silence[j + 1], (size_t)(cl->n_silence - j - 1) * sizeof cl->silence[0]);
                     cl->n_silence--;
-                    silence_echo(cl, '-', entry + 1);
+                    silence_echo(cl, '-', mask);
                     break;
                 }
             }
         } else {
-            const char *mask = entry[0] == '+' ? entry + 1 : entry;
             int dup = !mask[0];
             for (int j = 0; j < cl->n_silence && !dup; j++) dup = strcasecmp(cl->silence[j], mask) == 0;
             if (dup) continue;
@@ -1482,7 +1485,7 @@ void cmd_glob(server_t *srv, client_t *cl, irc_message_t *msg) {
 /* --- CHATHISTORY (draft/chathistory) -------------------------------------- */
 
 static void chathistory_fail(server_t *srv, client_t *cl, const char *code, const char *ctx, const char *desc) {
-    char line[400];
+    char line[1024];
     const char *p[] = {"CHATHISTORY", code, ctx};
     irc_build(line, sizeof line, NULL, 0, srv->cfg.server.name, "FAIL", p, 3, desc);
     client_send(cl, line);
@@ -1572,18 +1575,20 @@ static void replay_multiline(server_t *srv, client_t *cl, const hist_entry_t *e,
     for (int i = 0; i < nt; i++) if (strcmp(tags[i].key, "msgid")) rest[nr++] = tags[i];
     int first = 1;
     for (const char *p = e->text; ; ) {
-        size_t l = strcspn(p, "\n"); /* one logical line: up to the next new line, concat fragments glued */
-        char txt[420]; /* like deliver_ml: a glued line is cut where a live one is */
-        size_t n = 0;
-        for (size_t i = 0; i < l && n < sizeof txt - 1; i++) if (p[i] != '\r') txt[n++] = p[i];
-        txt[n] = '\0';
+        char txt[420]; /* one message, as deliver_ml sends it live: up to the next new line, fragments glued while they fit */
+        size_t n = 0, l;
+        for (;; p += l + 1) {
+            l = strcspn(p, "\n\r");
+            if (n && n + l > (size_t)srv->cfg.messages.max_message_length) break;
+            n += (size_t)snprintf(txt + n, sizeof txt - n, "%.*s", (int)l, p);
+            if (p[l] != '\r') { p += l; break; }
+        }
         irc_build(line, sizeof line, first ? tags : rest, first ? nt : nr, e->sender, e->verb, tp, 1, txt);
         client_send(cl, line);
         first = 0;
-        if (!p[l]) break;
-        p += l + 1;
+        if (!*p) break;
+        if (*p == '\n') p++;
     }
-    (void)srv;
 }
 
 /* When the account `cl` is logged in to was registered (services say it with the login), in ms; 0 = not known. Private messages from
@@ -1838,7 +1843,7 @@ static void send_marker(client_t *to, const char *target, long long ms) {
 /* MARKREAD <target> [timestamp=<ISO>]: query or advance your read position in a channel/DM; every session of the
  * same account that negotiated the cap is told, so clients stay in sync. */
 void cmd_markread(server_t *srv, client_t *cl, irc_message_t *msg) {
-    char line[300];
+    char line[1024];
     const char *target = msg->params[0];
     if (!(cl->caps & CAP_READ_MARKER)) {
         const char *p[] = {"MARKREAD", "INVALID", target};
@@ -1877,7 +1882,7 @@ void cmd_markread(server_t *srv, client_t *cl, irc_message_t *msg) {
 /* --- REDACT (draft/message-redaction) ----------------------------------------------------------------------------- */
 
 static void redact_fail(server_t *srv, client_t *cl, const char *code, const char *target, const char *msgid, const char *desc) {
-    char line[600];
+    char line[1024];
     const char *p[] = {"REDACT", code, target, msgid};
     irc_build(line, sizeof line, NULL, 0, srv->cfg.server.name, "FAIL", p, msgid ? 4 : 3, desc);
     client_send(cl, line);

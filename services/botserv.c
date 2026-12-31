@@ -111,7 +111,7 @@ int bs_enabled(void) { return g_loaded; }
 /* --- helpers ------------------------------------------------------------------------------------------------------- */
 
 static void line_as(const char *prefix, const char *cmd, const char *to, const char *text) {
-    char line[900];
+    char line[IRC_LINE_SZ];
     irc_build(line, sizeof line, NULL, 0, prefix, cmd, (const char *[]){to}, 1, text);
     svc_queue_line(line);
 }
@@ -744,6 +744,7 @@ static void cmd_set(const char *to, const char *me, int staff, const char *chan,
     cJSON *rec = channel_for(to, me, staff, chan, 'q');
     if (!rec) return;
     if (expire) {
+        if (*val == '+') val++; /* how every other command writes a time */
         long s = off ? 0 : irc_parse_duration(val);
         if (s < 0 || s > 365 * 86400L || (s && s < 60)) { say(to, "BANEXPIRE is a time from 1m to 365d, like 30m, 12h or 7d, or OFF"); return; }
         j_set(child_obj(rec, "bs"), "banexpire", s ? cJSON_CreateNumber((double)s) : NULL);

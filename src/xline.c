@@ -194,13 +194,14 @@ static void add_common(server_t *srv, client_t *cl, irc_message_t *msg, char typ
         return;
     }
     if (type == 'R' && mask[0] != '#' && mask[0] != '*' && mask[0] != '?') { notice_self(srv, cl, "A RESV takes a channel name or glob (#warez*)"); return; }
+    if (type == 'Q' && strpbrk(mask, "#&!@.:/")) { notice_self(srv, cl, "A Q-line takes a nick or glob (evil*). For a channel use RESV, for an address KLINE or GLINE"); return; }
     long duration = 0;
     int argi = 1;
     if (argi < msg->nparams) {
         long d = irc_parse_duration(msg->params[argi]);
         if (d >= 0) { duration = d; argi++; }
     }
-    const char *reason = argi < msg->nparams ? irc_join_params(msg, argi) : "No reason given";
+    const char *reason = irc_reason(msg, argi);
     time_t expires = duration > 0 ? time(NULL) + duration : 0;
     if (xline_add(srv, type, mask, reason, cl->nick, expires)) xline_snote(srv, type, mask, cl->nick, reason);
     int global = !srv->oper_local || cl->remote; /* a leaf the hub limits to itself keeps its lines to itself */
@@ -216,7 +217,7 @@ static void del_common(server_t *srv, client_t *cl, irc_message_t *msg, char typ
     int had = xline_remove(srv, type, msg->params[0]);
     if (had) xline_snote(srv, type, msg->params[0], cl->nick, NULL);
     if (!srv->oper_local || cl->remote) netsync_unxline(srv, type, msg->params[0]);
-    snprintf(m, sizeof m, had ? "Removed %s: %s" : "No such %s: %s", type_name(type), msg->params[0]);
+    snprintf(m, sizeof m, had ? "Removed %s: %.*s" : "No such %s: %.*s", type_name(type), irc_cut(msg->params[0], 200), msg->params[0]);
     notice_self(srv, cl, m);
 }
 

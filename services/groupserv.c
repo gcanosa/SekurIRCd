@@ -91,6 +91,7 @@ void gs_rehashed(void *old, char *kept, size_t keptsz) {
         size_t l = strlen(kept);
         snprintf(kept + l, keptsz - l, "%s[groupserv] enabled/nick/user/host/realname/store_file", l ? ", " : "");
     }
+    g_gs.backup_count = G.backup_count;
     free(o);
 }
 
@@ -213,7 +214,7 @@ void gs_account_dropped(const char *account) {
 /* --- helpers ------------------------------------------------------------------------------------------------------ */
 
 static void say(const char *to, const char *text) {
-    char prefix[400], line[700];
+    char prefix[400], line[IRC_LINE_SZ];
     irc_prefix_for(prefix, sizeof prefix, G.nick, G.user, G.host);
     irc_build(line, sizeof line, NULL, 0, prefix, "NOTICE", (const char *[]){to}, 1, text);
     svc_queue_line(line);

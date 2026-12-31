@@ -167,6 +167,13 @@ static void test_validators(void) {
     assert(!irc_utf8_valid("\xc0\xaf"));            /* overlong */
     assert(!irc_utf8_valid("\xed\xa0\x80"));        /* surrogate */
     assert(!irc_utf8_valid("\xe2\x82"));            /* truncated */
+    assert(irc_cut("abc", 3) == 3 && irc_cut("abc", 2) == 2 && irc_cut("abc", 0) == 0 && irc_cut("", 5) == 0);
+    const char *mixed = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80z"; /* 1, 2, 3 and 4 bytes: no cut leaves half a character */
+    const int fits[] = {0, 1, 1, 3, 3, 3, 6, 6, 6, 6, 10, 11, 11};
+    for (int i = 0; i < 13; i++) assert(irc_cut(mixed, (size_t)i) == fits[i]);
+    char dirty[] = "ok \xe2\x82 caf\xe9 \xe2\x82\xac\xf0\x9f\n";
+    irc_utf8_scrub(dirty, strlen(dirty) - 1);
+    assert(strcmp(dirty, "ok ?? caf? \xe2\x82\xac??\n") == 0);
     assert(irc_valid_nick("[bracket]", 30));
     assert(irc_valid_nick("_leading", 30));
     assert(!irc_valid_nick("1startswithdigit", 30));
@@ -562,6 +569,12 @@ static void test_ip_helpers(void) {
     assert(irc_host_mask_match("bob", "2001:db8::5", "alice@2001:db8::/32") == 0);
     assert(irc_host_mask_match("bob", "203.0.113.9", "203.0.113.0/24") == 1);
     assert(irc_host_mask_match("bob", "host.example", "*@203.0.113.0/24") == 0);
+    assert(irc_host_mask_match("bob", "users/7up", "*@users/7up") == 1);                    /* a host with a slash is no range */
+    assert(irc_mask_match("Bob", "bob", "203.0.113.9", "*!*@203.0.113.0/24", 0) == 1);      /* in channel bans too */
+    assert(irc_mask_match("Bob", "bob", "2001:db8::5", "b*!~bob@2001:db8::/32", 0) == 1);
+    assert(irc_mask_match("Bob", "bob", "203.0.113.9", "al*!*@203.0.113.0/24", 0) == 0);
+    assert(irc_mask_match("Bob", "bob", "198.51.100.9", "*!*@203.0.113.0/24", 0) == 0);
+    assert(irc_mask_match("Bob", "bob", "users/7up", "*!*@users/7up", 0) == 1 && irc_mask_match("Bob", "bob", "users/7up", "*!*@users/7", 0) == 0);
 
     irc_ip_limit_key("2001:db8:1:2:a:b:c:d", 64, o, sizeof o); assert(strcmp(o, "2001:db8:1:2::/64") == 0);
     irc_ip_limit_key("2001:db8:1:2:ffff::", 64, o, sizeof o); assert(strcmp(o, "2001:db8:1:2::/64") == 0);
@@ -1011,18 +1024,14 @@ static void test_proc_stats(void) {
 }
 
 
-/* Regression for the MODE stack overflow: cmd_apply_channel_mode's bounds
- * guard used to sit at the BOTTOM of its loop, and the argument-free-flag
- * branch ended in `continue`, jumping straight over it. "MODE #c +nnnn..."
- * with a few hundred letters then wrote every one of them into a 64-byte
- * stack array -- reachable by any channel operator, and creating a channel
- * makes you one. */
 /* The flood guard: a multiline message may go over the limit once, and pays it back. */
 static void test_flood_multiline(void) {
     client_t *c = client_new(-1, NULL);
     for (int i = 0; i < 20; i++) assert(client_flood_ok(c, 20, 1.0));
     assert(!client_flood_ok(c, 20, 1.0)); /* no multiline message: 20 and no more */
     c->flood_window_start -= 5;
+    assert(client_flood_ok(c, 20, 1.0) && c->flood_count == 1);
+    c->flood_window_start += 3600; /* the clock was set back an hour: a new window, not one that never ends */
     assert(client_flood_ok(c, 20, 1.0) && c->flood_count == 1);
 
     c->flood_ml = 1; /* BATCH + */
@@ -1062,6 +1071,12 @@ static void test_channel_mode_piece(void) {
     assert(channel_mode_piece(&modes, &sign, args, 5, &ai, 2, 0, flags, sizeof flags, out, &n) == 1 && strcmp(flags, "-b") == 0 && strcmp(out[0], "m1") == 0);
 }
 
+/* Regression for the MODE stack overflow: cmd_apply_channel_mode's bounds
+ * guard used to sit at the BOTTOM of its loop, and the argument-free-flag
+ * branch ended in `continue`, jumping straight over it. "MODE #c +nnnn..."
+ * with a few hundred letters then wrote every one of them into a 64-byte
+ * stack array -- reachable by any channel operator, and creating a channel
+ * makes you one. */
 static void test_channel_mode_string_cannot_overflow(void) {
     log_config_t lcfg = {0};
     lcfg.enabled = 0;

@@ -275,7 +275,7 @@ def test_kickers():
         assert not kicked(o, "THIS IS VERY LOUD INDEED"), "ops are spared"
         assert not kicked(a, "THIS IS VERY LOUD INDEED"), "and the founder"
         assert kicked(x, "THIS IS VERY LOUD INDEED", why="Turn caps lock off!")
-        assert has(bs(a, "SET #c BANEXPIRE 1h"), "lifted after 1h") and has(bs(a, "SET #c BANEXPIRE 5s"), "from 1m to 365d")
+        assert has(bs(a, "SET #c BANEXPIRE +2h"), "lifted after 2h") and has(bs(a, "SET #c BANEXPIRE 1h"), "lifted after 1h") and has(bs(a, "SET #c BANEXPIRE 5s"), "from 1m to 365d")
         a.drain(0.05)
         assert kicked(x, "THIS IS VERY LOUD INDEED", back=False)
         assert a.saw(r"MODE #c \+b ~t:60:\*!\*@", 1), "the second one is a ban, which expires"

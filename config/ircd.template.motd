@@ -75,7 +75,7 @@
 06 REGISTERING A CHANNEL 
 06=====================================================================
 
-  1. Create it and hold op:   11/JOIN #mychannel
+  1. Log in (see ACCOUNTS):   then 11/JOIN #mychannel to create it
   2. Register it:             11/msg ChanServ REGISTER #mychannel <pass>
   3. Keep it alive (optional) 11/msg ChanServ JOIN #mychannel <pass>
      ChanServ stays inside, so the channel survives everyone leaving.
@@ -85,7 +85,7 @@
      11/msg ChanServ IDENTIFY #mychannel <pass>
 
   Share ops without sharing the password:
-     11/msg ChanServ ACCESS #mychannel ADD *!*@their.host o <pass>
+     11/msg ChanServ ACCESS #mychannel ADD =theiraccount o
 
   Pick a strong channel password and keep it to yourself.
   Full command list: 11/msg ChanServ HELP

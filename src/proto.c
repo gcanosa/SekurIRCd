@@ -53,6 +53,11 @@ char *irc_join_params(irc_message_t *msg, int from) {
     return msg->params[from];
 }
 
+const char *irc_reason(irc_message_t *msg, int from) {
+    const char *r = from < msg->nparams ? irc_join_params(msg, from) : "";
+    return r[0] ? r : "No reason given";
+}
+
 int irc_parse_line(char *line, irc_message_t *msg) {
     msg->ntags = 0;
     msg->prefix = NULL;
@@ -227,8 +232,7 @@ int irc_build(char *out, size_t outsz,
          * line) instead of failing and leaving a half-built one callers send. */
         char tbuf[1024];
         irc_escape(tbuf, sizeof tbuf, trailing);
-        size_t room = outsz - 1 - pos, tl = strlen(tbuf);
-        if (tl > room) tl = room;
+        size_t tl = (size_t)irc_cut(tbuf, outsz - 1 - pos);
         memcpy(out + pos, tbuf, tl);
         pos += tl;
         out[pos] = '\0';
@@ -396,16 +400,21 @@ int irc_mask_match(const char *nick, const char *user, const char *host, const c
     irc_ident_for(ident, sizeof ident, user, ident_confirmed);
     char full[64 + 1 + 128 + 1 + 256 + 1] /* NICKLEN + ident + HOSTLEN */;
     snprintf(full, sizeof full, "%s!%s@%s", nick ? nick : "", ident, host ? host : "");
-    return irc_glob_match(mask, full);
+    if (irc_glob_match(mask, full)) return 1;
+    const char *at = strrchr(mask, '@'); /* nick!user@203.0.113.0/24: an address range. (A host may hold a '/' too: users/alice) */
+    if (!at || !strchr(at, '/') || !irc_ip_mask_match(at + 1, host ? host : "")) return 0;
+    char who[256];
+    snprintf(who, sizeof who, "%.*s", (int)(at - mask), mask);
+    snprintf(full, sizeof full, "%s!%s", nick ? nick : "", ident);
+    return irc_glob_match(who, full);
 }
 
 int irc_host_mask_match(const char *user, const char *host, const char *mask) {
     const char *at = strrchr(mask, '@');
-    const char *sl = strchr(at ? at + 1 : mask, '/');
-    if (sl && isdigit((unsigned char)sl[1])) { /* user@CIDR: the user part is a glob, the host part an address range */
+    if (strchr(at ? at + 1 : mask, '/') && irc_ip_mask_match(at ? at + 1 : mask, host ? host : "")) { /* user@CIDR: the user part is a glob */
         char um[128];
         snprintf(um, sizeof um, "%.*s", at ? (int)(at - mask) : 1, at ? mask : "*");
-        return irc_glob_match(um, user ? user : "") && irc_ip_mask_match(at ? at + 1 : mask, host ? host : "");
+        return irc_glob_match(um, user ? user : "");
     }
     char full[64 + 1 + 128 + 1 + 256 + 1] /* NICKLEN + ident + HOSTLEN */;
     snprintf(full, sizeof full, "%s@%s", user ? user : "", host ? host : "");
@@ -692,23 +701,41 @@ int irc_proxy_v2_parse(const unsigned char *buf, size_t len, char *ip, size_t ip
     return -1;
 }
 
-/* Strict UTF-8 (RFC 3629): no overlongs, no surrogates, nothing past U+10FFFF. */
-int irc_utf8_valid(const char *s) {
+/* --- UTF-8 ------------------------------------------------------------------- */
+
+/* Length of the character at `s` (RFC 3629: no overlongs, no surrogates, nothing past U+10FFFF), or 0 if it isn't one. */
+static int utf8_len(const char *s) {
     const unsigned char *p = (const unsigned char *)s;
-    while (*p) {
-        unsigned c = *p++;
-        int n;
-        unsigned min, cp;
-        if (c < 0x80) continue;
-        else if ((c & 0xE0) == 0xC0) { n = 1; min = 0x80; cp = c & 0x1F; }
-        else if ((c & 0xF0) == 0xE0) { n = 2; min = 0x800; cp = c & 0x0F; }
-        else if ((c & 0xF8) == 0xF0) { n = 3; min = 0x10000; cp = c & 0x07; }
-        else return 0;
-        for (int i = 0; i < n; i++, p++) {
-            if ((*p & 0xC0) != 0x80) return 0;
-            cp = (cp << 6) | (*p & 0x3F);
-        }
-        if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+    unsigned c = *p, min, cp;
+    int n;
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) { n = 2; min = 0x80; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { n = 3; min = 0x800; cp = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { n = 4; min = 0x10000; cp = c & 0x07; }
+    else return 0;
+    for (int i = 1; i < n; i++) {
+        if ((p[i] & 0xC0) != 0x80) return 0;
+        cp = (cp << 6) | (p[i] & 0x3F);
     }
+    return cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? 0 : n;
+}
+
+int irc_utf8_valid(const char *s) {
+    for (int n; *s; s += n) if (!(n = utf8_len(s))) return 0;
     return 1;
+}
+
+void irc_utf8_scrub(char *s, size_t len) {
+    for (size_t i = 0; i < len;) {
+        int n = utf8_len(s + i);
+        if (!n) { s[i] = '?'; n = 1; }
+        i += (size_t)n;
+    }
+}
+
+int irc_cut(const char *s, size_t max) {
+    size_t l = strlen(s), n = max;
+    if (l <= max) return (int)l;
+    while (n > 0 && max - n < 3 && ((unsigned char)s[n] & 0xC0) == 0x80) n--; /* s[n]: the first byte left out */
+    return (int)n;
 }

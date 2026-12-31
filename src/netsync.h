@@ -145,9 +145,9 @@ void netsync_kill(struct server *srv, struct client *oper, struct client *target
  * detached user's server to drop it because the account resumed it here. */
 void netsync_user_detach(struct server *srv, struct client *cl);
 void netsync_resume_kill(struct server *srv, struct client *target);
+int netsync_opers_limited(struct server *srv, const struct link_conn *lc);
 /* Channel state straight from a "+modes args..." string (no broadcast; replace=1 clears first), and ":source MODE"
  * lines giving/taking ranks shown to the channel's local members. */
-int netsync_opers_limited(struct server *srv, const struct link_conn *lc);
 void netsync_set_state_modes(struct channel *chan, const char *modes, const char **args, int nargs, int replace);
 void netsync_broadcast_rank_modes(struct channel *chan, const char *source, char sign, const char letters[], const char *args[], int n);
 void netsync_wallops(struct server *srv, struct client *from, const char *verb, const char *text); /* WALLOPS / GLOBOPS */
@@ -157,13 +157,13 @@ void netsync_defcon(struct server *srv, int level, time_t until, const char *set
 void netsync_global_line(struct server *srv, char type, int unset, const char *mask, const char *setter, long expires, const char *reason);
 void netsync_shun(struct server *srv, const char *mask, const char *setter, long expires, const char *reason);
 void netsync_unshun(struct server *srv, const char *mask);
-/* Q-lines / RESVs / X-lines (xline.h): `:<sid> XLN <Q|R|X> <mask> <setter> <expires> :<reason>` and `:<sid> UNXLN <type> <mask>`. */
 /* Global connection classes (classes.h): `:<origin> CLASS CLEAR` then `:<origin> CLASS ADD :<definition>` per class; `to` NULL = every link,
  * origin NULL = this server's. netsync_class_del asks the owner of a class (a server we hold it from) to drop it. */
-/* [[links.peers]] introduces / leaf: a server behind `lc` its entry no longer allows (link_reconcile checks it after a rehash), or NULL. */
-const char *netsync_introduces_violation(struct server *srv, struct link_conn *lc);
 void netsync_class(struct server *srv, struct link_conn *to, const char *origin, const char *rule);
 void netsync_class_del(struct server *srv, const char *origin, const char *name);
+/* [[links.peers]] introduces / leaf: a server behind `lc` its entry no longer allows (link_reconcile checks it after a rehash), or NULL. */
+const char *netsync_introduces_violation(struct server *srv, struct link_conn *lc);
+/* Q-lines / RESVs / X-lines (xline.h): `:<sid> XLN <Q|R|X> <mask> <setter> <expires> :<reason>` and `:<sid> UNXLN <type> <mask>`. */
 void netsync_xline(struct server *srv, char type, const char *mask, const char *setter, long expires, const char *reason);
 void netsync_unxline(struct server *srv, char type, const char *mask);
 /* One line of `origin`'s (NULL = our own) global spam rule set: `rule` NULL is CLEAR. To one link (its burst), or to every
