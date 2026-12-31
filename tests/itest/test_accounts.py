@@ -10,7 +10,7 @@ def b64(x):
 
 def register(s, nick, account, pw):
     c = s.client(nick)
-    c.say(f"REGISTER {account} {pw}", 1.5)
+    c.until(f"REGISTER {account} {pw}", " 900 ")
     return c
 
 

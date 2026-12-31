@@ -128,7 +128,7 @@ def test_access_change_applies_to_members_already_in_channel():
 def _reg(s, chan):
     f = s.client("fnd")
     f.say(f"JOIN {chan}")
-    f.say(f"PRIVMSG ChanServ :REGISTER {chan} pw12345", 1.2)  # no ChanServ JOIN: the settings below must guard on their own
+    f.until(f"PRIVMSG ChanServ :REGISTER {chan} pw12345", "is now registered")  # no ChanServ JOIN: the settings below must guard on their own
     return f
 
 
@@ -153,20 +153,21 @@ def test_topicappend_prepend_swap():
         with ChanServ(s, s.link_port, password=LINK_PW):
             f = _reg(s, "#tp")
             topic = lambda: " ".join(l for l in f.say("TOPIC #tp") if " 332 " in l)
-            f.say("PRIVMSG ChanServ :TOPICAPPEND #tp first pw12345", 1.0)
+            done = lambda cmd: f.until("PRIVMSG ChanServ :" + cmd, " TOPIC #tp ")
+            done("TOPICAPPEND #tp first pw12345")
             assert topic().endswith(":first"), "append onto an empty topic is just the text"
-            f.say("PRIVMSG ChanServ :TOPICAPPEND #tp news here pw12345", 1.0)
-            f.say("PRIVMSG ChanServ :TOPICPREPEND #tp Welcome pw12345", 1.0)
+            done("TOPICAPPEND #tp news here pw12345")
+            done("TOPICPREPEND #tp Welcome pw12345")
             assert topic().endswith(":Welcome | first | news here"), topic()
-            f.say("PRIVMSG ChanServ :TOPICSWAP #tp news here:no news pw12345", 1.0)
+            done("TOPICSWAP #tp news here:no news pw12345")
             assert topic().endswith(":Welcome | first | no news"), topic()
             r = " ".join(f.say("PRIVMSG ChanServ :TOPICSWAP #tp nothere:x pw12345", 1.0))
             assert "isn't in the topic" in r, r
             r = " ".join(f.say("PRIVMSG ChanServ :TOPICAPPEND #tp %s pw12345" % ("x" * 290), 1.0))
             assert "the limit is 307" in r, r
-            f.say("PRIVMSG ChanServ :TOPIC #tp %s pw12345" % ("y" * 306 + "\u20ac"), 1.0)
+            done("TOPIC #tp %s pw12345" % ("y" * 306 + "\u20ac"))
             assert topic().endswith(":" + "y" * 306), "as long as /TOPIC takes it, without half a character: " + topic()
-            f.say("PRIVMSG ChanServ :TOPIC #tp Welcome | first | no news pw12345", 1.0)
+            done("TOPIC #tp Welcome | first | no news pw12345")
             s.client("stranger").say("PRIVMSG ChanServ :TOPICAPPEND #tp x wrongpw", 1.0)
             assert topic().endswith(":Welcome | first | no news"), "a bad password changes nothing"
 
@@ -252,9 +253,9 @@ def test_access_granted_on_login_after_join():
     with Server(cfg={"accounts": {"enabled": True, "store_file": "acc.json"}}) as s:
         register(s, "acctmaker", "hopacct", "hoppass123").send("QUIT")
         f = s.client("fnd")
-        f.say("PRIVMSG NickServ :REGISTER founderpw", 1.2)  # REGISTER needs an account
+        f.until("PRIVMSG NickServ :REGISTER founderpw", " 900 ")  # REGISTER needs an account
         f.say("JOIN #late")
-        f.say("PRIVMSG ChanServ :REGISTER #late pw12345", 1.2)
+        f.until("PRIVMSG ChanServ :REGISTER #late pw12345", "is now registered")
         f.say("PRIVMSG ChanServ :ACCESS #late ADD =hopacct h pw12345", 1.0)
         h = s.client("hopper")
         h.say("JOIN #late", 1.0)

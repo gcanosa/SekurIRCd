@@ -71,7 +71,9 @@ def test_email_verification_flow():
         assert any("valid email" in l for l in ns(c, "SET EMAIL x;rm@e.com"))  # shell metacharacters never reach exec
         r = ns(c, "SET EMAIL me@example.org")
         assert any("verification code was sent" in l for l in r), r
-        time.sleep(0.3)
+        end = time.time() + 10  # the script runs on its own
+        while time.time() < end and not (os.path.exists(out) and os.path.getsize(out)):
+            time.sleep(0.1)
         addr, code, account, network = open(out).read().split()
         assert addr == "me@example.org" and account == "emacct" and network == "TestNet", (addr, account, network)
         assert any("wrong or has expired" in l for l in ns(c, "VERIFY 00000000"))
@@ -82,7 +84,7 @@ def test_email_verification_flow():
 def test_email_given_at_register_is_stored_without_command():
     with Server(cfg=ACC) as s:
         c = s.client("rg1")
-        ns(c, "REGISTER password1 me@example.org", 1.8)
+        c.until("PRIVMSG NickServ :REGISTER password1 me@example.org", " 900 ")
         r = ns(c, "INFO")
         assert any("me@example.org (unverified)" in l for l in r), r
 

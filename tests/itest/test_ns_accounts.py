@@ -194,10 +194,11 @@ def test_resend_mails_a_new_code():
             d["newbie"]["verify_sent"] -= 400
         edit_store(s, later)
         ns(n, "RESEND", 0.8)
-        to, code = last_mail(out)[:2]
+        to, code = last_mail(out, 2)[:2]
         assert mails() == 2 and to == "nb@example.org" and code != first
         assert has(ns(n, f"VERIFY {first}"), "wrong or has expired") and has(ns(n, f"VERIFY {code}", 1.0), "is active")
         ns(n, "SET EMAIL other@example.org", 0.8)
+        assert last_mail(out, 3)[0] == "other@example.org"
         assert mails() == 3 and has(ns(n, "SET EMAIL typo@example.org"), "wait a minute") and mails() == 3
 
 

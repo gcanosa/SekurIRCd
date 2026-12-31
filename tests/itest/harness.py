@@ -314,8 +314,21 @@ class Client:
             return False
 
     def say(self, line, wait=0.3):
+        """Sends `line`; returns what arrives within `wait`. A command to a services bot gets up to 5 s more for the bot's
+        answer: it may check a password or save to disk first, and that is slow on a busy CI machine."""
         self.send(line)
-        return self.drain(wait)
+        got = self.drain(wait)
+        bot = re.match(r"PRIVMSG (\w+Serv) :", line)
+        end = time.time() + 5
+        while bot and time.time() < end and not any(l.startswith(f":{bot[1]}!") for l in got):
+            got += self.drain(0.2)
+        return got
+
+    def until(self, line, pattern, timeout=10):
+        """Sends `line` and waits for the answer that says it is done: a busy CI machine needs longer than a fixed wait."""
+        self.send(line)
+        self.expect(pattern, timeout)
+        self.drain(0.3)
 
     def close(self):
         try:

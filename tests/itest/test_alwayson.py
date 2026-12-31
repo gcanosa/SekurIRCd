@@ -24,9 +24,7 @@ def sasl_connect(s, nick, account, pw, caps=(), wait=1.5):
 
 def register(s, nick, account, pw):
     c = s.client(nick)
-    c.send(f"REGISTER {account} {pw}")
-    c.expect(r" 900 ", 10)  # logged in (a fixed sleep is too short under ASan)
-    c.drain(0.3)
+    c.until(f"REGISTER {account} {pw}", " 900 ")
     return c
 
 

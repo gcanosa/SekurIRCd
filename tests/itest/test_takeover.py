@@ -30,7 +30,7 @@ def test_registered_channel_created_on_a_leaf_loses_the_grabbed_ops():
     n.start()
     try:
         f = n.client("a", "founder")
-        f.say("PRIVMSG NickServ :REGISTER founderpw", 1.2)  # REGISTER needs an account
+        f.until("PRIVMSG NickServ :REGISTER founderpw", " 900 ")  # REGISTER needs an account
         f.say("JOIN #tk", 0.5)
         assert any("is now registered" in l for l in cs(f, "REGISTER #tk tkpass1", 1.5))
         cs(f, "SET #tk SECUREOPS OFF tkpass1")  # a recreated channel is vetted whatever SECUREOPS says
@@ -163,7 +163,7 @@ def test_a_registered_channel_relinking_from_a_leaf_is_not_a_takeover():
         bop.say("CONNECT a.test.net", 1.5)
         n.wait_converged()
         f = n.client("b", "founder")  # the channel only ever lives on the leaf
-        f.say("PRIVMSG NickServ :REGISTER founderpw", 1.2)  # REGISTER needs an account
+        f.until("PRIVMSG NickServ :REGISTER founderpw", " 900 ")  # REGISTER needs an account
         f.say("JOIN #leaf", 0.5)
         assert any("is now registered" in l for l in cs(f, "REGISTER #leaf leafpass1", 1.5))
         cs(f, "SET #leaf SECUREOPS OFF leafpass1")

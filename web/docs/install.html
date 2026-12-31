@@ -248,7 +248,7 @@ container/setup.sh upgrade</pre>
 <div class="note"><strong>Switching tags is not an upgrade.</strong> If the pull brings nothing new, <code>upgrade</code> says "already up to date" and restarts nothing. It compares the tag in your
   units with itself, so after changing the tag use the recipe under <a href="#container-image">choosing the image</a>.</div>
 <ul>
-<li><strong>Roll back:</strong> set the tag to the previous release (<code>ghcr.io/gcanosa/sekurircd:1.3.4</code>) with the same recipe. The data directory is shared, so read the changelog first if a release says it changes a file format.</li>
+<li><strong>Roll back:</strong> set the tag to the previous release (<code>ghcr.io/gcanosa/sekurircd:1.3.7</code>) with the same recipe. The data directory is shared, so read the changelog first if a release says it changes a file format.</li>
 <li><strong>Plain <code>podman run</code></strong> (no <code>setup.sh</code>): <code>podman pull</code>, then <code>podman rm -f sekurircd-services</code> and run it again with the same options, the ircd last. A running container never changes its image, so only a fresh one picks up the pull.</li>
 </ul>
 

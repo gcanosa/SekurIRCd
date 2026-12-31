@@ -17,8 +17,11 @@ def mail_script():
     return script, out
 
 
-def last_mail(out):
-    time.sleep(0.3)
+def last_mail(out, n=1):
+    """The newest mail, once at least `n` were sent: the script runs on its own, some time after NickServ's answer."""
+    end = time.time() + 10
+    while time.time() < end and not (os.path.exists(out) and open(out).read().count("\n") >= n):
+        time.sleep(0.1)
     return open(out).read().split("\n")[-2].split()
 
 
@@ -33,7 +36,7 @@ def test_resetpass_by_email_code():
         unknown = ns(o, "RESETPASS nosuchacct")
         known = ns(o, "RESETPASS rpacct")
         assert any("If that account" in l for l in unknown) and any("If that account" in l for l in known), "same reply either way"
-        addr, code, account, _, purpose = last_mail(out)
+        addr, code, account, _, purpose = last_mail(out, 2)
         assert (addr, account, purpose) == ("me@example.org", "rpacct", "reset"), (addr, account, purpose)
         assert any("wrong or has expired" in l for l in ns(o, "RESETPASS rpacct 000000000000 newpass456"))
         r = ns(o, f"RESETPASS rpacct {code} newpass456", 2.0)

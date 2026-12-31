@@ -184,7 +184,7 @@ copy the new `fullchain.pem` and `privkey.pem` into `~/sekurircd/config/tls/`, t
   If the pull brought nothing it says "already up to date" and restarts nothing. That is also why `upgrade` is not the way to
   *switch* tags: it compares the new tag with itself. Switch with the recipe above. Updates are never automatic: an IRC server
   restart is your call. Check the result with `container/setup.sh status`.
-* **Roll back:** set the tag to the previous release (`…/sekurircd:1.3.4`) with the recipe above. The data directory is shared, so
+* **Roll back:** set the tag to the previous release (`…/sekurircd:1.3.7`) with the recipe above. The data directory is shared, so
   read the changelog first if a release says it changes a file format.
 * **Compose:** `docker compose pull`, then `docker compose --profile services --profile stats up -d --no-deps services stats`
   (no disconnects), then `docker compose up -d ircd` when you are ready to drop everyone. Set `SEKURIRCD_IMAGE` to change the tag.

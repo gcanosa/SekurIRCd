@@ -22,12 +22,16 @@ def cs(c, line, wait=1.0):
     c.drain(0.05)
     c.send(f"PRIVMSG ChanServ :{line}")
     time.sleep(wait)
-    return [l.replace("\x02", "") for l in c.drain(0.2) if "ChanServ" in l or "NOTICE" in l]  # help text without its bold
+    for _ in range(25):  # up to 5 s more for an answer, as ns() does: a password check is slow on a busy CI machine
+        got = [l.replace("\x02", "") for l in c.drain(0.2) if "ChanServ" in l or "NOTICE" in l]  # help text without its bold
+        if got:
+            break
+    return got
 
 
 def account_client(s, nick, account):
     c = s.client(nick)
-    c.say(f"REGISTER {account} password1", 1.5)
+    c.until(f"REGISTER {account} password1", " 900 ")
     return c
 
 

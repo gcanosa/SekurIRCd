@@ -191,13 +191,16 @@ def test_a_vhost_password_can_be_a_scrypt_hash_and_the_config_refuses_both():
         b = s.client("bobby")
         watch = s.client("watch")
         assert said(b.say("VHOST hashed.example.org", 0.8), "needs its password")
-        assert said(b.say("VHOST hashed.example.org wrong", 1.0), "Wrong password"), "checked on a worker, answered later"
+        b.send("VHOST hashed.example.org wrong")
+        b.expect("Wrong password", 10)  # checked on a worker, answered later
         assert host_of(watch, "bobby") != "hashed.example.org"
-        b.say("VHOST hashed.example.org sesame", 1.0)
+        b.until("VHOST hashed.example.org sesame", "hashed.example.org")
         assert host_of(watch, "bobby") == "hashed.example.org"
         c = s.client("guesser")  # the same per-address limit as the plain password
-        outs = [" ".join(c.say("VHOST hashed.example.org guess%d" % i, 0.5)) for i in range(8)]
-        assert "Too many failed attempts" in outs[-1], outs
+        for i in range(8):
+            c.send("VHOST hashed.example.org guess%d" % i)
+            last = c.expect("Wrong password|Too many failed attempts", 10)
+        assert "Too many" in last, last
     both = Server(cfg=dict(OPERS, vhosts=[{"host": "x.example.org", "password": "a", "password_hash": scrypt_hash("a")}]))
     try:
         both.start()
