@@ -26,7 +26,21 @@ def _tracked_mkdtemp(*a, **kw):
 tempfile.mkdtemp = _tracked_mkdtemp
 
 
+_procs = []
+
+
+def _spawn(*a, **kw):
+    """Popen for a daemon; cleanup_temp() stops it if the test didn't (one that fails while its servers start has nothing to stop them)."""
+    _procs.append(subprocess.Popen(*a, **kw))
+    return _procs[-1]
+
+
 def cleanup_temp():
+    while _procs:
+        p = _procs.pop()
+        if p.poll() is None:
+            p.kill()
+            p.wait()
     while _made:
         shutil.rmtree(_made.pop(), ignore_errors=True)
 
@@ -161,8 +175,8 @@ class Server:
             self._prepare_services()
         self.write_config()
         self.out = open(os.path.join(self.dir, "ircd.out"), "w")
-        self.proc = subprocess.Popen([IRCD, "-c", self.cfg_path, "--pidfile", os.path.join(self.dir, "ircd.pid")],
-                                     cwd=self.dir, stdout=self.out, stderr=subprocess.STDOUT)
+        self.proc = _spawn([IRCD, "-c", self.cfg_path, "--pidfile", os.path.join(self.dir, "ircd.pid")],
+                           cwd=self.dir, stdout=self.out, stderr=subprocess.STDOUT)
         deadline = time.time() + 8
         while time.time() < deadline:
             if self.proc.poll() is not None:
@@ -385,8 +399,8 @@ class Services:
             f.write(self.body + "\n" + tail)
 
     def start(self):
-        self.proc = subprocess.Popen([SERVICES, "-c", "services.toml"], cwd=self.dir,
-                                     stdout=open(os.path.join(self.dir, "out"), "w"), stderr=subprocess.STDOUT)
+        self.proc = _spawn([SERVICES, "-c", "services.toml"], cwd=self.dir,
+                           stdout=open(os.path.join(self.dir, "out"), "w"), stderr=subprocess.STDOUT)
         time.sleep(1.2)
         return self
 
